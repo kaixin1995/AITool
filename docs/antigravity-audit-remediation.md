@@ -52,4 +52,4 @@
 
 本次验证：ApplicationTests 全量 466 项通过；相关 IntegrationTests 1,147 项通过；前端 Vitest 263 项、类型检查及生产前端构建通过；Web Release 和 Desktop 构建通过。`ProtocolSyncCheck --skip-pull` 已重跑，因 CLIProxyAPI 基准中有 8 个路由及 19 个字段缺口而退出 1；本地缺少 cc-switch，提取的反向向量为 0，不能作为互操作通过的证据。
 
-另行启动了全量 IntegrationTests，但截至提交前仍未结束；本次只将已完成的 1,147 项相关测试记为通过，不以未完成全量运行代替验收。构建与测试日志保留在本机临时目录 `aitool-audit-20261121233400`。
+全量 IntegrationTests 已随后结束：2,357 项全部通过，TRX 为 Completed，持续 8 分 14 秒。构建与测试日志保留在本机临时目录 `aitool-audit-20261121233400`。协议同步扫描的参考缺口仍未通过，不受这些测试通过结果替代。
