@@ -351,10 +351,13 @@ public class HeaderProfilesApiController : ControllerBase
         }
 
         // 先拉官方发布源（GitHub Releases / npm）拿确定性数据，AI 只负责归纳；
-        // 没有公开源的档案（如 ZCode / Antigravity）回落 AI 自身知识。
+        // Antigravity 只采信官方对应板块，抓取失败不允许 AI 猜测版本或 cl 构建号。
         var feed = _releaseFeed is null
             ? new ClientReleaseFeedService.ReleaseFeedResult(false, string.Empty, string.Empty)
             : await _releaseFeed.LookupAsync(profile.Key, cancellationToken);
+        if (!feed.Success && (profile.Key.Equals(ClientEmulationConstants.AntigravityDesktop, StringComparison.OrdinalIgnoreCase)
+            || profile.Key.Equals(ClientEmulationConstants.Antigravity, StringComparison.OrdinalIgnoreCase)))
+            return Ok(ApiResponse.Ok(new { success = false, error = "未能从 Antigravity 官方更新日志识别对应产品板块，请手动核实；不会使用 AI 记忆推算版本。" }));
         string prompt;
         if (feed.Success)
         {

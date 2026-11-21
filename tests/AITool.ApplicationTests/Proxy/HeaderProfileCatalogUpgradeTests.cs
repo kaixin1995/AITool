@@ -15,6 +15,68 @@ namespace AITool.ApplicationTests.Proxy;
 public sealed class HeaderProfileCatalogUpgradeTests
 {
     [Fact]
+    public void Existing_catalog_gets_desktop_profile_without_replacing_edited_cli_profile()
+    {
+        var cli = new HeaderProfile { Key = ClientEmulationConstants.Antigravity, IsBuiltIn = true, HeadersJson = "{\"User-Agent\":\"custom-cli/1.2.3\"}" };
+        var profiles = new List<HeaderProfile> { cli };
+        var upgrade = typeof(HeaderProfileCatalogService).GetMethod(
+            "EnsureBuiltInDefaults", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+        upgrade.Invoke(null, new object[] { profiles });
+        upgrade.Invoke(null, new object[] { profiles });
+
+        cli.HeadersJson.Should().Contain("custom-cli/1.2.3");
+        var desktop = profiles.Should().ContainSingle(x => x.Key == ClientEmulationConstants.AntigravityDesktop).Subject;
+        desktop.IsBuiltIn.Should().BeTrue();
+        desktop.IsEnabled.Should().BeTrue();
+        JsonSerializer.Deserialize<Dictionary<string, string>>(desktop.HeadersJson!)
+            .Should().BeEquivalentTo(ClientEmulationEngine.AntigravityDesktopHeaders());
+    }
+
+    [Fact]
+    public void Cli_known_untouched_default_upgrades_without_reenabling_or_changing_identity()
+    {
+        var id = Guid.NewGuid();
+        var cli = new HeaderProfile
+        {
+            Id = id, Key = "Antigravity", IsBuiltIn = true, IsEnabled = false,
+            HeadersJson = "{\"user-agent\":\"antigravity/cli/1.1.20 (aidev_client; os_type=windows; arch=amd64; cl=970154694; auth_method=consumer)\"}"
+        };
+        var profiles = new List<HeaderProfile> { cli };
+        var upgrade = typeof(HeaderProfileCatalogService).GetMethod("EnsureBuiltInDefaults", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+        upgrade.Invoke(null, new object[] { profiles });
+        upgrade.Invoke(null, new object[] { profiles });
+        cli.Id.Should().Be(id);
+        cli.IsEnabled.Should().BeFalse();
+        JsonSerializer.Deserialize<Dictionary<string, string>>(cli.HeadersJson!)
+            .Should().BeEquivalentTo(ClientEmulationEngine.AntigravityCliHeaders());
+        profiles.Should().ContainSingle(x => x.Key == "Antigravity");
+    }
+
+    [Theory]
+    [InlineData("{\"User-Agent\":\"antigravity/cli/1.1.20 (aidev_client; os_type=windows; arch=amd64; cl=970154694; auth_method=consumer)\",\"Accept-Encoding\":\"\"}", false)]
+    [InlineData("{\"User-Agent\":\"custom-cli/9.0.0\",\"x-goog-api-client\":\"custom\"}", false)]
+    [InlineData("{\"User-Agent\":\"antigravity/cli/1.1.20 (aidev_client; os_type=windows; arch=amd64; cl=970154694; auth_method=consumer)\"}", true)]
+    [InlineData("{\"User-Agent\":\"antigravity/cli/1.5.15\"}", false)]
+    [InlineData("invalid json", false)]
+    public void Cli_edited_or_invalid_profile_is_not_replaced(string json, bool explicitlyEdited)
+    {
+        var profile = new HeaderProfile { Key = "Antigravity", IsBuiltIn = true, HeadersJson = json, UpdatedAt = explicitlyEdited ? DateTimeOffset.UtcNow : null };
+        var upgrade = typeof(HeaderProfileCatalogService).GetMethod("EnsureBuiltInDefaults", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+        upgrade.Invoke(null, new object[] { new List<HeaderProfile> { profile } });
+        profile.HeadersJson.Should().Be(json);
+    }
+
+    [Fact]
+    public void Edited_desktop_profile_is_not_overwritten_by_legacy_header_heuristic()
+    {
+        const string headers = """{"User-Agent":"antigravity/hub/2.35.0","x-goog-api-client":"edited"}""";
+        var profile = new HeaderProfile { Key = ClientEmulationConstants.AntigravityDesktop, IsBuiltIn = true, HeadersJson = headers };
+        var upgrade = typeof(HeaderProfileCatalogService).GetMethod("EnsureBuiltInDefaults", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+        upgrade.Invoke(null, new object[] { new List<HeaderProfile> { profile } });
+        profile.HeadersJson.Should().Be(headers);
+    }
+
+    [Fact]
     public void EnsureBuiltInHeaderPresent_Adds_Key_When_Missing_And_Preserves_Other_Headers()
     {
         var original = new Dictionary<string, string>

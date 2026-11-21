@@ -1,3 +1,4 @@
+using AITool.Application.Proxy;
 using AITool.Application.Networking;
 using System.Net.Http.Headers;
 using System.Text;
@@ -27,6 +28,7 @@ public sealed class GoogleAccountQuotaService : IAccountQuotaProvider
 
     private readonly NetworkBoundOAuthClientFactory? _networkFactory;
     private readonly HttpClient _httpClient;
+    private readonly AntigravityDesktopHeaders _headers;
     private readonly AppDbContext _dbContext;
     private readonly ProxyRequestMetadataCache _metadataCache;
     private readonly IMemoryCache _resultCache;
@@ -45,10 +47,12 @@ public sealed class GoogleAccountQuotaService : IAccountQuotaProvider
         GoogleCredentialRefreshService credentialRefreshService,
         ILogger<GoogleAccountQuotaService> logger,
         IQuotaRecheckScheduleStore? scheduleStore = null,
-        NetworkBoundOAuthClientFactory? networkFactory = null)
+        NetworkBoundOAuthClientFactory? networkFactory = null,
+        IHeaderProfileCatalogService? profiles = null)
     {
         _networkFactory = networkFactory;
         _httpClient = httpClient;
+        _headers = new AntigravityDesktopHeaders(profiles);
         _dbContext = dbContext;
         _metadataCache = metadataCache;
         _resultCache = resultCache;
@@ -336,15 +340,13 @@ public sealed class GoogleAccountQuotaService : IAccountQuotaProvider
                 Content = new StringContent("{}", Encoding.UTF8, "application/json")
             };
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", account.AccessToken);
-            request.Headers.TryAddWithoutValidation("User-Agent", GoogleAccountKinds.GetUserAgent(account.AccountKind));
-            request.Headers.TryAddWithoutValidation("requestId", $"req-{Guid.NewGuid():N}");
-            request.Headers.TryAddWithoutValidation("requestType", "agent");
+            await _headers.ApplyAsync(request, ct);
 
             using var network = _networkFactory?.CreateForAccount(new AccountIdentity("google", account.Id), "quota");
             if (network is not null) network.HttpClient.Timeout = _httpClient.Timeout;
             using var requestBudget = CancellationTokenSource.CreateLinkedTokenSource(ct);
             if (_httpClient.Timeout != Timeout.InfiniteTimeSpan) requestBudget.CancelAfter(_httpClient.Timeout);
-            using var response = await (network?.HttpClient ?? _httpClient).SendAsync(request, HttpCompletionOption.ResponseHeadersRead, requestBudget.Token);
+            using var response = AntigravityDesktopHeaders.DecodeResponse(await (network?.HttpClient ?? _httpClient).SendAsync(request, HttpCompletionOption.ResponseHeadersRead, requestBudget.Token));
             if (!response.IsSuccessStatusCode)
             {
                 if (response.StatusCode == System.Net.HttpStatusCode.Forbidden)

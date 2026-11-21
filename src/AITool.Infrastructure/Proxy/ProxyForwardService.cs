@@ -31,12 +31,14 @@ public sealed class ProxyForwardService : IProxyForwardService
     private readonly IForwardNetworkPolicyResolver? _networkPolicyResolver;
     private readonly IForwardCredentialResolver? _credentialResolver;
     private readonly IStreamEnhancementPolicy? _streamPolicy;
+    private readonly Google.AntigravityDesktopHeaders _antigravityHeaders;
 
     // A single public constructor keeps typed HttpClient activation unambiguous while
     // optional dependencies preserve existing source calls using just client and logger.
     public ProxyForwardService(HttpClient httpClient, ILogger<ProxyForwardService> logger,
         INetworkTransport? networkTransport = null, IForwardNetworkPolicyResolver? networkPolicyResolver = null,
-        IForwardCredentialResolver? credentialResolver = null, IStreamEnhancementPolicy? streamPolicy = null)
+        IForwardCredentialResolver? credentialResolver = null, IStreamEnhancementPolicy? streamPolicy = null,
+        IHeaderProfileCatalogService? headerProfiles = null)
     {
         httpClient.Timeout = global::System.Threading.Timeout.InfiniteTimeSpan;
         _httpClient = httpClient;
@@ -45,6 +47,7 @@ public sealed class ProxyForwardService : IProxyForwardService
         _networkPolicyResolver = networkPolicyResolver;
         _credentialResolver = credentialResolver;
         _streamPolicy = streamPolicy;
+        _antigravityHeaders = new Google.AntigravityDesktopHeaders(headerProfiles);
     }
 
     private async Task<ForwardCredentialLease> ResolveCredentialAsync(ProxyForwardRequest request, string fallbackKey, CancellationToken ct)
@@ -123,8 +126,14 @@ public sealed class ProxyForwardService : IProxyForwardService
         try
         {
             var key = credential.UseResolvedApiKey ? credential.ApiKey : currentApiKey;
-            message = BuildRequestMessage(request, requestBody, key, credential.ProtectAuthenticationHeaders, credential.DeviceVendorKey);
+            // Enforce the OAuth account identity at the actual send (including retries, probes,
+            // chat and fallback). Legacy mappings may still select CLI or store an old UA.
+            var googleAccount = string.Equals(request.ManagedSource, "Google", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(request.AccountIdentity?.ProviderKey, "google", StringComparison.OrdinalIgnoreCase);
+            message = BuildRequestMessage(request, requestBody, key, credential.ProtectAuthenticationHeaders || googleAccount, credential.DeviceVendorKey);
+            var decodeGzip = await _antigravityHeaders.ApplyForwardAsync(message, request.ForwardHeaders, googleAccount, key, ct);
             var response = (lease?.Client ?? _httpClient).SendAsync(message, HttpCompletionOption.ResponseHeadersRead, ct);
+            if (decodeGzip) response = DecodeGoogleResponseAsync(response);
             return new StartedForward(message, response, lease, key, credential.CredentialSnapshot);
         }
         catch
@@ -134,6 +143,9 @@ public sealed class ProxyForwardService : IProxyForwardService
             throw;
         }
     }
+
+    private static async Task<HttpResponseMessage> DecodeGoogleResponseAsync(Task<HttpResponseMessage> response) =>
+        Google.AntigravityDesktopHeaders.DecodeResponse(await response);
 
     /// <summary>
     /// 429 重试的默认退避间隔与上限。

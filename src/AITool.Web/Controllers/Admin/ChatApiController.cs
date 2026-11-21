@@ -6,6 +6,7 @@ using System.Text.Json;
 using AITool.Application.Proxy;
 using AITool.Application.Sites;
 using AITool.Application.UsageLogs;
+using AITool.Infrastructure.Google;
 using AITool.Infrastructure.Persistence;
 using AITool.Infrastructure.Proxy;
 using AITool.Protocol;
@@ -1297,7 +1298,11 @@ public sealed class ChatApiController : ControllerBase
                 Content = new StringContent(requestBody, Encoding.UTF8, "application/json")
             };
 
+            var googleAccount = string.Equals(networkRequest.ManagedSource, "Google", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(networkRequest.AccountIdentity?.ProviderKey, "google", StringComparison.OrdinalIgnoreCase);
+            var antigravityHeaders = new AntigravityDesktopHeaders(HttpContext.RequestServices.GetService<IHeaderProfileCatalogService>());
             Task<HttpResponseMessage> sendTask;
+            bool decodeGzip;
             var sendKey = credential.UseResolvedApiKey ? credential.ApiKey : apiKey;
             {
                 if (protocolType == "Anthropic")
@@ -1320,10 +1325,12 @@ public sealed class ChatApiController : ControllerBase
                         httpRequest.Headers.TryAddWithoutValidation(header.Key, header.Value);
                     }
                 }
+                decodeGzip = await antigravityHeaders.ApplyForwardAsync(httpRequest, networkRequest.ForwardHeaders,
+                    googleAccount, sendKey, timeoutCts.Token);
                 sendTask = client.SendAsync(httpRequest, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token);
             }
             credential.Dispose(); // The gate protects initiation, not response or SSE consumption.
-            using var response = await sendTask;
+            using var response = decodeGzip ? AntigravityDesktopHeaders.DecodeResponse(await sendTask) : await sendTask;
             if (!response.IsSuccessStatusCode)
             {
                 stopwatch.Stop();

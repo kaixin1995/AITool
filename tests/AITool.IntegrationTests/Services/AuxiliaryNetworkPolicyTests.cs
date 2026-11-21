@@ -166,7 +166,7 @@ public sealed class AuxiliaryNetworkPolicyTests
         target.SiteKeyId.Should().Be(key.Id);
         target.ApiKey.Should().Be("selected-secret");
         target.EgressProxyUrl.Should().Be("profile:selected");
-        target.ClientEmulation.Should().Be("Antigravity");
+        target.ClientEmulation.Should().Be("AntigravityDesktop", "managed Google accounts upgrade legacy CLI mappings without changing account or egress identity");
         target.GoogleProjectId.Should().Be("project");
         target.ManagedSource.Should().Be("Google");
     }
@@ -201,6 +201,42 @@ public sealed class AuxiliaryNetworkPolicyTests
         credentials.Requests.Should().ContainSingle().Which.SiteId.Should().Be(siteId);
         credentials.Requests.Single().ManagedSource.Should().Be("Codex");
         credentials.Requests.Single().AccountIdentity.Should().Be(account);
+        transport.ReadWhileLeased.Should().BeTrue();
+        transport.Active.Should().Be(0);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Admin_chat_stream_sends_selected_antigravity_headers_and_decodes_gzip(bool managed)
+    {
+        var policies = new CapturingPolicies();
+        using var transport = new CapturingTransport("data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hello from Antigravity\"}]},\"finishReason\":\"STOP\"}]}}\n\n", gzip: true);
+        var account = managed ? new AccountIdentity("google", Guid.NewGuid()) : null;
+        var catalog = new AITool.IntegrationTests.Google.MutableDesktopCatalog();
+        catalog.SetHeaders(new() { ["User-Agent"] = "antigravity/hub/2.35.0", ["Accept-Encoding"] = "gzip", ["Authorization"] = "Bearer stale-profile" });
+        using var services = new ServiceCollection()
+            .AddSingleton<IForwardCredentialResolver>(new RecordingCredentials())
+            .AddSingleton<IHeaderProfileCatalogService>(catalog).BuildServiceProvider();
+        var controller = new ChatApiController(null!, null!, null!, null!, null!, null!, null!, null!, policies, transport)
+        {
+            ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext { RequestServices = services } }
+        };
+        var headers = ClientEmulationEngine.AntigravityCliHeaders();
+        if (managed) headers["Authorization"] = "Bearer stale-mapping";
+        var chunks = new List<string>();
+        var method = typeof(ChatApiController).GetMethod("ForwardStreamAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var task = (Task)method.Invoke(controller, ["Gemini", "https://daily-cloudcode-pa.googleapis.com", "standard-root",
+            "stream-test-token", "gemini-test", "hello", false, "high", (Func<string, Task>)(s => { chunks.Add(s); return Task.CompletedTask; }),
+            (Func<string, Task>)(_ => Task.CompletedTask), 15, headers, CancellationToken.None, "test-project",
+            "profile:stream", account, Guid.NewGuid(), managed ? "Google" : null])!;
+        await task;
+        chunks.Should().Contain("hello from Antigravity");
+        transport.Authorizations.Should().Equal("Bearer stream-test-token");
+        transport.LastHeaders["User-Agent"].Should().Be(managed ? "antigravity/hub/2.35.0" : AITool.Application.Google.GoogleAccountKinds.AntigravityUserAgent);
+        transport.LastHeaders["Accept-Encoding"].Should().Be("gzip");
+        transport.LastContentType.Should().Be("application/json");
+        policies.Requests.Should().ContainSingle().Which.AccountIdentity.Should().Be(account);
         transport.ReadWhileLeased.Should().BeTrue();
         transport.Active.Should().Be(0);
     }
@@ -773,10 +809,12 @@ public sealed class AuxiliaryNetworkPolicyTests
             => throw new InvalidOperationException("Expected account resolution.");
     }
 
-    private sealed class CapturingTransport(string body) : INetworkTransport, IDisposable
+    private sealed class CapturingTransport(string body, bool gzip = false) : INetworkTransport, IDisposable
     {
         public List<(ResolvedNetworkConfiguration Configuration, string Scope, string Purpose)> Calls { get; } = [];
         public List<string> Authorizations { get; } = [];
+        public Dictionary<string, string> LastHeaders { get; private set; } = new(StringComparer.OrdinalIgnoreCase);
+        public string? LastContentType { get; private set; }
         public int Active { get; private set; }
         public bool ReadWhileLeased { get; private set; }
         private HttpClient? _client;
@@ -784,7 +822,7 @@ public sealed class AuxiliaryNetworkPolicyTests
         {
             Calls.Add((configuration, isolationScope, purpose));
             Active++;
-            _client ??= new HttpClient(new Handler(this, body));
+            _client ??= new HttpClient(new Handler(this, body, gzip));
             return ValueTask.FromResult<INetworkTransportLease>(new Lease(this, _client));
         }
         public void Dispose() => _client?.Dispose();
@@ -793,22 +831,32 @@ public sealed class AuxiliaryNetworkPolicyTests
             public HttpClient Client => client;
             public ValueTask DisposeAsync() { owner.Active--; return ValueTask.CompletedTask; }
         }
-        private sealed class Handler(CapturingTransport owner, string body) : HttpMessageHandler
+        private sealed class Handler(CapturingTransport owner, string body, bool gzip) : HttpMessageHandler
         {
             protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
             {
                 owner.Authorizations.Add(string.Join("", request.Headers.GetValues("Authorization")));
-                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new Body(owner, body) });
+                owner.LastHeaders = request.Headers.ToDictionary(h => h.Key, h => string.Join(",", h.Value), StringComparer.OrdinalIgnoreCase);
+                owner.LastContentType = request.Content?.Headers.ContentType?.ToString();
+                var content = new Body(owner, body, gzip);
+                if (gzip) content.Headers.ContentEncoding.Add("gzip");
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = content });
             }
         }
-        private sealed class Body(CapturingTransport owner, string body) : HttpContent
+        private sealed class Body(CapturingTransport owner, string body, bool gzip) : HttpContent
         {
             protected override bool TryComputeLength(out long length) { length = 0; return false; }
             protected override async Task SerializeToStreamAsync(Stream stream, TransportContext? context)
             {
                 owner.ReadWhileLeased = owner.Active > 0;
                 owner.ReadWhileLeased.Should().BeTrue();
-                await stream.WriteAsync(System.Text.Encoding.UTF8.GetBytes(body));
+                var bytes = System.Text.Encoding.UTF8.GetBytes(body);
+                if (gzip)
+                {
+                    await using var compressed = new System.IO.Compression.GZipStream(stream, System.IO.Compression.CompressionMode.Compress, leaveOpen: true);
+                    await compressed.WriteAsync(bytes);
+                }
+                else await stream.WriteAsync(bytes);
             }
         }
     }

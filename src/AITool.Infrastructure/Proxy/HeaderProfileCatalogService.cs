@@ -318,6 +318,20 @@ public sealed class HeaderProfileCatalogService : IHeaderProfileCatalogService
                 existing.Name = def.Name;
                 existing.Description = def.Description;
                 existing.SortOrder = def.SortOrder;
+                // CLI's old release had only a UA. Upgrade only that exact known default;
+                // the generic legacy substring heuristics must not overwrite edited CLI profiles.
+                if (string.Equals(existing.Key, ClientEmulationConstants.Antigravity, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (string.IsNullOrWhiteSpace(existing.HeadersJson) || (existing.UpdatedAt is null && IsLegacyAntigravityCliDefault(existing.HeadersJson)))
+                        existing.HeadersJson = def.HeadersJson;
+                    continue;
+                }
+                // Desktop is also user-editable; old generic header heuristics must not reset it.
+                if (string.Equals(existing.Key, ClientEmulationConstants.AntigravityDesktop, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (string.IsNullOrWhiteSpace(existing.HeadersJson)) existing.HeadersJson = def.HeadersJson;
+                    continue;
+                }
                 // 若内置请求头发生升级且用户未修改过，同步最新请求头
                 // （各标记为对应预设旧版本的特征值；Kimi 预设旧版曾用 claude-cli UA，升级后指纹换为 KimiCLI/{版本}，
                 //   后续版本升级时需把 outgoing 版本串追加为标记）
@@ -375,6 +389,18 @@ public sealed class HeaderProfileCatalogService : IHeaderProfileCatalogService
         {
             return false;
         }
+    }
+
+    private static bool IsLegacyAntigravityCliDefault(string json)
+    {
+        try
+        {
+            var parsed = JsonSerializer.Deserialize<Dictionary<string, string>>(json);
+            return parsed is { Count: 1 } && parsed.Any(x =>
+                x.Key.Equals("User-Agent", StringComparison.OrdinalIgnoreCase)
+                && string.Equals(x.Value, "antigravity/cli/1.1.20 (aidev_client; os_type=windows; arch=amd64; cl=970154694; auth_method=consumer)", StringComparison.Ordinal));
+        }
+        catch (JsonException) { return false; }
     }
 
     public static List<HeaderProfile> GetDefaultBuiltInProfiles()
@@ -521,14 +547,23 @@ public sealed class HeaderProfileCatalogService : IHeaderProfileCatalogService
                 Id = Guid.Parse("10000000-0000-0000-0000-000000000006"),
                 Key = ClientEmulationConstants.Antigravity,
                 Name = "Google Antigravity CLI",
-                Description = "Google Cloud Antigravity CLI 官方真实特征指纹",
-                HeadersJson = JsonSerializer.Serialize(new Dictionary<string, string>
-                {
-                    ["User-Agent"] = GoogleAccountKinds.AntigravityUserAgent
-                }, JsonOptions),
+                Description = "Google Antigravity CLI agy 1.5.14 真实抓包特征（cl=1026970498）；CLI 更新源独立，OAuth 默认仍为 Desktop",
+                HeadersJson = JsonSerializer.Serialize(ClientEmulationEngine.AntigravityCliHeaders(), JsonOptions),
                 IsBuiltIn = true,
                 IsEnabled = true,
                 SortOrder = 6,
+                CreatedAt = DateTimeOffset.UtcNow
+            },
+            new HeaderProfile
+            {
+                Id = Guid.Parse("10000000-0000-0000-0000-000000000010"),
+                Key = ClientEmulationConstants.AntigravityDesktop,
+                Name = "Antigravity Desktop (OAuth 默认)",
+                Description = "Antigravity App 2.34.0 language_server hub 抓包特征；OAuth 拉模型、额度和模型调用共用此档案；cl 构建号不自动推算",
+                HeadersJson = JsonSerializer.Serialize(ClientEmulationEngine.AntigravityDesktopHeaders(), JsonOptions),
+                IsBuiltIn = true,
+                IsEnabled = true,
+                SortOrder = 7,
                 CreatedAt = DateTimeOffset.UtcNow
             },
             new HeaderProfile

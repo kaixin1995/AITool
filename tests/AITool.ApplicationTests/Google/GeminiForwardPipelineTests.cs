@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Net;
 using System.Text;
 using AITool.Application.Proxy;
@@ -43,10 +44,7 @@ public sealed class GeminiForwardPipelineTests
         EnableStreaming = streaming,
         RequestTimeoutSeconds = 30,
         RetryCount = 0,
-        ForwardHeaders = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["User-Agent"] = "antigravity/cli/1.1.20 (aidev_client; os_type=windows; arch=amd64; cl=970154694; auth_method=consumer)"
-        },
+        ForwardHeaders = ClientEmulationEngine.ResolveHeaders("Antigravity", null),
         TargetPath = streaming ? "/v1internal:streamGenerateContent?alt=sse" : "/v1internal:generateContent"
     };
 
@@ -136,6 +134,58 @@ public sealed class GeminiForwardPipelineTests
         result.Success.Should().BeTrue();
         result.HasStartedStreaming.Should().BeTrue();
         result.IsStreamInterrupted.Should().BeTrue("流有内容但未出现 finishReason，应视为中断");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Cli_profile_sends_captured_headers_and_decodes_gzip(bool streaming)
+    {
+        const string body = """{"response":{"candidates":[{"content":{"parts":[{"text":"cli works"}]},"finishReason":"STOP"}]}}""";
+        var payload = streaming ? $"data: {body}\n\n" : body;
+        var service = CreateService(message =>
+        {
+            message.Headers.GetValues("User-Agent").Should().ContainSingle().Which.Should().Contain("antigravity/cli/1.5.14").And.Contain("cl=1026970498");
+            message.Headers.GetValues("Accept-Encoding").Should().Equal("gzip");
+            message.Content!.Headers.ContentType!.ToString().Should().Be("application/json");
+            message.Headers.Authorization!.ToString().Should().Be("Bearer ya29-test-token");
+            message.Headers.Host.Should().BeNull();
+            message.Headers.TransferEncodingChunked.Should().BeNull();
+            using var buffer = new MemoryStream();
+            using (var gzip = new GZipStream(buffer, CompressionMode.Compress, leaveOpen: true))
+                gzip.Write(Encoding.UTF8.GetBytes(payload));
+            var content = new ByteArrayContent(buffer.ToArray());
+            content.Headers.ContentEncoding.Add("gzip");
+            content.Headers.ContentType = new(streaming ? "text/event-stream" : "application/json");
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = content };
+        });
+        var request = GeminiRequest(streaming, "{}");
+        // Unsupported encodings are not advertised even when the CLI profile is edited.
+        request.ForwardHeaders["Accept-Encoding"] = "br, gzip";
+        var events = new List<string>();
+        var result = streaming
+            ? await service.ForwardStreamingAsync(request, (line, _) => { events.Add(line); return Task.CompletedTask; })
+            : await service.ForwardAsync(request);
+        result.Success.Should().BeTrue(result.ErrorMessage);
+        if (streaming) events.Should().Contain(x => x.Contains("cli works"));
+        else result.ResponseBody.Should().Contain("cli works");
+    }
+
+    [Fact]
+    public async Task Cli_profile_can_disable_gzip_with_empty_header()
+    {
+        var service = CreateService(message =>
+        {
+            message.Headers.Contains("Accept-Encoding").Should().BeFalse();
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{"response":{"candidates":[{"content":{"parts":[{"text":"ok"}]}}]}}""")
+            };
+        });
+        var request = GeminiRequest(false, "{}");
+        request.ForwardHeaders["Accept-Encoding"] = "";
+        var result = await service.ForwardAsync(request);
+        result.Success.Should().BeTrue(result.ErrorMessage);
     }
 
     private sealed class StubHandler : HttpMessageHandler

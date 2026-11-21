@@ -157,7 +157,10 @@ public sealed class ClientEmulationEngineTests
             "gcp-proj-1",
             true);
 
-        Assert.StartsWith("antigravity/cli/1.1.20", headers["User-Agent"]);
+        Assert.Equal("antigravity/cli/1.5.14 (aidev_client; os_type=windows; arch=amd64; cl=1026970498; auth_method=consumer)", headers["User-Agent"]);
+        Assert.Equal("application/json", headers["Content-Type"]);
+        Assert.Equal("gzip", headers["Accept-Encoding"]);
+        Assert.Equal(3, headers.Count);
         Assert.False(headers.ContainsKey("x-goog-api-client"));
         Assert.False(headers.ContainsKey("requestId"));
         Assert.False(headers.ContainsKey("requestType"));

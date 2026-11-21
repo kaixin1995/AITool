@@ -53,6 +53,16 @@ public sealed class ClientVersionTextTests
     }
 
     [Fact]
+    public void Antigravity_cli_version_update_keeps_build_number_and_identity_fields()
+    {
+        const string ua = "antigravity/cli/1.5.14 (aidev_client; os_type=windows; arch=amd64; cl=1026970498; auth_method=consumer)";
+        ClientVersionText.ExtractVersion(ua).Should().Be("1.5.14");
+        ClientVersionText.ReplaceProductVersions(ua, "1.5.14", "1.5.15")
+            .Should().Be("antigravity/cli/1.5.15 (aidev_client; os_type=windows; arch=amd64; cl=1026970498; auth_method=consumer)");
+        ClientVersionText.CompareVersions("1.5.12", "1.5.14").Should().BeNegative("a stale changelog must not propose a downgrade");
+    }
+
+    [Fact]
     public void ReplaceProductVersions_replaces_every_product_version_segment_in_workbuddy_ua()
     {
         // WorkBuddy 三段式 UA：产品版本出现两次，CLI 版本段不得误伤。

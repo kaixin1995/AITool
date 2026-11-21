@@ -26,7 +26,7 @@ ProxyProtocolBridge（Gemini 桥）──► daily-cloudcode-pa v1internal 端�
 | | Antigravity |
 |---|---|
 | 上游端点 | `https://daily-cloudcode-pa.googleapis.com` |
-| 客户端身份 | Antigravity CLI（UA `antigravity/cli/1.1.20 (aidev_client; os_type=windows; arch=amd64; cl=970154694; auth_method=consumer)`） |
+| 客户端身份 | OAuth 管理链路统一使用 **Antigravity Desktop language_server**（UA `antigravity/hub/2.34.0 (aidev_client; os_type=windows; arch=amd64; cl=1026637980)`，可通过 Header Profiles 的 `AntigravityDesktop` 档案编辑）；原 `Antigravity` CLI 档案仍保留，仅供 CLI 路由手动选择 |
 | OAuth scope | cloud-platform + userinfo + cclog + experimentsandconfigs（5 个） |
 | project 来源 | loadCodeAssist → cloudaicompanionProject（含 onboardUser 轮询回退） |
 | 模型清单 | 动态 `v1internal:fetchAvailableModels`（含 claude-sonnet-4-6-thinking 与 gemini 分层别名补齐） |
@@ -55,7 +55,7 @@ ProxyProtocolBridge（Gemini 桥）──► daily-cloudcode-pa v1internal 端�
 ## Web 层接入点
 
 - **TargetPath**：Gemini 上游不走 `SiteEndpointPathResolver`，由控制器按流式选择 `/v1internal:streamGenerateContent?alt=sse` 或 `/v1internal:generateContent`（`ResolveGeminiTargetPath`）。鉴权为 Bearer（`ProxyForwardService.BuildRequestMessage` 的非 Anthropic 分支）。
-- **请求头**：`BuildForwardHeaders`（OpenAI 入口）/ 同构逻辑（Anthropic 入口）。Gemini 路由的默认仿真固定为 Antigravity（含 requestId / requestType=agent|image_gen / x-goog-api-client），显式配置的 `ClientEmulation` / `ExtraHeadersJson` / HeaderProfile 模板仍按三层配置叠加覆盖。
+- **请求头**：OAuth Antigravity 账号统一读取 `AntigravityDesktop` Header Profile，模型拉取/额度/账号状态/聊天与实际模型代理均使用 `antigravity/hub` 身份；存量路由即使遗留 CLI 映射也由托管账号身份兜底强制 Desktop，401 重试按实时档案重新生成头。常规 CLI 路由继续使用独立 `Antigravity` 预设。档案不可覆盖 OAuth Authorization 或 `Host` / Content-Length / Transfer-Encoding 等传输字段；只通告 gzip 编码并仅解压 Google gzip 响应；清空或删除 Accept-Encoding 后不再主动通告压缩。
 - **流式桥**：`OpenAiProxyController.GeminiStreaming.cs`（Gemini→OpenAI、Gemini→Responses、Gemini→Responses-WebSocket）与 `AnthropicProxyController.ForwardGeminiStreamAsAnthropicAsync`。Gemini 流无 [DONE]/message_stop 标记：candidates[0].finishReason 出现即视为正常完成（`ProxyForwardService` 流式解析与各桥的状态机均按此判定）。
 - **401 实时刷新**：`GoogleCredentialRefreshService`（同 Codex 模式，`CreateCredentialRefreshCallback` 按 ManagedSource 分派）。
 - **后台刷新**：`GoogleTokenRefreshService` 覆盖全部 Google 账号（access_token 约 1 小时有效：扫描 5 分钟 / 提前 10 分钟 / 同账号最小间隔 5 分钟 / invalid_grant 退避 30 分钟；历史 GeminiCli 行同样按 Antigravity 凭据刷新，失败即进入退避）。
@@ -81,6 +81,21 @@ ProxyProtocolBridge（Gemini 桥）──► daily-cloudcode-pa v1internal 端�
 - `tests/AITool.IntegrationTests/Proxy/ProxyProtocolBridgeGeminiTests.cs`（26 个）：请求三方向转换、封套/CLI 封套、思考覆盖（含 gemini-3 等级表达）、响应块/usage/stop_reason 映射、SSE 状态机（签名切块/跨块工具索引/收尾幂等）、空内容兜底、schema $ref/allOf 清理、usage 提取口径与部分 usage 跨块保留。
 - `tests/AITool.ApplicationTests/Google/GoogleAccountBasicsTests.cs`（16 个）：kinds 常量与归一化、Antigravity 端点/scope、授权 URL 构造（offline/consent/state/scope）、额度解析（remainingFraction→两桶聚合、无数据返回 null）、协议解析器 Gemini 分支与历史行为回归、Antigravity 模型拉取的 slug 与友好名解析。
 - `tests/AITool.ApplicationTests/Proxy/ProxyForwardServiceResponseTests.cs` 覆盖 Gemini `usage: null` 回退到 `response.usageMetadata`、字符串/null 数值容错；`tests/AITool.IntegrationTests/Chat/ChatApiTests.cs` 覆盖 Antigravity 最后一块 SSE 携带 usage 时聊天结果与 usage log 的 token 统计；`tests/AITool.IntegrationTests/Google/GoogleQuotaMatchingTests.cs` 覆盖额度两桶聚合（前缀归类、桶内最大已用、重置时间透出、噪声模型忽略）。
+
+## Desktop 请求头与版本更新（2026-11-21）
+
+- 调试工具「请求头模板库」新增 `AntigravityDesktop`，既有 catalog 自动补齐；不会覆盖用户编辑过的 CLI 档案。
+- 默认档案只有 User-Agent、Content-Type、Accept-Encoding。Bearer 由本次操作账号提供，不保存抓包报告中的 token 或本地 sidecar/CSRF 凭据。HTTP 协商和分帧仍由客户端处理，本次不宣称复刻 TLS/HTTP2 指纹。
+- `AntigravityDesktopHeaders` 每次操作读取启用档案；缺失/禁用/非法 JSON 退回 Desktop 默认身份。模型/路由缓存不缓存 Google 档案自定义头，删除档案头后不会被旧缓存重新带回；显式额外业务头仍保留，但账号身份头以实时档案为准。User-Agent/Content-Type 缺失时仍使用必需的 Desktop/JSON 兜底；Accept-Encoding 和其他可选头以档案内容为准。
+- Desktop 的官方版本源是 `https://antigravity.google/docs/changelog`（`rel-hub-*`）；CLI 的官方版本源是 `https://antigravity.google/docs/changelog?tab=cli`（`rel-cli-*`）。不混用导航、SDK 或正文中出现的其他版本。识别失败明确报错，不回退 AI 记忆。更新 UA 仅替换产品版本，`cl` 构建号不会自动推算。
+- 自动化验证：`AntigravityDesktopHeaderTests` 覆盖档案编辑、字段删除、账号 token 不串用、同步/流式/gzip 模型调用、账号状态、401 后重读、非法配置与压缩协商；`DedicatedOAuthNetworkTests` 使用 recording transport 验证生产网络绑定工厂拉模型/额度仍读取相同档案及账号策略；`HeaderProfilesApiTests` 和 `HeaderProfileCatalogUpgradeTests` 验证目录可见性与存量补齐；`AntigravityReleaseFeedTests` 验证 App/CLI 发布条目隔离。
+- 公网核实仅获取官方 changelog 页面，并核对 App/CLI 发布条目结构；上述账号与模型调用测试使用本地录制式假 HTTP，不消耗真实账号额度，也不代表已完成 Google 实网推理验收。代码构建/自动化通过不等于运行中的服务已部署，部署状态应单独确认。
+
+## 独立 CLI 请求头
+
+- 「Google Antigravity CLI」保留档案 Key `Antigravity`。默认头对齐 agy 1.5.14 抓包：`User-Agent: antigravity/cli/1.5.14 (aidev_client; os_type=windows; arch=amd64; cl=1026970498; auth_method=consumer)`、`Content-Type: application/json`、`Accept-Encoding: gzip`。缺失或原样保留 1.1.20 默认头的未编辑内置档案会升级；已有自定义头/版本、档案 ID 和启用状态保留。
+- 以 CLI 身份转发时可读取 gzip JSON 或 SSE；显式将 `Accept-Encoding` 置空可停止通告。认证仍由站点的实际凭据提供，Host、Content-Length、Transfer-Encoding 由 HTTP 客户端处理，不复制个人凭据、安装/会话 ID。`requestId` 是请求体字段，不加入默认头。
+- CLI 预设与 `AntigravityDesktop` 独立，不改变 OAuth 账号使用 Desktop 的规则。「AI 查最新版」按 CLI 官方日志确认版本，只建议向上更新，不因日志尚未列出已抓到的版本而降级，也不推算 `cl`。
 
 ## 与 gcli2api 的取舍
 

@@ -1,3 +1,4 @@
+using AITool.Application.Proxy;
 using AITool.Application.Codex;
 using AITool.Application.Google;
 using AITool.Application.Kimi;
@@ -16,7 +17,8 @@ public sealed class NetworkBoundOAuthClientFactory(
     AccountNetworkClientFactory clients,
     ILoggerFactory loggers,
     ICodexClientVersionResolver versions,
-    IAccountNetworkPolicyResolver resolver)
+    IAccountNetworkPolicyResolver resolver,
+    IHeaderProfileCatalogService? profiles = null)
 {
     private static readonly AITool.Infrastructure.Common.KeyedAsyncLock CredentialLocks = new();
 
@@ -24,10 +26,10 @@ public sealed class NetworkBoundOAuthClientFactory(
         => CredentialLocks.WaitAsync($"{provider}:{accountId:D}", ct);
 
     public BoundClients CreateForAccount(AccountIdentity account, string purpose)
-        => new(clients.CreateForAccount(account, purpose), loggers, versions);
+        => new(clients.CreateForAccount(account, purpose), loggers, versions, profiles);
 
     public BoundClients CreateForOperation(NetworkOperationContext operation, string purpose)
-        => new(clients.CreateForOperation(operation, purpose), loggers, versions);
+        => new(clients.CreateForOperation(operation, purpose), loggers, versions, profiles);
 
     public async Task<NetworkOperationContext> BeginOperationAsync(AccountNetworkSelection? selection,
         CancellationToken cancellationToken = default)
@@ -67,12 +69,14 @@ public sealed class NetworkBoundOAuthClientFactory(
     {
         private readonly ILoggerFactory _loggers;
         private readonly ICodexClientVersionResolver _versions;
-        internal BoundClients(HttpClient httpClient, ILoggerFactory loggers, ICodexClientVersionResolver versions)
+        private readonly IHeaderProfileCatalogService? _profiles;
+        internal BoundClients(HttpClient httpClient, ILoggerFactory loggers, ICodexClientVersionResolver versions, IHeaderProfileCatalogService? profiles)
         {
             HttpClient = httpClient;
             HttpClient.Timeout = TimeSpan.FromSeconds(30);
             _loggers = loggers;
             _versions = versions;
+            _profiles = profiles;
         }
 
         private ICodexOAuthClient? _codexOAuth;
@@ -86,11 +90,11 @@ public sealed class NetworkBoundOAuthClientFactory(
                 return _codexOAuth = new CodexOAuthClient(HttpClient);
             }
         }
-        public IGoogleOAuthClient GoogleOAuth => new GoogleOAuthClient(HttpClient);
+        public IGoogleOAuthClient GoogleOAuth => new GoogleOAuthClient(HttpClient, _profiles);
         public IKimiOAuthClient KimiOAuth => new KimiOAuthClient(HttpClient, _loggers.CreateLogger<KimiOAuthClient>());
         public IXaiOAuthClient XaiOAuth => new XaiOAuthClient(HttpClient, _loggers.CreateLogger<XaiOAuthClient>());
         public ICodexModelFetcher CodexModels => new CodexModelFetcher(HttpClient, _versions, _loggers.CreateLogger<CodexModelFetcher>());
-        public IGoogleModelFetcher GoogleModels => new GoogleModelFetcher(HttpClient);
+        public IGoogleModelFetcher GoogleModels => new GoogleModelFetcher(HttpClient, _profiles);
         public IKimiModelFetcher KimiModels => new KimiModelFetcher(HttpClient, _loggers.CreateLogger<KimiModelFetcher>());
         public IXaiModelFetcher XaiModels => new XaiModelFetcher(HttpClient, _loggers.CreateLogger<XaiModelFetcher>());
         public void Dispose() => HttpClient.Dispose();

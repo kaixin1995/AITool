@@ -75,8 +75,8 @@
     "Id": "10000000-0000-0000-0000-000000000006",
     "Key": "Antigravity",
     "Name": "Google Antigravity CLI",
-    "Description": "Google Cloud Antigravity CLI 官方真实特征指纹",
-    "HeadersJson": "{\n  \"User-Agent\": \"antigravity/cli/1.1.20 (aidev_client; os_type=windows; arch=amd64; cl=970154694; auth_method=consumer)\"\n}",
+    "Description": "Google Antigravity CLI agy 1.5.14 真实抓包特征（cl=1026970498）；CLI 更新源独立，OAuth 默认仍为 Desktop",
+    "HeadersJson": "{\"User-Agent\": \"antigravity/cli/1.5.14 (aidev_client; os_type=windows; arch=amd64; cl=1026970498; auth_method=consumer)\", \"Content-Type\": \"application/json\", \"Accept-Encoding\": \"gzip\"}",
     "IsBuiltIn": true,
     "IsEnabled": true,
     "SortOrder": 6,
@@ -93,6 +93,18 @@
     "IsEnabled": true,
     "SortOrder": 8,
     "CreatedAt": "2026-11-03T00:00:00Z",
+    "UpdatedAt": null
+  },
+  {
+    "Id": "10000000-0000-0000-0000-000000000010",
+    "Key": "AntigravityDesktop",
+    "Name": "Antigravity Desktop (OAuth 默认)",
+    "Description": "Antigravity App 2.34.0 language_server hub 抓包特征；OAuth 拉模型、额度和模型调用共用此档案；cl 构建号不自动推算",
+    "HeadersJson": "{\"User-Agent\": \"antigravity/hub/2.34.0 (aidev_client; os_type=windows; arch=amd64; cl=1026637980)\", \"Content-Type\": \"application/json\", \"Accept-Encoding\": \"gzip\"}",
+    "IsBuiltIn": true,
+    "IsEnabled": true,
+    "SortOrder": 7,
+    "CreatedAt": "2026-11-21T00:00:00Z",
     "UpdatedAt": null
   }
 ]

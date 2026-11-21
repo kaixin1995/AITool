@@ -42,13 +42,14 @@ public sealed class DedicatedOAuthNetworkTests : IDisposable
     private readonly RejectFallbackHandler _fallbackHandler = new();
     private readonly HttpClient _fallback;
     private readonly NetworkBoundOAuthClientFactory _factory;
+    private readonly Google.MutableDesktopCatalog _desktopProfiles = new();
 
     public DedicatedOAuthNetworkTests()
     {
         _fallback = new HttpClient(_fallbackHandler);
         _factory = new NetworkBoundOAuthClientFactory(
             new AccountNetworkClientFactory(_resolver, _transport),
-            NullLoggerFactory.Instance, new FixedVersion(), _resolver);
+            NullLoggerFactory.Instance, new FixedVersion(), _resolver, _desktopProfiles);
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddMemoryCache();
@@ -67,6 +68,30 @@ public sealed class DedicatedOAuthNetworkTests : IDisposable
         {
             Id = 1, OAuthFeaturesEnabled = true, OAuthAutoDisableThresholdPercent = 100
         }).ExecuteCommand();
+    }
+
+    [Fact]
+    public async Task Google_models_and_quota_use_live_desktop_profile_through_the_account_policy()
+    {
+        var account = await SeedAsync("google");
+        _desktopProfiles.SetHeaders(new() { ["User-Agent"] = "antigravity/hub/2.35.0", ["Accept-Encoding"] = "gzip" });
+        using (var bound = _factory.CreateForAccount(account.Identity, "models"))
+            Assert.NotEmpty(await bound.GoogleModels.FetchAsync("Antigravity", account.AccessToken, default));
+        _desktopProfiles.SetHeaders(new() { ["User-Agent"] = "antigravity/hub/2.36.0", ["Accept-Encoding"] = "gzip" });
+        Assert.True((await QueryQuotaAsync(account)).Success);
+
+        var requests = _transport.Requests.ToArray();
+        Assert.Equal(2, requests.Length);
+        Assert.Equal("antigravity/hub/2.35.0", requests[0].Header("User-Agent"));
+        Assert.Equal("antigravity/hub/2.36.0", requests[1].Header("User-Agent"));
+        Assert.All(requests, request =>
+        {
+            Assert.Equal(Scope(account.Identity), request.Scope);
+            Assert.Equal($"Bearer {account.AccessToken}", request.Header("Authorization"));
+            Assert.Equal("gzip", request.Header("Accept-Encoding"));
+            Assert.Null(request.Header("requestType"));
+        });
+        AssertNoFallbackOrSharedHeaders();
     }
 
     [Theory]
@@ -417,7 +442,7 @@ public sealed class DedicatedOAuthNetworkTests : IDisposable
             "codex" => new CodexQuotaService(_fallback, db, metadata, cache, CodexCredentials(db, metadata),
                 new FixedVersion(), NullLogger<CodexQuotaService>.Instance, networkFactory: _factory),
             "google" => new GoogleAccountQuotaService(_fallback, db, metadata, cache, GoogleCredentials(db, metadata),
-                NullLogger<GoogleAccountQuotaService>.Instance, networkFactory: _factory),
+                NullLogger<GoogleAccountQuotaService>.Instance, networkFactory: _factory, profiles: _desktopProfiles),
             "kimi" => new KimiQuotaService(_fallback, db, metadata, cache, KimiCredentials(db, metadata),
                 NullLogger<KimiQuotaService>.Instance, networkFactory: _factory),
             "xai" => new XaiQuotaService(_fallback, db, metadata, cache, _services.GetRequiredService<IXaiOAuthClient>(),

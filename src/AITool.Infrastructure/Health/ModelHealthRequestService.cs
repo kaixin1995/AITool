@@ -115,10 +115,13 @@ public sealed class ModelHealthRequestService
                 // 级联解析自定义请求头与客户端仿真特征（Mapping > Model > Site）
                 Dictionary<string, string> extraHeaders = new(StringComparer.OrdinalIgnoreCase);
                 var isAntigravity = ProxyProtocolBridge.IsAntigravityTarget(site.BaseUrl);
-                var effectiveEmulation = ResolveClientEmulation(mapping.ClientEmulation, model.ClientEmulation, site.ClientEmulation, protocolType, isAntigravity);
+                var isGoogleManaged = string.Equals(site.ManagedSource, "Google", StringComparison.OrdinalIgnoreCase);
+                var effectiveEmulation = isGoogleManaged
+                    ? Domain.Sites.ClientEmulationConstants.AntigravityDesktop
+                    : ResolveClientEmulation(mapping.ClientEmulation, model.ClientEmulation, site.ClientEmulation, protocolType, isAntigravity);
 
                 // 命中请求头模板方案（内置预设被编辑 / 自定义 Key）时作为最底层注入，显式 Site/Model/Mapping 头仍可覆盖。
-                if (!string.IsNullOrWhiteSpace(effectiveEmulation) && _headerProfileCatalogService != null)
+                if (!isGoogleManaged && !string.IsNullOrWhiteSpace(effectiveEmulation) && _headerProfileCatalogService != null)
                 {
                     var headerProfile = await _headerProfileCatalogService.GetByKeyAsync(effectiveEmulation, cancellationToken);
                     if (headerProfile?.IsEnabled == true && !string.IsNullOrWhiteSpace(headerProfile.HeadersJson))

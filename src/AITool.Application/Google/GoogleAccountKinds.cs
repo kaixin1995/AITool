@@ -2,12 +2,12 @@ namespace AITool.Application.Google;
 
 /// <summary>
 /// Google 账号接入方式与上游端点常量。
-/// Antigravity 走 daily-cloudcode-pa.googleapis.com 的 v1internal 接口（Antigravity CLI 客户端身份）。
+/// Antigravity 走 daily-cloudcode-pa.googleapis.com 的 v1internal 接口（Antigravity Desktop 客户端身份）。
 /// 历史上曾提供 GeminiCli（cloudcode-pa.googleapis.com）接入，已下线；存量账号经 Normalize 归一化为 Antigravity。
 /// </summary>
 public static class GoogleAccountKinds
 {
-    /// <summary>Antigravity CLI 客户端接入（https://daily-cloudcode-pa.googleapis.com）。</summary>
+    /// <summary>Antigravity OAuth 客户端接入（https://daily-cloudcode-pa.googleapis.com）。</summary>
     public const string Antigravity = "Antigravity";
 
     /// <summary>隐藏 Site 的 ManagedSource 标识（站点管理页据此过滤托管 Site）。</summary>
@@ -76,12 +76,15 @@ public static class GoogleAccountKinds
         ];
     }
 
-    /// <summary>Antigravity CLI 客户端 User-Agent（对齐 agy 1.1.20 真实官方抓包特征）。</summary>
-    public const string AntigravityUserAgent = "antigravity/cli/1.1.20 (aidev_client; os_type=windows; arch=amd64; cl=970154694; auth_method=consumer)";
+    /// <summary>Antigravity CLI 客户端 User-Agent（对齐 agy 1.5.14 真实官方抓包特征）。</summary>
+    public const string AntigravityUserAgent = "antigravity/cli/1.5.14 (aidev_client; os_type=windows; arch=amd64; cl=1026970498; auth_method=consumer)";
 
-    /// <summary>客户端 User-Agent（仅 Antigravity 一种接入方式）。</summary>
+    /// <summary>Desktop language_server identity, captured from Antigravity App 2.34.0.</summary>
+    public const string AntigravityDesktopUserAgent = "antigravity/hub/2.34.0 (aidev_client; os_type=windows; arch=amd64; cl=1026637980)";
+
+    /// <summary>OAuth accounts use the Desktop identity; CLI remains a separate emulation preset.</summary>
     public static string GetUserAgent(string? accountKind = null)
     {
-        return AntigravityUserAgent;
+        return AntigravityDesktopUserAgent;
     }
 }

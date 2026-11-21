@@ -152,8 +152,12 @@ public static partial class ClientEmulationEngine
                 break;
 
             case ClientEmulationConstants.Antigravity:
-                // Google Antigravity 官方 CLI 真实特征（对齐 agy 1.1.20 抓包，HTTP 请求头仅设置官方 User-Agent）
-                headers["User-Agent"] = GoogleAccountKinds.AntigravityUserAgent;
+                // agy 1.5.14 model/status/inference requests share these captured headers.
+                foreach (var (key, value) in AntigravityCliHeaders()) headers[key] = value;
+                break;
+
+            case ClientEmulationConstants.AntigravityDesktop:
+                foreach (var (key, value) in AntigravityDesktopHeaders()) headers[key] = value;
                 break;
 
             case ClientEmulationConstants.WorkBuddy:
@@ -199,6 +203,20 @@ public static partial class ClientEmulationEngine
                 break;
         }
     }
+
+    public static Dictionary<string, string> AntigravityCliHeaders() => new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["User-Agent"] = GoogleAccountKinds.AntigravityUserAgent,
+        ["Content-Type"] = "application/json",
+        ["Accept-Encoding"] = "gzip"
+    };
+
+    public static Dictionary<string, string> AntigravityDesktopHeaders() => new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["User-Agent"] = GoogleAccountKinds.AntigravityDesktopUserAgent,
+        ["Content-Type"] = "application/json",
+        ["Accept-Encoding"] = "gzip"
+    };
 
     public static Dictionary<string, string> ClaudeDesktopHeaders() => new(StringComparer.OrdinalIgnoreCase)
     {

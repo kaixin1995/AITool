@@ -477,7 +477,7 @@ public sealed class ProxyRequestMetadataCache
                         var site = item.site;
                         var model = item.model;
                         var candidates = ResolveSiteKeyCandidates(site.Id, site.ApiKey, siteKeysBySite);
-                        var chatEmulation = ResolveClientEmulation(mapping.ClientEmulation, model.ClientEmulation, site.ClientEmulation);
+                        var chatEmulation = ResolveClientEmulation(mapping.ClientEmulation, model.ClientEmulation, site.ClientEmulation, site.ManagedSource);
 
                         foreach (var candidate in candidates)
                         {
@@ -497,7 +497,7 @@ public sealed class ProxyRequestMetadataCache
                                 EndpointPathMode = site.EndpointPathMode,
                                 ApiKey = candidate.ApiKey,
                                 SiteModelName = mapping.RemoteModelName,
-                                ExtraHeaders = BuildEffectiveExtraHeaders(chatEmulation, headerProfileMap, site.ExtraHeadersJson, model.ExtraHeadersJson, mapping.ExtraHeadersJson),
+                                ExtraHeaders = BuildEffectiveExtraHeaders(chatEmulation, UseLiveGoogleHeaders(site.ManagedSource) ? null : headerProfileMap, site.ExtraHeadersJson, model.ExtraHeadersJson, mapping.ExtraHeadersJson),
                                 ClientEmulation = chatEmulation,
                                 EgressProxyUrl = SelectEgressProxy(mapping.EgressProxyUrl, candidate.EgressProxyUrl, site.EgressProxyUrl),
                                 GoogleProjectId = googleProjectsBySite.TryGetValue(site.Id, out var chatGoogleProject) ? chatGoogleProject : string.Empty
@@ -1604,8 +1604,8 @@ public sealed class ProxyRequestMetadataCache
                             mapping = m2;
                         }
 
-                        var clientEmulation = ResolveClientEmulation(mapping?.ClientEmulation, model?.ClientEmulation, site.ClientEmulation);
-                        var extraHeaders = BuildEffectiveExtraHeaders(clientEmulation, headerProfileMap, site.ExtraHeadersJson, model?.ExtraHeadersJson, mapping?.ExtraHeadersJson);
+                        var clientEmulation = ResolveClientEmulation(mapping?.ClientEmulation, model?.ClientEmulation, site.ClientEmulation, site.ManagedSource);
+                        var extraHeaders = BuildEffectiveExtraHeaders(clientEmulation, UseLiveGoogleHeaders(site.ManagedSource) ? null : headerProfileMap, site.ExtraHeadersJson, model?.ExtraHeadersJson, mapping?.ExtraHeadersJson);
                         // 思考等级优先级：站点映射 > 模型库 > 透传（均为空则透传客户端原始值）。
                         var overrideReasoningEffort = !string.IsNullOrWhiteSpace(mapping?.OverrideReasoningEffort)
                             ? mapping!.OverrideReasoningEffort!.Trim()
@@ -1843,7 +1843,7 @@ public sealed class ProxyRequestMetadataCache
                                 .First();
 
                             var candidates = ResolveSiteKeyCandidates(first.SiteId, first.ApiKey, siteKeysBySite);
-                            var fallbackEmulation = ResolveClientEmulation(first.MappingClientEmulation, first.ModelClientEmulation, first.SiteClientEmulation);
+                            var fallbackEmulation = ResolveClientEmulation(first.MappingClientEmulation, first.ModelClientEmulation, first.SiteClientEmulation, first.ManagedSource);
                             return candidates.Select(candidate => new CachedFallbackTarget
                             {
                                 AccountIdentity = accountOwners.GetValueOrDefault(first.SiteId),
@@ -1859,7 +1859,7 @@ public sealed class ProxyRequestMetadataCache
                                 EndpointPathMode = first.EndpointPathMode,
                                 ApiKey = candidate.ApiKey,
                                 SiteModelName = first.SiteModelName,
-                                ExtraHeaders = BuildEffectiveExtraHeaders(fallbackEmulation, fallbackHeaderProfileMap, first.SiteExtraHeadersJson, first.ModelExtraHeadersJson, first.MappingExtraHeadersJson),
+                                ExtraHeaders = BuildEffectiveExtraHeaders(fallbackEmulation, UseLiveGoogleHeaders(first.ManagedSource) ? null : fallbackHeaderProfileMap, first.SiteExtraHeadersJson, first.ModelExtraHeadersJson, first.MappingExtraHeadersJson),
                                 ClientEmulation = fallbackEmulation,
                                 EgressProxyUrl = SelectEgressProxy(first.MappingEgressProxyUrl, candidate.EgressProxyUrl, first.SiteEgressProxyUrl),
                                 GoogleProjectId = googleProjectsBySite.TryGetValue(first.SiteId, out var fallbackGoogleProject) ? fallbackGoogleProject : string.Empty
@@ -1995,12 +1995,17 @@ public sealed class ProxyRequestMetadataCache
         }
     }
 
+    private static bool UseLiveGoogleHeaders(string? managedSource) =>
+        string.Equals(managedSource, "Google", StringComparison.OrdinalIgnoreCase);
+
     /// <summary>
-    /// 解析客户端特征模拟预设类型（优先级：SiteModelMapping > ModelLibraryItem > Site）。
-    /// 内置预设返回归一化名称；非预设的自定义值按"请求头模板方案 Key"原样透传（运行时经 HeaderProfiles 解析）。
+    /// Google OAuth accounts always select the live Desktop profile, including legacy CLI mappings.
+    /// Ordinary sites retain Mapping > Model > Site precedence and custom profile keys.
     /// </summary>
-    internal static string ResolveClientEmulation(string? mappingEmulation, string? modelEmulation, string? siteEmulation)
+    internal static string ResolveClientEmulation(string? mappingEmulation, string? modelEmulation, string? siteEmulation, string? managedSource = null)
     {
+        if (UseLiveGoogleHeaders(managedSource))
+            return ClientEmulationConstants.AntigravityDesktop;
         foreach (var candidate in new[] { mappingEmulation, modelEmulation, siteEmulation })
         {
             var trimmed = candidate?.Trim();

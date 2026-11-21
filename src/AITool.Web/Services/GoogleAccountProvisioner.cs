@@ -427,7 +427,7 @@ public sealed class GoogleAccountProvisioner
         var modelList = models.ToList();
         if (modelList.Count == 0) return;
 
-        var emulation = ClientEmulationConstants.Antigravity;
+        var emulation = ClientEmulationConstants.AntigravityDesktop;
 
         var remoteNames = modelList.Select(m => m.Slug).Distinct().ToList();
 
@@ -499,7 +499,7 @@ public sealed class GoogleAccountProvisioner
             .ToList();
         if (modelList.Count == 0) return;
 
-        var emulation = ClientEmulationConstants.Antigravity;
+        var emulation = ClientEmulationConstants.AntigravityDesktop;
 
         var remoteNames = modelList.Select(model => model.Slug).ToList();
         var selectionByRemote = modelList.ToDictionary(model => model.Slug, StringComparer.OrdinalIgnoreCase);

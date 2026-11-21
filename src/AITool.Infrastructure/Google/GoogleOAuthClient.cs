@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text.Json;
+using AITool.Application.Proxy;
 using AITool.Application.Google;
 using AITool.Infrastructure.Common;
 
@@ -20,10 +21,12 @@ public sealed class GoogleOAuthClient : IGoogleOAuthClient
     private static readonly KeyedAsyncLock RefreshLocks = new();
 
     private readonly HttpClient _httpClient;
+    private readonly AntigravityDesktopHeaders _headers;
 
-    public GoogleOAuthClient(HttpClient httpClient)
+    public GoogleOAuthClient(HttpClient httpClient, IHeaderProfileCatalogService? profiles = null)
     {
         _httpClient = httpClient;
+        _headers = new AntigravityDesktopHeaders(profiles);
     }
 
     /// <inheritdoc />
@@ -198,7 +201,7 @@ public sealed class GoogleOAuthClient : IGoogleOAuthClient
                 metadata = new { ideType = "ANTIGRAVITY" }
             };
             using var response = await PostInternalAsync(
-                $"{baseUrl}/v1internal:loadCodeAssist", accessToken, body, "antigravity", ct);
+                $"{baseUrl}/v1internal:loadCodeAssist", accessToken, body, ct);
             if (!response.IsSuccessStatusCode)
             {
                 return null;
@@ -316,7 +319,7 @@ public sealed class GoogleOAuthClient : IGoogleOAuthClient
                 }
             };
             string tierId = "LEGACY";
-            using (var loadResponse = await PostInternalAsync($"{baseUrl}/v1internal:loadCodeAssist", accessToken, loadBody, "antigravity", ct))
+            using (var loadResponse = await PostInternalAsync($"{baseUrl}/v1internal:loadCodeAssist", accessToken, loadBody, ct))
             {
                 if (loadResponse.IsSuccessStatusCode)
                 {
@@ -353,7 +356,7 @@ public sealed class GoogleOAuthClient : IGoogleOAuthClient
             // 长时间运行操作轮询（对齐 gcli2api：5 次 × 2 秒）。
             for (var attempt = 0; attempt < 5; attempt++)
             {
-                using var response = await PostInternalAsync($"{baseUrl}/v1internal:onboardUser", accessToken, onboardBody, "antigravity", ct);
+                using var response = await PostInternalAsync($"{baseUrl}/v1internal:onboardUser", accessToken, onboardBody, ct);
                 if (!response.IsSuccessStatusCode)
                 {
                     return null;
@@ -396,7 +399,6 @@ public sealed class GoogleOAuthClient : IGoogleOAuthClient
         string url,
         string accessToken,
         object body,
-        string userAgent,
         CancellationToken ct)
     {
         using var request = new HttpRequestMessage(HttpMethod.Post, url)
@@ -404,8 +406,10 @@ public sealed class GoogleOAuthClient : IGoogleOAuthClient
             Content = new StringContent(JsonSerializer.Serialize(body), System.Text.Encoding.UTF8, "application/json")
         };
         request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", accessToken);
-        request.Headers.TryAddWithoutValidation("User-Agent", userAgent);
-        return await _httpClient.SendAsync(request, ct);
+        await _headers.ApplyAsync(request, ct);
+        // Status/onboarding responses are small; buffer them under HttpClient.Timeout as before.
+        // ResponseHeadersRead would end that budget before a stalled response body is consumed.
+        return AntigravityDesktopHeaders.DecodeResponse(await _httpClient.SendAsync(request, ct));
     }
 
     /// <summary>

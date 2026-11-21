@@ -1,6 +1,7 @@
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
+using AITool.Application.Proxy;
 using AITool.Application.Google;
 
 namespace AITool.Infrastructure.Google;
@@ -12,10 +13,12 @@ namespace AITool.Infrastructure.Google;
 public sealed class GoogleModelFetcher : IGoogleModelFetcher
 {
     private readonly HttpClient _httpClient;
+    private readonly AntigravityDesktopHeaders _headers;
 
-    public GoogleModelFetcher(HttpClient httpClient)
+    public GoogleModelFetcher(HttpClient httpClient, IHeaderProfileCatalogService? profiles = null)
     {
         _httpClient = httpClient;
+        _headers = new AntigravityDesktopHeaders(profiles);
     }
 
     /// <inheritdoc />
@@ -33,13 +36,11 @@ public sealed class GoogleModelFetcher : IGoogleModelFetcher
             Content = new StringContent("{}", Encoding.UTF8, "application/json")
         };
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
-        request.Headers.TryAddWithoutValidation("User-Agent", GoogleAccountKinds.GetUserAgent(accountKind));
-        request.Headers.TryAddWithoutValidation("requestId", $"req-{Guid.NewGuid():N}");
-        request.Headers.TryAddWithoutValidation("requestType", "agent");
+        await _headers.ApplyAsync(request, ct);
 
         using var requestBudget = CancellationTokenSource.CreateLinkedTokenSource(ct);
         if (_httpClient.Timeout != Timeout.InfiniteTimeSpan) requestBudget.CancelAfter(_httpClient.Timeout);
-        using var response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, requestBudget.Token);
+        using var response = AntigravityDesktopHeaders.DecodeResponse(await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, requestBudget.Token));
         if (response.StatusCode == System.Net.HttpStatusCode.Unauthorized)
             throw new AITool.Infrastructure.Codex.ModelAccessTokenUnauthorizedException();
         if (!response.IsSuccessStatusCode)

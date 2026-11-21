@@ -36,6 +36,12 @@ public sealed class HeaderProfilesApiTests
         profiles.Should().Contain(p => p.Key == "CodexVsCode" && p.IsBuiltIn);
         profiles.Should().Contain(p => p.Key == "ZCode" && p.IsBuiltIn);
         profiles.Should().Contain(p => p.Key == "Antigravity" && p.IsBuiltIn);
+        var cli = profiles.Should().ContainSingle(p => p.Key == "Antigravity").Subject;
+        JsonSerializer.Deserialize<Dictionary<string, string>>(cli.HeadersJson!)
+            .Should().BeEquivalentTo(AITool.Infrastructure.Proxy.ClientEmulationEngine.AntigravityCliHeaders());
+        var antigravityDesktop = profiles.Should().ContainSingle(p => p.Key == "AntigravityDesktop" && p.IsBuiltIn && p.IsEnabled).Subject;
+        var desktopHeaders = JsonSerializer.Deserialize<Dictionary<string, string>>(antigravityDesktop.HeadersJson!);
+        desktopHeaders.Should().BeEquivalentTo(AITool.Infrastructure.Proxy.ClientEmulationEngine.AntigravityDesktopHeaders());
         var workBuddy = profiles.FirstOrDefault(p => p.Key == "WorkBuddy" && p.IsBuiltIn);
         workBuddy.Should().NotBeNull();
         workBuddy!.HeadersJson.Should().Contain("X-AITool-Force-Stream");

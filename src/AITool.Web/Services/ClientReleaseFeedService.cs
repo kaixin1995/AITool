@@ -10,7 +10,7 @@ namespace AITool.Web.Services;
 /// （GitHub Releases / npm registry），输出事实清单供 AI 总结最新版本。
 /// <para>
 /// 确定性数据优先、AI 只做归纳，而不是让 AI 凭训练记忆猜版本号。
-/// 没有公开发布源的档案（如 ZCode / Antigravity 闭源客户端）返回失败，调用方回落 AI 自身知识。
+/// 没有公开发布源的档案返回失败；Antigravity 仅采信官方对应产品板块。
 /// 查询结果按档案 Key 进程级缓存 30 分钟（GitHub 未认证配额 60 次/小时，手动低频按钮足够）。
 /// </para>
 /// </summary>
@@ -111,8 +111,11 @@ public sealed partial class ClientReleaseFeedService
         ],
         ["antigravity"] =
         [
-            // antigravity.google/changelog 含多个产品板块（2.0/CLI/SDK/IDE），摘要整体交给 AI 按客户端身份识别 CLI 板块。
-            new ReleaseSource("changelog", "官方更新页: antigravity.google/changelog", "https://antigravity.google/changelog")
+            new ReleaseSource("antigravity-cli", "Antigravity CLI 官方更新日志", "https://antigravity.google/docs/changelog?tab=cli")
+        ],
+        ["antigravitydesktop"] =
+        [
+            new ReleaseSource("antigravity-app", "Antigravity App/Desktop 官方更新日志", "https://antigravity.google/docs/changelog")
         ],
         ["workbuddy"] =
         [
@@ -179,6 +182,8 @@ public sealed partial class ClientReleaseFeedService
                     var lines = source.Kind switch
                     {
                         "npm" => ParseNpmLatest(body),
+                        "antigravity-app" => WrapDigestAsFacts(ExtractAntigravityChangelogDigest(body, desktop: true)),
+                        "antigravity-cli" => WrapDigestAsFacts(ExtractAntigravityChangelogDigest(body, desktop: false)),
                         // changelog 网页只做降噪摘要，版本识别交给 AI（页面结构随时可能改版，不做硬编码解析）。
                         "changelog" => WrapDigestAsFacts(ExtractChangelogDigest(body)),
                         _ => ParseGitHubReleases(body)
@@ -205,6 +210,22 @@ public sealed partial class ClientReleaseFeedService
             : new ReleaseFeedResult(false, string.Empty, string.Empty);
         Cache[key] = (DateTimeOffset.UtcNow, result);
         return result;
+    }
+
+    /// <summary>Use structured release rows, not sidebar versions or prose mentioning another product.</summary>
+    public static string ExtractAntigravityChangelogDigest(string html, bool desktop)
+    {
+        html = RegexScriptBlocks().Replace(html, " ");
+        var product = desktop ? "hub" : "cli";
+        var release = Regex.Match(html,
+            $"<article\\b[^>]*\\sid=[\"']rel-{product}-(?<version>\\d+\\.\\d+\\.\\d+)[\"'][^>]*>(?<body>.*?)</article>",
+            RegexOptions.IgnoreCase | RegexOptions.Singleline);
+        if (!release.Success) return string.Empty;
+
+        // The first stable release row is the site's latest for this product.
+        var date = Regex.Match(release.Groups["body"].Value, @"<time\b[^>]*>(?<date>[^<]+)</time>", RegexOptions.IgnoreCase);
+        var productName = desktop ? "Antigravity App" : "Antigravity CLI";
+        return $"- {productName} 官方正式版：{release.Groups["version"].Value}（{System.Net.WebUtility.HtmlDecode(date.Groups["date"].Value).Trim()}）";
     }
 
     /// <summary>把摘要文本包装成事实清单（空摘要返回空清单表示该源无数据）。</summary>
