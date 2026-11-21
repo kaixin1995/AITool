@@ -1372,7 +1372,12 @@ public sealed class ChatApiController : ControllerBase
                 };
             }
 
-            await using var stream = await response.Content.ReadAsStreamAsync(timeoutCts.Token);
+            // Establishment timeout ends at successful headers; each SSE read gets an idle budget.
+            timeoutCts.CancelAfter(Timeout.InfiniteTimeSpan);
+            using var lifetimeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            lifetimeCts.CancelAfter(TimeSpan.FromMinutes(30));
+            using var idleCts = CancellationTokenSource.CreateLinkedTokenSource(lifetimeCts.Token);
+            await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
             using var reader = new StreamReader(stream, Encoding.UTF8);
             var contentBuilder = new StringBuilder();
             var reasoningBuilder = new StringBuilder();
@@ -1383,11 +1388,16 @@ public sealed class ChatApiController : ControllerBase
 
             while (!done)
             {
-                var line = await reader.ReadLineAsync(timeoutCts.Token);
+                idleCts.CancelAfter(TimeSpan.FromSeconds(Math.Max(1, requestTimeoutSeconds)));
+                var line = await reader.ReadLineAsync(idleCts.Token);
+                idleCts.CancelAfter(Timeout.InfiniteTimeSpan);
                 if (line is null)
                 {
                     break;
                 }
+                if (line.Length > 1024 * 1024 || contentBuilder.Length + reasoningBuilder.Length > 8 * 1024 * 1024
+                    || dataLines.Sum(x => x.Length) > 2 * 1024 * 1024)
+                    throw new InvalidOperationException("Admin chat stream exceeded its bounded response size.");
 
                 if (line.Length == 0)
                 {

@@ -22,7 +22,7 @@ public sealed class ProxyAccessKey
     public string KeyName { get; set; } = string.Empty;
 
     /// <summary>
-    /// 明文密钥值，用于系统保存或展示当前可直接使用的访问密钥内容。
+    /// 历史兼容列。启动时清除已有明文；新增密钥不会写入。
     /// </summary>
     [SugarColumn(Length = 500, IsNullable = false)]
     public string PlainKey { get; set; } = string.Empty;

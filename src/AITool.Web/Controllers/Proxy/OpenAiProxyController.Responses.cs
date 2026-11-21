@@ -253,6 +253,7 @@ public sealed partial class OpenAiProxyController
 
     private async Task<IActionResult> ResponsesCoreGuarded(CancellationToken cancellationToken, bool isCompact)
     {
+        if (!await HasValidAccessKeyBeforeBodyAsync(cancellationToken)) return InvalidEarlyAccessKey();
         using var reader = new StreamReader(Request.Body, Encoding.UTF8);
         var requestBody = await reader.ReadToEndAsync(cancellationToken);
 

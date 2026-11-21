@@ -11,8 +11,8 @@ export async function login(password: string): Promise<TokenPair> {
   return httpPost<TokenPair>('/api/auth/login', { password })
 }
 
-export async function setup(password: string, confirmPassword: string): Promise<TokenPair> {
-  const req: SetupRequest = { password, confirmPassword }
+export async function setup(password: string, confirmPassword: string, bootstrapToken: string): Promise<TokenPair> {
+  const req: SetupRequest = { password, confirmPassword, bootstrapToken }
   return httpPost<TokenPair>('/api/auth/setup', req)
 }
 

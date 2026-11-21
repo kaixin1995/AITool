@@ -28,6 +28,10 @@
     <BuildTimestamp>$([System.DateTime]::UtcNow.ToString("O"))</BuildTimestamp>
   </PropertyGroup>
   <ItemGroup>
+    <Content Remove=".aitool-auth.json;.aitool-auth.json.*" />
+    <None Remove=".aitool-auth.json;.aitool-auth.json.*" />
+  </ItemGroup>
+  <ItemGroup>
     <AssemblyMetadata Include="BuildTimestamp" Value="$(BuildTimestamp)" />
   </ItemGroup>
   <ItemGroup>

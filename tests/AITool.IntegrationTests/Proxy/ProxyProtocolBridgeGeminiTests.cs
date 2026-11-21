@@ -162,10 +162,10 @@ public sealed class ProxyProtocolBridgeGeminiTests
         contents[2]!["parts"]!.AsArray()[0]!["functionResponse"]!["id"]!.GetValue<string>().Should().Be("toolu_1");
         contents[2]!["parts"]!.AsArray()[1]!["text"]!.GetValue<string>().Should().Be("continue");
 
-        // generationConfig：强制 maxOutputTokens=64000 / topK=64（gcli2api 同款）
+        // Preserve explicit output limits and do not invent a sampling topK.
         var config = request["generationConfig"]!.AsObject();
-        config["maxOutputTokens"]!.GetValue<int>().Should().Be(64000);
-        config["topK"]!.GetValue<int>().Should().Be(64);
+        config["maxOutputTokens"]!.GetValue<int>().Should().Be(2048);
+        config.ContainsKey("topK").Should().BeFalse();
         config["temperature"]!.GetValue<double>().Should().Be(0.3);
 
         // tools → functionDeclarations（parametersJsonSchema 保留 required）
@@ -368,6 +368,32 @@ public sealed class ProxyProtocolBridgeGeminiTests
         thinking["thinkingLevel"]!.GetValue<string>().Should().Be("low");
         // gemini-3 覆盖等级时只写 thinkingLevel，不再写 thinkingBudget。
         thinking.ContainsKey("thinkingBudget").Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData("OpenAI")]
+    [InlineData("Anthropic")]
+    [InlineData("Responses")]
+    public void Gemini4_preserves_level_overrides_through_all_client_bridges_and_cli_wrap(string protocol)
+    {
+        var body = protocol switch
+        {
+            "Anthropic" => """{"max_tokens":2048,"system":"Keep original policy","thinking":{"type":"enabled","budget_tokens":8192},"messages":[{"role":"user","content":"hello"}]}""",
+            "Responses" => """{"max_output_tokens":2048,"instructions":"Keep original policy","input":"hello"}""",
+            _ => """{"max_tokens":2048,"temperature":0.3,"messages":[{"role":"system","content":"Keep original policy"},{"role":"user","content":"hello"}]}"""
+        };
+        foreach (var model in new[] { "gemini-4-neon-high", "gemini-4-argon-high", "gemini-4-hydrogen-high", "gemini-3.8-flash-high" })
+        {
+            var result = ProxyProtocolBridge.PrepareRequestBody(protocol, "Gemini", body, model, false,
+                overrideReasoningEffort: "high", targetBaseUrl: AntigravityBaseUrl);
+            var inner = ParseEnvelope(result)["request"]!;
+            var thinking = inner["generationConfig"]!["thinkingConfig"]!.AsObject();
+            thinking["thinkingLevel"]!.GetValue<string>().Should().Be("high");
+            thinking.ContainsKey("thinkingBudget").Should().BeFalse();
+            inner["generationConfig"]!["maxOutputTokens"]!.GetValue<int>().Should().Be(2048);
+            inner["systemInstruction"]!.ToJsonString().Should().Contain("Keep original policy");
+            inner["contents"]!.ToJsonString().Should().Contain("hello");
+        }
     }
 
     // ============ Antigravity CLI 封套 ============

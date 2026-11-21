@@ -79,6 +79,11 @@
         </StackPanel>
 
         <StackPanel IsVisible="{Binding IsSetupMode}" Spacing="7">
+          <TextBlock FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource AppCodeForegroundBrush}" Text="部署初始化令牌" />
+          <TextBox Classes="form-input" PasswordChar="●" Text="{Binding BootstrapToken}" Watermark=".aitool-auth.json 中的 BootstrapToken" />
+        </StackPanel>
+
+        <StackPanel IsVisible="{Binding IsSetupMode}" Spacing="7">
           <TextBlock FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource AppCodeForegroundBrush}" Text="确认密码" />
           <TextBox
               Classes="form-input"

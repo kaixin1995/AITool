@@ -385,6 +385,7 @@ public sealed partial class OpenAiProxyController : ControllerBase
     [HttpPost("/v1/completions")]
     public async Task<IActionResult> Completions(CancellationToken cancellationToken)
     {
+        if (!await HasValidAccessKeyBeforeBodyAsync(cancellationToken)) return InvalidEarlyAccessKey();
         using var reader = new StreamReader(Request.Body, Encoding.UTF8);
         var requestBody = await reader.ReadToEndAsync(cancellationToken);
 
@@ -434,6 +435,7 @@ public sealed partial class OpenAiProxyController : ControllerBase
     [HttpPost("/v1/chat/completions")]
     public async Task<IActionResult> ChatCompletions(CancellationToken cancellationToken)
     {
+        if (!await HasValidAccessKeyBeforeBodyAsync(cancellationToken)) return InvalidEarlyAccessKey();
         // 读取原始请求体
         using var reader = new StreamReader(Request.Body, Encoding.UTF8);
         var requestBody = await reader.ReadToEndAsync(cancellationToken);
@@ -500,6 +502,7 @@ public sealed partial class OpenAiProxyController : ControllerBase
     [HttpPost("/v1/embeddings")]
     public async Task<IActionResult> Embeddings(CancellationToken cancellationToken)
     {
+        if (!await HasValidAccessKeyBeforeBodyAsync(cancellationToken)) return InvalidEarlyAccessKey();
         using var reader = new StreamReader(Request.Body, Encoding.UTF8);
         var requestBody = await reader.ReadToEndAsync(cancellationToken);
 
@@ -551,6 +554,18 @@ public sealed partial class OpenAiProxyController : ControllerBase
     /// <summary>
     /// 统一处理 OpenAI 风格请求，并根据路由能力自动选择直连或 Anthropic 兼容中转。
     /// </summary>
+    private async Task<bool> HasValidAccessKeyBeforeBodyAsync(CancellationToken ct)
+    {
+        var auth = Request.Headers.Authorization.ToString();
+        var token = auth.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase) ? auth[7..] : string.Empty;
+        return await _metadataCache.ValidateAccessKeyAsync(token, ct) is not null;
+    }
+
+    private IActionResult InvalidEarlyAccessKey() => Unauthorized(new { error = new
+    {
+        message = "访问密钥无效或缺失", type = "authentication_error", code = "invalid_access_key"
+    } });
+
     private async Task<IActionResult> ProcessOpenAiLikeRequestAsync(
         string routeLabel,
         string requestBody,

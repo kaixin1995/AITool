@@ -11,7 +11,14 @@ public static class HttpLogFormatter
     public const int DefaultMaxBodyLength = 12000;
 
     public static bool IsSensitiveNetworkConfiguration(HttpRequest request) =>
-        request.Path.StartsWithSegments("/api/admin/developer/proxy-profiles", StringComparison.OrdinalIgnoreCase);
+        request.Path.StartsWithSegments("/api/admin/developer/proxy-profiles", StringComparison.OrdinalIgnoreCase)
+        || request.Path.StartsWithSegments("/api/auth", StringComparison.OrdinalIgnoreCase)
+        || request.Path.StartsWithSegments("/api/admin/google-accounts", StringComparison.OrdinalIgnoreCase)
+        || request.Path.StartsWithSegments("/api/admin/oauth", StringComparison.OrdinalIgnoreCase)
+        || request.Path.StartsWithSegments("/api/admin/codex", StringComparison.OrdinalIgnoreCase)
+        || request.Path.StartsWithSegments("/api/admin/kimi-accounts", StringComparison.OrdinalIgnoreCase)
+        || request.Path.StartsWithSegments("/api/admin/xai-accounts", StringComparison.OrdinalIgnoreCase)
+        || request.Path.StartsWithSegments("/api/admin/device-oauth", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// 规范化正文内容，并在超过长度上限时截断输出。

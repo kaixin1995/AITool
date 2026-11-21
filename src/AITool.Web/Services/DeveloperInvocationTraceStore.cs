@@ -55,7 +55,7 @@ public sealed class DeveloperInvocationTraceStore
             RequestPath = request.RequestPath,
             RequestModel = request.RequestModel,
             RequestBody = CapBody(request.RequestBody),
-            RequestHeaders = request.RequestHeaders,
+            RequestHeaders = RedactHeaders(request.RequestHeaders),
             Status = "pending"
         };
 
@@ -157,7 +157,7 @@ public sealed class DeveloperInvocationTraceStore
                 // 格式化转换后请求体，便于在调用追踪页与原始请求体并排对比，定位上游参数错误。
                 PreparedRequestBody = CapBody(FormatBody(attempt.PreparedRequestBody)),
                 PreparedRequestHeaders = attempt.PreparedRequestHeaders != null
-                    ? new Dictionary<string, string>(attempt.PreparedRequestHeaders, StringComparer.OrdinalIgnoreCase)
+                    ? RedactHeaders(attempt.PreparedRequestHeaders)
                     : [],
                 Status = "pending"
             };
@@ -169,7 +169,7 @@ public sealed class DeveloperInvocationTraceStore
             node.Value.UpstreamProtocolType = traceAttempt.UpstreamProtocolType;
             node.Value.TargetSiteId = traceAttempt.TargetSiteId;
             node.Value.TargetSiteName = traceAttempt.TargetSiteName;
-            node.Value.PreparedRequestHeaders = traceAttempt.PreparedRequestHeaders;
+            node.Value.PreparedRequestHeaders = RedactHeaders(traceAttempt.PreparedRequestHeaders);
             node.Value.UpdatedAt = DateTimeOffset.UtcNow;
             return traceAttempt.AttemptId;
         }
@@ -302,9 +302,9 @@ public sealed class DeveloperInvocationTraceStore
             TargetSiteId = entry.TargetSiteId,
             TargetSiteName = entry.TargetSiteName,
             RequestBody = entry.RequestBody,
-            RequestHeaders = entry.RequestHeaders.ToDictionary(x => x.Key, x => x.Value, StringComparer.OrdinalIgnoreCase),
+            RequestHeaders = RedactHeaders(entry.RequestHeaders),
             PreparedRequestHeaders = entry.PreparedRequestHeaders != null
-                ? new Dictionary<string, string>(entry.PreparedRequestHeaders, StringComparer.OrdinalIgnoreCase)
+                ? RedactHeaders(entry.PreparedRequestHeaders)
                 : [],
             Status = entry.Status,
             Stage = entry.Stage,
@@ -343,7 +343,7 @@ public sealed class DeveloperInvocationTraceStore
             FallbackGroupId = attempt.FallbackGroupId,
             PreparedRequestBody = attempt.PreparedRequestBody,
             PreparedRequestHeaders = attempt.PreparedRequestHeaders != null
-                ? new Dictionary<string, string>(attempt.PreparedRequestHeaders, StringComparer.OrdinalIgnoreCase)
+                ? RedactHeaders(attempt.PreparedRequestHeaders)
                 : [],
             Status = attempt.Status,
             StatusCode = attempt.StatusCode,
@@ -363,9 +363,27 @@ public sealed class DeveloperInvocationTraceStore
     /// </summary>
     public static Dictionary<string, string> CaptureHeaders(IHeaderDictionary headers)
     {
-        return headers
-            .Where(x => !string.IsNullOrWhiteSpace(x.Key))
-            .ToDictionary(x => x.Key, x => x.Value.ToString(), StringComparer.OrdinalIgnoreCase);
+        var safe = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (key, value) in headers)
+            if (!string.IsNullOrWhiteSpace(key)) safe[key] = IsSafeHeader(key) ? value.ToString() : "[REDACTED]";
+        return safe;
+    }
+
+    private static bool IsSafeHeader(string name) => name.Equals("User-Agent", StringComparison.OrdinalIgnoreCase)
+        || name.Equals("Content-Type", StringComparison.OrdinalIgnoreCase)
+        || name.Equals("Accept", StringComparison.OrdinalIgnoreCase)
+        || name.Equals("anthropic-version", StringComparison.OrdinalIgnoreCase);
+
+    public static Dictionary<string, string> RedactHeaders(IReadOnlyDictionary<string, string>? headers)
+    {
+        var safe = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (headers is null) return safe;
+        foreach (var (key, value) in headers)
+        {
+            if (string.IsNullOrWhiteSpace(key)) continue;
+            safe[key] = IsSafeHeader(key) ? value : "[REDACTED]";
+        }
+        return safe;
     }
 
     /// <summary>

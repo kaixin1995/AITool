@@ -6,7 +6,6 @@ export interface DeveloperInit {
   failedCount: number
   pendingCount: number
   defaultBaseUrl: string
-  defaultAccessKey: string
   models: Array<{ modelName: string; routeCount: number; canUseOpenAi: boolean; canUseAnthropic: boolean; supportsOpenAi?: boolean; supportsAnthropic?: boolean; supportsResponses?: boolean }>
   defaultOpenAiModel: string
   defaultAnthropicModel: string

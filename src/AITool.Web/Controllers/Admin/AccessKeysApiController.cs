@@ -106,18 +106,10 @@ public sealed class AccessKeysApiController : ControllerBase
         return Ok(items);
     }
 
-    /// <summary>
-    /// 按密钥标识获取其完整明文，供后台按需复制。
-    /// 列表接口不批量返回明文，避免一次请求泄漏所有密钥；此端点按需返回单条。
-    /// </summary>
-    [HttpGet("{keyId}/plain")]
-    public async Task<IActionResult> GetPlain(Guid keyId, CancellationToken cancellationToken)
-    {
-        var key = await _dbContext.ProxyAccessKeys.InSingleAsync(keyId);
-        if (key is null) return NotFound(new { message = "密钥不存在" });
-
-        return Ok(new { keyId, plainKey = key.PlainKey });
-    }
+    /// <summary>Deprecated key retrieval is intentionally unavailable; only create returns plaintext once.</summary>
+    [HttpGet("{keyId:guid}/plain")]
+    public IActionResult GetPlain(Guid keyId) => StatusCode(StatusCodes.Status410Gone,
+        new { message = "访问密钥仅在创建时显示，无法再次取回。" });
 
     /// <summary>
     /// 创建访问密钥。
@@ -141,7 +133,6 @@ public sealed class AccessKeysApiController : ControllerBase
         var key = new ProxyAccessKey
         {
             KeyName = request.KeyName,
-            PlainKey = plainKey,
             AccessKeyHash = hash,
             MaskedValue = masked,
             IsEnabled = true,
@@ -154,7 +145,7 @@ public sealed class AccessKeysApiController : ControllerBase
         {
             KeyId = key.Id,
             KeyName = key.KeyName,
-            PlainKey = key.PlainKey,
+            PlainKey = plainKey,
             IsEnabled = true
         });
     }

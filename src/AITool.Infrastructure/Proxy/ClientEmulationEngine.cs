@@ -51,7 +51,10 @@ public static partial class ClientEmulationEngine
         var evaluated = new Dictionary<string, string>(result.Count, StringComparer.OrdinalIgnoreCase);
         foreach (var (k, v) in result)
         {
-            evaluated[k] = EvaluatePlaceholders(v, modelName, projectId);
+            var value = EvaluatePlaceholders(v, modelName, projectId);
+            if (k.Any(char.IsControl) || value.Any(c => c is '\r' or '\n' or '\0'))
+                throw new InvalidOperationException("A configured client header contains prohibited control characters.");
+            evaluated[k] = value;
         }
 
         return evaluated;

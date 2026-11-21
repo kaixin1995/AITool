@@ -10,7 +10,7 @@ namespace AITool.Domain.Auth;
 public class RefreshTokenRecord
 {
     /// <summary>
-    /// refresh token 字符串（主键）。
+    /// 部署签名密钥作用域的 refresh token HMAC（主键），不保存可用的明文 token。
     /// </summary>
     [SugarColumn(IsPrimaryKey = true, ColumnName = "Token")]
     public string Token { get; set; } = string.Empty;

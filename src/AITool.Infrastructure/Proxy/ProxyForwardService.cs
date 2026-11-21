@@ -126,6 +126,12 @@ public sealed class ProxyForwardService : IProxyForwardService
         try
         {
             var key = credential.UseResolvedApiKey ? credential.ApiKey : currentApiKey;
+            ValidateHeaderValue(key);
+            foreach (var header in request.ForwardHeaders)
+            {
+                ValidateHeaderValue(header.Key);
+                ValidateHeaderValue(header.Value);
+            }
             // Enforce the OAuth account identity at the actual send (including retries, probes,
             // chat and fallback). Legacy mappings may still select CLI or store an old UA.
             var googleAccount = string.Equals(request.ManagedSource, "Google", StringComparison.OrdinalIgnoreCase)
@@ -250,7 +256,7 @@ public sealed class ProxyForwardService : IProxyForwardService
                 if (credentialPreparationPending)
                 {
                     await ResolveNetworkAsync(request, timeoutCts.Token);
-                    await TryPrepareTargetCredentialAsync(request, currentApiKey, cancellationToken, request.EnableStreaming);
+                    await TryPrepareTargetCredentialAsync(request, currentApiKey, timeoutCts.Token, request.EnableStreaming);
                     credentialPreparationPending = false;
                 }
                 await using var started = await StartForwardAsync(request, requestBody, currentApiKey, timeoutCts.Token);
@@ -288,7 +294,7 @@ public sealed class ProxyForwardService : IProxyForwardService
                     var authError = response.StatusCode is System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden;
                     var errorBody = authError
                         ? await HttpErrorBodyReader.ReadAsync(response.Content, cancellationToken)
-                        : await response.Content.ReadAsStringAsync(timeoutCts.Token);
+                        : await HttpErrorBodyReader.ReadAsync(response.Content, timeoutCts.Token);
                     var errorMessage = authError && string.IsNullOrWhiteSpace(errorBody) ? $"上游返回 HTTP {(int)response.StatusCode}" : errorBody;
                     if (disable)
                     {
@@ -360,6 +366,7 @@ public sealed class ProxyForwardService : IProxyForwardService
 
                 if (isStreaming)
                 {
+                    timeoutCts.CancelAfter(Timeout.InfiniteTimeSpan);
                     var streamingResult = await ProcessStreamingResponseAsync(
                         response,
                         stopwatch,
@@ -562,7 +569,7 @@ public sealed class ProxyForwardService : IProxyForwardService
                 if (credentialPreparationPending)
                 {
                     await ResolveNetworkAsync(request, timeoutCts.Token);
-                    await TryPrepareTargetCredentialAsync(request, currentApiKey, cancellationToken, request.EnableStreaming);
+                    await TryPrepareTargetCredentialAsync(request, currentApiKey, timeoutCts.Token, request.EnableStreaming);
                     credentialPreparationPending = false;
                 }
                 await using var started = await StartForwardAsync(request, requestBody, currentApiKey, timeoutCts.Token);
@@ -600,7 +607,7 @@ public sealed class ProxyForwardService : IProxyForwardService
                     var authError = response.StatusCode is System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden;
                     var errorBody = authError
                         ? await HttpErrorBodyReader.ReadAsync(response.Content, cancellationToken)
-                        : await response.Content.ReadAsStringAsync(timeoutCts.Token);
+                        : await HttpErrorBodyReader.ReadAsync(response.Content, timeoutCts.Token);
                     var errorMessage = authError && string.IsNullOrWhiteSpace(errorBody) ? $"上游返回 HTTP {(int)response.StatusCode}" : errorBody;
                     if (disable)
                     {
@@ -670,6 +677,7 @@ public sealed class ProxyForwardService : IProxyForwardService
                     continue;
                 }
 
+                timeoutCts.CancelAfter(Timeout.InfiniteTimeSpan);
                 var streamingResult = await ProcessStreamingResponseAsync(
                     response,
                     stopwatch,
@@ -887,11 +895,11 @@ public sealed class ProxyForwardService : IProxyForwardService
         using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
         using var reader = new StreamReader(stream, Encoding.UTF8);
 
-        // 流式空闲超时（默认关闭）：每次成功读取后重新计时，防止上游"发完响应头后挂起"
+        // 流式空闲超时：每次成功读取后重新计时，防止上游发完响应头后挂起
         // 永久占用连接与并发槽。用单个 linked CTS 复用计时器，避免逐行分配。
-        var idleTimeout = request.StreamIdleTimeoutSeconds > 0
-            ? TimeSpan.FromSeconds(request.StreamIdleTimeoutSeconds)
-            : TimeSpan.Zero;
+        var idleSeconds = request.StreamIdleTimeoutSeconds > 0 ? request.StreamIdleTimeoutSeconds
+            : Math.Max(1, request.RequestTimeoutSeconds);
+        var idleTimeout = TimeSpan.FromSeconds(idleSeconds);
         CancellationTokenSource? idleCts = idleTimeout > TimeSpan.Zero
             ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken)
             : null;
@@ -908,15 +916,16 @@ public sealed class ProxyForwardService : IProxyForwardService
                     try
                     {
                         line = await reader.ReadLineAsync(idleCts.Token);
+                        idleCts.CancelAfter(Timeout.InfiniteTimeSpan);
                     }
                     catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
                     {
                         stopwatch.Stop();
                         totalDurationMs = (int)Math.Max(0, stopwatch.ElapsedMilliseconds);
-                        var idleMessage = $"上游流式响应空闲超过 {request.StreamIdleTimeoutSeconds} 秒，已判定挂起并终止";
+                        var idleMessage = $"上游流式响应空闲超过 {idleSeconds} 秒，已判定挂起并终止";
                         _logger.LogWarning(
                             "代理流空闲超时终止。Protocol={Protocol}, Target={Target}, IdleSeconds={Seconds}, HasContent={HasContent}",
-                            request.ProtocolType, request.TargetBaseUrl, request.StreamIdleTimeoutSeconds, hasFirstContent);
+                            request.ProtocolType, request.TargetBaseUrl, idleSeconds, hasFirstContent);
                         return new ProxyForwardResult
                         {
                             // 已有内容时按"中断"处理（客户端已收到部分数据，不算路由失败）；
@@ -1325,6 +1334,12 @@ public sealed class ProxyForwardService : IProxyForwardService
     /// <summary>
     /// 构建发送到上游的 HTTP 请求对象
     /// </summary>
+    private static void ValidateHeaderValue(string? value)
+    {
+        if (value is not null && value.Any(c => c is '\r' or '\n' or '\0'))
+            throw new InvalidOperationException("An upstream header contains prohibited control characters.");
+    }
+
     private static HttpRequestMessage BuildRequestMessage(ProxyForwardRequest request, string requestBody, string apiKey, bool trustedDeviceCredential, string? deviceVendorKey)
     {
         var targetPath = string.IsNullOrWhiteSpace(request.TargetPath)

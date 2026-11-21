@@ -51,9 +51,9 @@ public sealed class ApiService
         return SendAsync<TokenPair>(HttpMethod.Post, "/api/auth/login", new { password }, false, cancellationToken);
     }
 
-    public Task<TokenPair> SetupAsync(string password, string confirmPassword, CancellationToken cancellationToken = default)
+    public Task<TokenPair> SetupAsync(string password, string confirmPassword, string bootstrapToken, CancellationToken cancellationToken = default)
     {
-        return SendAsync<TokenPair>(HttpMethod.Post, "/api/auth/setup", new { password, confirmPassword }, false, cancellationToken);
+        return SendAsync<TokenPair>(HttpMethod.Post, "/api/auth/setup", new { password, confirmPassword, bootstrapToken }, false, cancellationToken);
     }
 
     public async Task LogoutAsync(CancellationToken cancellationToken = default)

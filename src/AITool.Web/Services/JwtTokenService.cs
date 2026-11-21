@@ -61,7 +61,7 @@ public sealed class JwtTokenService
             client.Ado.ExecuteCommand("PRAGMA busy_timeout=5000;");
             client.Insertable(new RefreshTokenRecord
             {
-                Token = refresh,
+                Token = ProtectRefresh(refresh),
                 SubjectId = subjectId,
                 ExpiresAt = refreshExpires,
                 CreatedAt = now
@@ -81,6 +81,7 @@ public sealed class JwtTokenService
             return null;
         }
 
+        var protectedToken = ProtectRefresh(refreshToken);
         lock (TokenStoreSync)
         {
             // 用 CopyNew 独立连接，不碰单例 SqlSugarScope
@@ -88,7 +89,7 @@ public sealed class JwtTokenService
             client.Ado.ExecuteCommand("PRAGMA busy_timeout=5000;");
 
             var record = client.Queryable<RefreshTokenRecord>()
-                .Where(r => r.Token == refreshToken)
+                .Where(r => r.Token == protectedToken)
                 .First();
 
             if (record == null)
@@ -98,11 +99,12 @@ public sealed class JwtTokenService
 
             // 删除旧 token（轮换），即使后续校验失败也作废。
             // IssueTokens/Revoke 同样受 TokenStoreSync 保护，避免同一 token 被并发消费两次。
-            client.Deleteable<RefreshTokenRecord>()
-                .Where(r => r.Token == refreshToken)
+            var consumed = client.Deleteable<RefreshTokenRecord>()
+                .Where(r => r.Token == protectedToken)
                 .ExecuteCommand();
 
-            if (record.ExpiresAt <= DateTimeOffset.UtcNow)
+            // The database consume count is the cross-process arbiter, not the process-local lock.
+            if (consumed != 1 || record.ExpiresAt <= DateTimeOffset.UtcNow)
             {
                 return null;
             }
@@ -121,15 +123,21 @@ public sealed class JwtTokenService
             return;
         }
 
+        var protectedToken = ProtectRefresh(refreshToken);
         lock (TokenStoreSync)
         {
             using var client = _dbContext.Client.CopyNew();
             client.Ado.ExecuteCommand("PRAGMA busy_timeout=5000;");
             client.Deleteable<RefreshTokenRecord>()
-                .Where(r => r.Token == refreshToken)
+                .Where(r => r.Token == protectedToken)
                 .ExecuteCommand();
         }
     }
+
+    // A signing-key rotation also invalidates previously issued refresh tokens.
+    // Old plaintext records intentionally cannot be exchanged after this upgrade.
+    private string ProtectRefresh(string token) => Convert.ToHexString(HMACSHA256.HashData(
+        _signingKey.Key, Encoding.UTF8.GetBytes(token)));
 
     private string BuildAccessToken(string subjectId, DateTimeOffset notBefore, DateTimeOffset expires)
     {

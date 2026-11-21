@@ -64,6 +64,8 @@ public sealed class AntigravityDesktopHeaders(IHeaderProfileCatalogService? cata
         request.Headers.Remove("Accept-Encoding");
         foreach (var (key, value) in await ResolveAsync(ct))
         {
+            if (key.Any(char.IsControl) || value.Any(c => c is '\r' or '\n' or '\0'))
+                throw new InvalidOperationException("A client header contains prohibited control characters.");
             if (key.Equals("Content-Type", StringComparison.OrdinalIgnoreCase))
             {
                 if (request.Content is not null && MediaTypeHeaderValue.TryParse(value, out var contentType))

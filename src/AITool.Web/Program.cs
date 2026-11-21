@@ -65,7 +65,10 @@ var buildTime = ReadBuildTimestamp() ?? DateTimeOffset.UtcNow;
 builder.Services.AddSingleton(new AppVersionInfo(applicationVersion, buildTime));
 
 var serverPort = builder.Configuration.GetValue<int?>("Server:Port") ?? 15029;
-builder.WebHost.UseUrls($"http://0.0.0.0:{serverPort}");
+// Prefer explicit Kestrel/ASPNETCORE_URLS endpoints; otherwise bind to loopback unless an operator opts in.
+var bindAddress = builder.Configuration["Server:BindAddress"] ?? "127.0.0.1";
+if (string.IsNullOrWhiteSpace(builder.Configuration["urls"]))
+    builder.WebHost.UseUrls($"http://{bindAddress}:{serverPort}");
 
 // 配置 Kestrel 连接与请求体限制，确保代理大请求体（长对话、base64 图片）和可预测的并发行为。
 builder.WebHost.ConfigureKestrel(options =>
@@ -90,7 +93,10 @@ builder.Services.AddMemoryCache();
 builder.Services.AddScoped<HttpExceptionLoggingFilter>();
 
 // 注册 JWT 配置选项与 token 服务。
-builder.Services.Configure<JwtOptions>(builder.Configuration.GetSection(JwtOptions.SectionName));
+builder.Services.AddSingleton<LocalAuthSettings>();
+builder.Services.AddOptions<JwtOptions>()
+    .Bind(builder.Configuration.GetSection(JwtOptions.SectionName))
+    .PostConfigure<LocalAuthSettings>((jwt, local) => jwt.SigningKey = local.ResolveSigningKey());
 builder.Services.AddScoped<JwtTokenService>();
 // LoginRateLimitService: 登录暴力破解防护（IP 失败计数 + 锁定）
 builder.Services.AddSingleton<LoginRateLimitService>();
@@ -99,9 +105,11 @@ builder.Services.AddSingleton<LoginRateLimitService>();
 // /api/* 用 Bearer token 验证；代理端点 /v1/* 不走 ASP.NET 认证（自己用 AccessKey 校验）。
 builder.Services
     .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
-    .AddJwtBearer(options =>
+    .AddJwtBearer();
+builder.Services.AddOptions<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme)
+    .Configure<IOptions<JwtOptions>>((options, resolved) =>
     {
-        var jwt = builder.Configuration.GetSection(JwtOptions.SectionName).Get<JwtOptions>() ?? new JwtOptions();
+        var jwt = resolved.Value;
         options.TokenValidationParameters = new Microsoft.IdentityModel.Tokens.TokenValidationParameters
         {
             ValidateIssuer = true,
@@ -546,6 +554,10 @@ builder.Services.AddHostedService(sp => sp.GetRequiredService<AnalyticsBackgroun
 builder.Services.AddHostedService<LogRetentionPruneService>();
 
 var app = builder.Build();
+// Validate before accepting traffic. Published legacy defaults are never trusted.
+_ = app.Services.GetRequiredService<IOptions<JwtOptions>>().Value;
+var localAuth = app.Services.GetRequiredService<LocalAuthSettings>();
+if (string.IsNullOrWhiteSpace(localAuth.GetPasswordHash())) _ = localAuth.GetBootstrapToken();
 
 using (var scope = app.Services.CreateScope())
 {
@@ -592,7 +604,7 @@ startupLogger.Info(
     app.Environment.EnvironmentName,
     serverPort);
 Console.WriteLine($"AI Tool 已启动：http://127.0.0.1:{serverPort}");
-Console.WriteLine($"AI Tool 已启动：http://{GetLocalIpAddress()}:{serverPort}");
+if (bindAddress == "0.0.0.0") Console.WriteLine($"AI Tool LAN：http://{GetLocalIpAddress()}:{serverPort}");
 
 // 启用静态文件服务，提供 wwwroot 下的 CSS/JS 等资源。
 if (!app.Environment.IsEnvironment("Testing"))
@@ -663,9 +675,9 @@ if (swaggerEnabled)
 
 app.Use(async (context, next) =>
 {
-    // SPA 分离后：只有 /api/admin/* 需要服务端鉴权拦截。
+    // All API routes are protected by default; only the explicit auth API is public.
     // 其余路径（/sites、/login 等前端路由）交给 SPA fallback + 前端 router 处理。
-    if (app.Environment.IsEnvironment("Testing") || !IsAdminApiRequest(context.Request))
+    if (app.Environment.IsEnvironment("Testing") || !RequiresApiAuthentication(context.Request))
     {
         await next();
         return;
@@ -765,10 +777,14 @@ static DateTimeOffset? ReadBuildTimestamp()
         : null;
 }
 
-// 判断是否为后台接口请求（/api/admin 前缀）。
-static bool IsAdminApiRequest(HttpRequest request)
+// No prefix-based anonymous exception; new endpoints require authentication by default.
+static bool RequiresApiAuthentication(HttpRequest request)
 {
-    return request.Path.StartsWithSegments("/api/admin", StringComparison.OrdinalIgnoreCase);
+    if (!request.Path.StartsWithSegments("/api", StringComparison.OrdinalIgnoreCase)) return false;
+    var path = request.Path.Value?.TrimEnd('/');
+    if (HttpMethods.IsGet(request.Method)) return !string.Equals(path, "/api/auth/status", StringComparison.OrdinalIgnoreCase);
+    return !HttpMethods.IsPost(request.Method) || !(new[] { "/api/auth/login", "/api/auth/setup", "/api/auth/refresh", "/api/auth/logout" }
+        .Contains(path, StringComparer.OrdinalIgnoreCase));
 }
 
 // 获取本机 IPv4 地址。

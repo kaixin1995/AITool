@@ -35,7 +35,7 @@ public sealed class GoogleTokenRefreshService : BackgroundService
     private readonly IServiceProvider _services;
     private readonly ILogger<GoogleTokenRefreshService> _logger;
     private readonly IHostEnvironment _environment;
-    private readonly ConcurrentDictionary<Guid, (DateTimeOffset RetryAt, string? AccessToken, string? RefreshToken)> _refreshRetryAt = new();
+    private readonly ConcurrentDictionary<Guid, DateTimeOffset> _refreshRetryAt = new();
 
     public GoogleTokenRefreshService(
         IServiceProvider services,
@@ -155,7 +155,7 @@ public sealed class GoogleTokenRefreshService : BackgroundService
             if (IsInvalidGrantFailure(ex, out var reason))
             {
                 var retryAt = DateTimeOffset.UtcNow.Add(RefreshFailureBackoff);
-                _refreshRetryAt[account.Id] = (retryAt, account.AccessToken, account.RefreshToken);
+                _refreshRetryAt[account.Id] = retryAt;
                 _logger.LogWarning(
                     "Google 账号 [{Name}] (Id: {Id}) Token 刷新失败：{Reason}，已暂停重试至 {RetryAt}。若需使用请在账号管理中重新授权登录。",
                     accountName,
@@ -166,7 +166,7 @@ public sealed class GoogleTokenRefreshService : BackgroundService
             else if (IsForbiddenRefreshFailure(ex))
             {
                 var retryAt = DateTimeOffset.UtcNow.Add(RefreshFailureBackoff);
-                _refreshRetryAt[account.Id] = (retryAt, account.AccessToken, account.RefreshToken);
+                _refreshRetryAt[account.Id] = retryAt;
                 _logger.LogWarning(
                     "Google 账号 [{Name}] (Id: {Id}) Token 刷新被上游拒绝 (403 Forbidden)，已暂时跳过重试至 {RetryAt}",
                     accountName,
@@ -185,7 +185,7 @@ public sealed class GoogleTokenRefreshService : BackgroundService
     private bool ShouldBackoffRefresh(Guid accountId, DateTimeOffset now)
     {
         if (!_refreshRetryAt.TryGetValue(accountId, out var retryAt)) return false;
-        if (retryAt.RetryAt > now) return true;
+        if (retryAt > now) return true;
         _refreshRetryAt.TryRemove(accountId, out _);
         return false;
     }

@@ -335,6 +335,12 @@ public static class SqlSugarSetup
             typeof(ProxyProfile),
             typeof(AITool.Domain.Auth.RefreshTokenRecord));
 
+        // Gateway validation uses AccessKeyHash only. Remove retrievable plaintext from legacy rows
+        // without changing IDs, hashes, or permissions (including keys in existing clients).
+        db.Ado.ExecuteCommand("UPDATE ProxyAccessKeys SET PlainKey = '' WHERE PlainKey IS NOT NULL AND PlainKey <> '';");
+        // Legacy admin refresh records were plaintext base64; the new format is a keyed 64-char hex digest.
+        db.Ado.ExecuteCommand("DELETE FROM RefreshToken WHERE length(Token) <> 64 OR Token GLOB '*[^0-9A-F]*';");
+
         // CodeFirst does not reliably add new indexes to existing SQLite tables.
         db.Ado.ExecuteCommand("CREATE INDEX IF NOT EXISTS IX_ProxyRouteEntries_ManagedByPoolId ON ProxyRouteEntries (ManagedByPoolId);");
         db.Ado.ExecuteCommand("CREATE INDEX IF NOT EXISTS IX_ProxyRouteRules_ManagedByPoolId ON ProxyRouteRules (ManagedByPoolId);");

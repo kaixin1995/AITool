@@ -725,18 +725,8 @@ public sealed class ProxyDiagnosticService : IProxyDiagnosticService
         if (context.ClientHeaders is not null)
         {
             var headersObj = new JsonObject();
-            foreach (var h in context.ClientHeaders)
-            {
-                if (string.IsNullOrWhiteSpace(h.Key)) continue;
-                // Unknown custom headers are redacted by default: deployments use many
-                // credential/session naming conventions that cannot be enumerated safely.
-                var safeHeader = h.Key.Equals("Content-Type", StringComparison.OrdinalIgnoreCase)
-                    || h.Key.Equals("Accept", StringComparison.OrdinalIgnoreCase)
-                    || h.Key.Equals("User-Agent", StringComparison.OrdinalIgnoreCase)
-                    || h.Key.Equals("anthropic-version", StringComparison.OrdinalIgnoreCase);
-                var val = safeHeader ? h.Value : "[REDACTED]";
-                headersObj[h.Key] = val;
-            }
+            foreach (var h in DeveloperInvocationTraceStore.RedactHeaders(context.ClientHeaders))
+                headersObj[h.Key] = h.Value;
             root["clientHeaders"] = headersObj;
         }
 

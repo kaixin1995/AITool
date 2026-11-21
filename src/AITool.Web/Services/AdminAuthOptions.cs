@@ -11,7 +11,7 @@ public sealed class AdminAuthOptions
     public const string SectionName = "AdminAuth";
 
     /// <summary>
-    /// 后台登录密码的 MD5 哈希值。
+    /// 后台密码 PBKDF2 哈希；旧 MD5 仅用于验证后迁移，禁止使用历史分发默认值。
     /// </summary>
     public string PasswordHash { get; set; } = string.Empty;
 }

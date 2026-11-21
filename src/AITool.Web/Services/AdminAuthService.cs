@@ -1,7 +1,3 @@
-using System.Text;
-using System.Text.Json;
-using System.Text.Json.Nodes;
-using AITool.Application.Common;
 using Microsoft.Extensions.Configuration;
 
 namespace AITool.Web.Services;
@@ -12,22 +8,16 @@ namespace AITool.Web.Services;
 public sealed class AdminAuthService
 {
     /// <summary>
-    /// 当前应用配置对象，用于读取密码哈希并支持热重载。
+    /// 部署本地认证配置，不写回可发布的 appsettings.json。
     /// </summary>
-    private readonly IConfiguration _configuration;
-
-    /// <summary>
-    /// appsettings.json 文件路径，首次设置密码时会直接写回此文件。
-    /// </summary>
-    private readonly string _appSettingsPath;
+    private readonly LocalAuthSettings _local;
 
     /// <summary>
     /// 初始化后台认证服务。
     /// </summary>
-    public AdminAuthService(IConfiguration configuration, IWebHostEnvironment environment)
+    public AdminAuthService(IConfiguration configuration, IWebHostEnvironment environment, LocalAuthSettings? local = null)
     {
-        _configuration = configuration;
-        _appSettingsPath = Path.Combine(environment.ContentRootPath, "appsettings.json");
+        _local = local ?? new LocalAuthSettings(configuration, environment);
     }
 
     /// <summary>
@@ -62,7 +52,10 @@ public sealed class AdminAuthService
             return false;
         }
 
-        return PasswordHasher.Verify(password, passwordHash, out needsUpgrade);
+        var verified = PasswordHasher.Verify(password, passwordHash, out needsUpgrade);
+        // A deployment-supplied hash is operator-owned and cannot be transparently replaced by a local file.
+        needsUpgrade &= !_local.HasConfiguredPasswordHash;
+        return verified;
     }
 
     /// <summary>
@@ -75,6 +68,15 @@ public sealed class AdminAuthService
     /// <summary>
     /// 首次设置后台密码，并将哈希值写入配置文件（PBKDF2 加盐格式）。
     /// </summary>
+    public bool IsBootstrapTokenValid(string? candidate) => _local.IsBootstrapTokenValid(candidate);
+
+    public bool TrySetInitialPassword(string password, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (string.IsNullOrWhiteSpace(password)) throw new ArgumentException("Password is required.", nameof(password));
+        return _local.TrySetInitialPassword(password);
+    }
+
     public async Task SetPasswordAsync(string password, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(password))
@@ -82,20 +84,9 @@ public sealed class AdminAuthService
             throw new InvalidOperationException("密码不能为空");
         }
 
-        // 这里直接修改 appsettings.json，方便桌面部署场景下立即生效。
-        var rootNode = JsonNode.Parse(await File.ReadAllTextAsync(_appSettingsPath, cancellationToken))?.AsObject()
-            ?? new JsonObject();
-        var authNode = rootNode[AdminAuthOptions.SectionName] as JsonObject ?? new JsonObject();
-        authNode[nameof(AdminAuthOptions.PasswordHash)] = PasswordHasher.Hash(password);
-        rootNode[AdminAuthOptions.SectionName] = authNode;
-
-        var json = rootNode.ToJsonString(JsonSerializerPresets.WriteIndented);
-        await File.WriteAllTextAsync(_appSettingsPath, json, Encoding.UTF8, cancellationToken);
-
-        if (_configuration is IConfigurationRoot configurationRoot)
-        {
-            configurationRoot.Reload();
-        }
+        cancellationToken.ThrowIfCancellationRequested();
+        _local.SavePasswordHash(PasswordHasher.Hash(password));
+        await Task.CompletedTask;
     }
 
     /// <summary>
@@ -103,6 +94,6 @@ public sealed class AdminAuthService
     /// </summary>
     private string GetPasswordHash()
     {
-        return _configuration.GetSection(AdminAuthOptions.SectionName)[nameof(AdminAuthOptions.PasswordHash)]?.Trim() ?? string.Empty;
+        return _local.GetPasswordHash();
     }
 }

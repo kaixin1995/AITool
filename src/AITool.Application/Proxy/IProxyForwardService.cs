@@ -57,13 +57,13 @@ public sealed class ProxyForwardRequest
     public bool EnableStreaming { get; set; }
 
     /// <summary>
-    /// 单次上游请求的超时时间，单位为秒。
+    /// 非流式为单次总超时；流式为建立至响应头的超时（秒），后续使用空闲超时。
     /// </summary>
     public int RequestTimeoutSeconds { get; set; }
 
     /// <summary>
     /// 流式转发的空闲超时（秒）：相邻两次读到上游数据的最大间隔，超时判定上游挂起并终止。
-    /// 0 表示不启用（默认）。请求建立阶段的超时仍由 <see cref="RequestTimeoutSeconds"/> 控制。
+    /// 0 表示沿用请求建立超时作为空闲阈值。成功响应头到达后不再按总时长切断 SSE。
     /// </summary>
     public int StreamIdleTimeoutSeconds { get; set; }
 

@@ -46,7 +46,7 @@ ProxyProtocolBridge（Gemini 桥）──► daily-cloudcode-pa v1internal 端�
 ## 协议桥（AITool.Protocol）
 
 - **请求**：`ProxyProtocolBridge.Gemini.cs`。Anthropic / OpenAI 客户端直转 Gemini 内层 GenerateContent；Responses 客户端先经既有 Responses→Anthropic 直转桥再转 Gemini。产出 `{model, project, request}` 封套（`WrapGeminiUpstreamBody`），project 取自路由目标的 `GoogleProjectId`（由 `ProxyRequestMetadataCache` 从 GoogleAccounts 注入）。
-- **规范化**（`NormalizeGeminiInner`，对齐 gcli2api gemini_fix/antigravity_fix）：safetySettings 全类 BLOCK_NONE（flash-lite 用 5 类精简表）、强制 topK=64 / maxOutputTokens=64000、thinkingConfig 归一（gemini-3 用 thinkingLevel，2.5 用 thinkingBudget）、part 清理（空 part 剔除 / text 非 string 转字符串 / 尾部空白）。
+- **规范化**（`NormalizeGeminiInner`，对齐 gcli2api gemini_fix/antigravity_fix）：safetySettings 全类 BLOCK_NONE（flash-lite 用 5 类精简表）、保留显式 topK / maxOutputTokens（缺失上限时默认 64000）、thinkingConfig 归一（gemini-3/4 用 thinkingLevel，2.5 用 thinkingBudget）、part 清理（空 part 剔除 / text 非 string 转字符串 / 尾部空白）。
 - **Antigravity CLI 封套**（`ApplyAntigravityCliWrap`）：注入 sessionId（首条用户文本 SHA256 前缀）与 labels、toolConfig 默认 VALIDATED、requestId（`agent/{uuid}/{ms}/{trajectory}/1`）、剥离 safetySettings/stopSequences/presencePenalty/frequencyPenalty（CLI 不发送）、opus/sonnet 系列剥离末尾 model 消息（不支持预填充）。
 - **thoughtSignature**：请求侧 functionCall 部件带官方跳过校验占位符 `skip_thought_signature_validator`（中转/换号后真实签名不可信）；响应侧过滤该占位符产生的 `...` 文本部件。
 - **响应**：`ProxyProtocolBridge.GeminiResponse.cs`。Gemini → Anthropic（非流式 + SSE 状态机，thinking/text/tool_use 块与签名切块）、Gemini → OpenAI（非流式 + 流式 chunk）、Responses 客户端经 Anthropic 桥链转。usage 口径：input = promptTokenCount − cachedContentTokenCount（新输入）、cached = cachedContentTokenCount、output = candidatesTokenCount + thoughtsTokenCount（思考 token 计费）；流式块若只携带部分 usage 字段，会沿用前一块已知分量。
@@ -100,4 +100,8 @@ ProxyProtocolBridge（Gemini 桥）──► daily-cloudcode-pa v1internal 端�
 ## 与 gcli2api 的取舍
 
 - 不移植：假流式/抗截断模型名前缀（`假流式/`、`流式抗截断/`）、多凭证轮换重试（AITool 用路由多站点 + 熔断 + fallback 表达）、`stream2nostream` 配置、`enabledCreditTypes`（默认关闭）、MongoDB/PostgreSQL 存储、GeminiCLI 接入方式（上游演进后已随 gcli2api 一并移除）。
-- 保留核心语义：CLI 封套字段、thoughtSignature 跳过校验占位符、安全设置全开、强制 maxOutputTokens/topK、usage 三段口径、额度两桶聚合。
+- 保留核心语义：CLI 封套字段、thoughtSignature 跳过校验占位符、安全设置全开、保留显式 maxOutputTokens/topK、usage 三段口径、额度两桶聚合。
+
+## 审计修复
+
+安全配置、首次初始化令牌、AccessKey 明文下线和流式超时行为有兼容性变化，发布前请阅读 [审计复核与升级步骤](antigravity-audit-remediation.md)。

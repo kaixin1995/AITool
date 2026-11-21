@@ -259,7 +259,7 @@ public sealed class AccountSessionIsolationTests : IDisposable
     }
 
     [Fact]
-    public async Task Antigravity_overwrites_bridge_first_user_hash_with_positive_int63_from_original_client_seed()
+    public async Task Antigravity_overwrites_bridge_first_user_hash_with_signed_int64_from_original_client_seed()
     {
         var original = "{\"request\":{\"sessionId\":\"client-seed\"}}";
         var context = AccountSessionIsolationService.Capture("client", new HeaderDictionary(), original);
@@ -267,7 +267,7 @@ public sealed class AccountSessionIsolationTests : IDisposable
             "{\"request\":{\"sessionId\":\"first-user-hash\",\"labels\":{\"trajectory_id\":\"first-user-hash\",\"other\":\"keep\"}},\"userAgent\":\"unchanged\"}", null);
         var root = JsonNode.Parse(first.PreparedRequestBody)!;
         var session = root["request"]!["sessionId"]!.ToString();
-        long.Parse(session).Should().BeInRange(1, long.MaxValue);
+        long.TryParse(session, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out _).Should().BeTrue();
         root["request"]!["labels"]!["trajectory_id"]!.ToString().Should().Be(session);
         root["request"]!["labels"]!["other"]!.ToString().Should().Be("keep");
         root["userAgent"]!.ToString().Should().Be("unchanged");

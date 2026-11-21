@@ -159,6 +159,19 @@ public sealed class JwtTokenServiceTests : IDisposable
     /// 验证签发的 token 对包含有效 access + refresh。
     /// </summary>
     [Fact]
+    public void Signing_key_rotation_invalidates_previously_issued_refresh_token()
+    {
+        var previous = _service.IssueTokens("admin");
+        using var client = _sqlSugar.CopyNew();
+        client.Queryable<AITool.Domain.Auth.RefreshTokenRecord>().ToList()
+            .Should().NotContain(row => row.Token == previous.RefreshToken);
+        var rotated = new JwtTokenService(Options.Create(new JwtOptions
+        { Issuer = "TestIssuer", Audience = "TestAudience", SigningKey = Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(48)) }),
+            new AppDbContext(_sqlSugar, _semaphore));
+        rotated.Refresh(previous.RefreshToken).Should().BeNull();
+    }
+
+    [Fact]
     public void IssueTokens_returns_valid_pair()
     {
         var svc = _service;

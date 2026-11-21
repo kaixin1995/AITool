@@ -112,7 +112,6 @@ public sealed class DeveloperInvocationsApiController : ControllerBase
         }
 
         var entries = _traceStore.List();
-        var defaultAccessKey = await _metadataCache.GetDeveloperDefaultAccessKeyAsync(cancellationToken);
         var routeModels = await _metadataCache.GetDeveloperDebugModelsAsync(cancellationToken);
 
         return Ok(ApiResponse.Ok(new
@@ -121,7 +120,6 @@ public sealed class DeveloperInvocationsApiController : ControllerBase
             failedCount = entries.Count(x => !IsSuccessOrPending(x.Status) || x.Attempts.Any(a => !IsSuccessOrPending(a.Status))),
             pendingCount = entries.Count(x => IsPending(x.Status) || x.Attempts.Any(a => IsPending(a.Status))),
             defaultBaseUrl = $"{Request.Scheme}://{Request.Host}",
-            defaultAccessKey,
             models = routeModels,
             defaultOpenAiModel = routeModels.FirstOrDefault(x => x.CanUseOpenAi)?.ModelName ?? string.Empty,
             defaultAnthropicModel = routeModels.FirstOrDefault(x => x.CanUseAnthropic)?.ModelName ?? string.Empty,
@@ -1420,8 +1418,8 @@ public sealed class DeveloperInvocationsApiController : ControllerBase
             protocolType = string.IsNullOrEmpty(entry.UpstreamProtocolType) ? entry.ProtocolType : entry.UpstreamProtocolType,
             requestPath = entry.RequestPath,
             requestModel = entry.RequestModel,
-            requestHeaders = entry.RequestHeaders,
-            preparedRequestHeaders = entry.PreparedRequestHeaders,
+            requestHeaders = DeveloperInvocationTraceStore.RedactHeaders(entry.RequestHeaders),
+            preparedRequestHeaders = DeveloperInvocationTraceStore.RedactHeaders(entry.PreparedRequestHeaders),
             requestBody = summarize ? DeveloperInvocationTraceStore.SummarizeBody(entry.RequestBody) : entry.RequestBody,
             targetSiteId = entry.TargetSiteId,
             targetSiteName = entry.TargetSiteName,
@@ -1450,7 +1448,7 @@ public sealed class DeveloperInvocationsApiController : ControllerBase
                 statusCode = a.StatusCode,
                 errorMessage = a.ErrorMessage,
                 preparedRequestBody = summarize ? DeveloperInvocationTraceStore.SummarizeBody(a.PreparedRequestBody) : a.PreparedRequestBody,
-                preparedRequestHeaders = a.PreparedRequestHeaders,
+                preparedRequestHeaders = DeveloperInvocationTraceStore.RedactHeaders(a.PreparedRequestHeaders),
                 responseBody = summarize ? DeveloperInvocationTraceStore.SummarizeBody(a.ResponseBody) : a.ResponseBody,
                 responseContentType = a.ResponseContentType,
                 isStreaming = a.IsStreaming,

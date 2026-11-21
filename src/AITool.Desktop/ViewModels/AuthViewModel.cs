@@ -20,6 +20,9 @@ public partial class AuthViewModel : ViewModelBase
     private string _confirmPassword = string.Empty;
 
     [ObservableProperty]
+    private string _bootstrapToken = string.Empty;
+
+    [ObservableProperty]
     private AuthStatus? _status;
 
     [ObservableProperty]
@@ -108,6 +111,12 @@ public partial class AuthViewModel : ViewModelBase
 
         if (IsSetupMode)
         {
+            if (string.IsNullOrWhiteSpace(BootstrapToken))
+            {
+                ErrorMessage = "请输入部署初始化令牌";
+                return;
+            }
+
             if (Password.Length < 6)
             {
                 ErrorMessage = "密码长度至少 6 位";
@@ -127,12 +136,13 @@ public partial class AuthViewModel : ViewModelBase
             _tokenStore.SaveServerUrl(ServerUrl);
             _apiService.ConfigureBaseAddress();
             var tokens = IsSetupMode
-                ? await _apiService.SetupAsync(Password, ConfirmPassword)
+                ? await _apiService.SetupAsync(Password, ConfirmPassword, BootstrapToken.Trim())
                 : await _apiService.LoginAsync(Password);
             _tokenStore.SaveTokens(tokens);
             Status = await _apiService.GetAuthStatusAsync();
             Password = string.Empty;
             ConfirmPassword = string.Empty;
+            BootstrapToken = string.Empty;
             LoginSucceeded?.Invoke(this, EventArgs.Empty);
         }
         catch (Exception exception)

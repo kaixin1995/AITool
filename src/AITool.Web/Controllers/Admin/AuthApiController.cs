@@ -196,12 +196,13 @@ public sealed class AuthApiController : ControllerBase
     /// 首次设置后台密码（仅在尚未配置密码时可用）。设置成功后自动签发 token，等同于登录。
     /// </summary>
     [HttpPost("setup")]
-    public async Task<IActionResult> Setup([FromBody] SetupRequest request, CancellationToken cancellationToken)
+    public IActionResult Setup([FromBody] SetupRequest request, CancellationToken cancellationToken)
     {
         if (_adminAuthService.HasPasswordConfigured())
-        {
             return BadRequest(ApiResponse.Fail("后台密码已设置，如需修改请联系管理员", "already_setup"));
-        }
+        // Loopback is not proof of locality when a reverse proxy is present.
+        if (!_adminAuthService.IsBootstrapTokenValid(request?.BootstrapToken))
+            return StatusCode(403, ApiResponse.Fail("首次设置须携带部署本地初始化令牌，或通过安全配置预置密码哈希", "local_setup_required"));
 
         if (string.IsNullOrWhiteSpace(request?.Password))
         {
@@ -218,7 +219,8 @@ public sealed class AuthApiController : ControllerBase
             return BadRequest(ApiResponse.Fail("两次输入的密码不一致", "password_mismatch"));
         }
 
-        await _adminAuthService.SetPasswordAsync(request.Password, cancellationToken);
+        if (!_adminAuthService.TrySetInitialPassword(request.Password, cancellationToken))
+            return Conflict(ApiResponse.Fail("后台密码已由另一个请求设置", "already_setup"));
 
         var tokens = _tokenService.IssueTokens(subjectId: "admin");
         return Ok(ApiResponse.Ok(new
@@ -278,6 +280,7 @@ public sealed class SetupRequest
     /// 确认密码（需与 Password 一致）。
     /// </summary>
     public string ConfirmPassword { get; set; } = string.Empty;
+    public string BootstrapToken { get; set; } = string.Empty;
 }
 
 /// <summary>

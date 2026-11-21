@@ -7,6 +7,10 @@
 /tmp-sqlsugar-verify/
 /err/
 
+# Deployment-local authentication material (never publish or commit).
+**/.aitool-auth.json
+**/.aitool-auth.json.*
+
 # User-specific files
 *.rsuser
 *.suo

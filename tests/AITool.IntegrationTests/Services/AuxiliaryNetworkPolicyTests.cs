@@ -358,7 +358,7 @@ public sealed class AuxiliaryNetworkPolicyTests
         body["project"]!.ToString().Should().Be("test-project");
         var request = body["request"] ?? body;
         var session = request["sessionId"]!.ToString();
-        long.Parse(session).Should().BeInRange(1, long.MaxValue);
+        long.TryParse(session, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out _).Should().BeTrue();
         request["labels"]!["trajectory_id"]!.ToString().Should().Be(session);
         policies.Requests.Single().AccountIdentity.Should().Be(account);
         policies.Requests.Single().SiteId.Should().Be(site.Id);

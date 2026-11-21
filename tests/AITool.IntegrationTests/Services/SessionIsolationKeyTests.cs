@@ -569,6 +569,24 @@ public sealed class SessionIsolationKeyTests : IDisposable
     }
 
     [Fact]
+    public async Task Signed_Int64_format_is_stable_and_does_not_mask_the_sign_bit()
+    {
+        var deriver = Deriver(_provider);
+        var signs = new HashSet<int>();
+        for (var i = 0; i < 32; i++)
+        {
+            var seed = i.ToString(CultureInfo.InvariantCulture);
+            var hex = await deriver.DeriveAsync("client", "google", _accountId, "session", seed);
+            var expected = BinaryPrimitives.ReadInt64BigEndian(Convert.FromHexString(hex));
+            var value = await deriver.DeriveInt64Async("client", "google", _accountId, "session", seed);
+            value.Should().Be(expected.ToString(CultureInfo.InvariantCulture));
+            signs.Add(Math.Sign(expected));
+            (await deriver.DeriveInt64Async("client", "google", Guid.NewGuid(), "session", seed)).Should().NotBe(value);
+        }
+        signs.Should().Contain(-1).And.Contain(1);
+    }
+
+    [Fact]
     public async Task Long_inputs_stream_to_fixed_output_and_over_limit_input_is_rejected_not_truncated()
     {
         var deriver = Deriver(_provider);

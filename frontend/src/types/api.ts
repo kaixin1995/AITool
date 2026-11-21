@@ -13,6 +13,7 @@ export interface LoginRequest {
 export interface SetupRequest {
   password: string
   confirmPassword: string
+  bootstrapToken: string
 }
 export interface TokenPair {
   accessToken: string

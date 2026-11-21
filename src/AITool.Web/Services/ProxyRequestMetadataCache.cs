@@ -88,7 +88,6 @@ public sealed class ProxyRequestMetadataCache
     /// <summary>
     /// 开发者调试页默认访问密钥缓存键。
     /// </summary>
-    private const string DeveloperDefaultAccessKeyCacheKey = "admin-developer-default-access-key";
     /// <summary>
     /// 开发者调试页可用模型缓存键。
     /// </summary>
@@ -895,29 +894,6 @@ public sealed class ProxyRequestMetadataCache
     }
 
     /// <summary>
-    /// 获取调试页默认访问密钥缓存（按 KeyName 字典序选首个启用项）。
-    /// </summary>
-    public async Task<string> GetDeveloperDefaultAccessKeyAsync(CancellationToken cancellationToken)
-    {
-        return await GetOrCreateCachedAsync(
-                DeveloperDefaultAccessKeyCacheKey,
-                async entry =>
-                {
-                    entry.AbsoluteExpirationRelativeToNow = CacheDuration;
-
-                    using var scope = _scopeFactory.CreateScope();
-                    var dbContext = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-                    return await dbContext.ProxyAccessKeys
-                        
-                        .Where(k => k.IsEnabled && !string.IsNullOrWhiteSpace(k.PlainKey))
-                        .OrderBy(k => k.KeyName)
-                        .Select(k => k.PlainKey)
-                        .FirstAsync(cancellationToken) ?? string.Empty;
-                }, cancellationToken)
-            ?? string.Empty;
-    }
-
-    /// <summary>
     /// 获取调试页可用模型缓存。
     /// </summary>
     public async Task<IReadOnlyList<ClientSimulatorModelItemViewModel>> GetDeveloperDebugModelsAsync(CancellationToken cancellationToken)
@@ -984,7 +960,7 @@ public sealed class ProxyRequestMetadataCache
     /// </summary>
     public void InvalidateAccessKeys()
     {
-        InvalidateCacheKeys(AccessKeyCacheKey, DeveloperDefaultAccessKeyCacheKey);
+        InvalidateCacheKeys(AccessKeyCacheKey);
     }
 
     /// <summary>

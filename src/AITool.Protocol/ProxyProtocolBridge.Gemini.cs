@@ -123,7 +123,7 @@ public static partial class ProxyProtocolBridge
     /// <summary>
     /// 对内层 GenerateContent 请求做 gcli2api normalize_gemini_request 同款规范化：
     /// safetySettings 覆盖（BLOCK_NONE）、thinkingConfig 归一（gemini-3 用 thinkingLevel）、
-    /// 强制 topK=64 / maxOutputTokens=64000、清理无效 part 与异常 text 字段。
+    /// 缺失输出上限时默认 maxOutputTokens=64000，保留显式采样参数；清理无效 part 与异常 text 字段。
     /// </summary>
     public static void NormalizeGeminiInner(JsonObject inner, string model)
     {
@@ -161,11 +161,11 @@ public static partial class ProxyProtocolBridge
 
         inner["safetySettings"] = safety;
 
-        // —— 参数范围（对齐 gcli2api：强制放大避免上游截断）——
+        // —— 保留客户端的输出预算及采样参数，仅补默认输出上限 ——
         if (inner["generationConfig"] is JsonObject config)
         {
-            config["maxOutputTokens"] = 64000;
-            config["topK"] = 64;
+            // Explicit client limits and sampling settings are semantic input, not fingerprint material.
+            if (!config.ContainsKey("maxOutputTokens")) config["maxOutputTokens"] = 64000;
         }
 
         // —— part 清理：移除全空 part；text 非 string 时转字符串；text 去尾部空白 ——
@@ -371,6 +371,10 @@ public static partial class ProxyProtocolBridge
     /// 在内层请求上覆盖思考等级（用户受保护功能：思考等级强覆盖）。
     /// gemini-3 系列用 thinkingLevel 表达；2.5 系列用 thinkingBudget 表达。
     /// </summary>
+    private static bool GeminiUsesThinkingLevel(string model) =>
+        model.StartsWith("gemini-3", StringComparison.OrdinalIgnoreCase)
+        || model.StartsWith("gemini-4", StringComparison.OrdinalIgnoreCase);
+
     public static void ApplyGeminiThinkingEffort(JsonObject inner, string effort, string model)
     {
         var normalized = effort.Trim().ToLowerInvariant();
@@ -378,7 +382,7 @@ public static partial class ProxyProtocolBridge
         inner["generationConfig"] = config;
 
         var baseModel = GetGeminiBaseModelName(model);
-        if (baseModel.Contains("gemini-3", StringComparison.OrdinalIgnoreCase))
+        if (GeminiUsesThinkingLevel(baseModel))
         {
             var level = normalized switch
             {
@@ -426,7 +430,7 @@ public static partial class ProxyProtocolBridge
         if (thinking is not null && thinking["thinkingBudget"] is { } budgetNode && budgetNode.GetValueKind() == JsonValueKind.Number)
         {
             var budget = budgetNode.GetValue<int>();
-            if (baseModel.Contains("gemini-3", StringComparison.OrdinalIgnoreCase))
+            if (GeminiUsesThinkingLevel(baseModel))
             {
                 // gemini-3：预算转等级（pro 不支持 medium，回落默认）。
                 string? level = budget <= 0 ? null
@@ -480,37 +484,17 @@ public static partial class ProxyProtocolBridge
             config.Remove("presencePenalty");
             config.Remove("frequencyPenalty");
 
-            // 对齐官方 1.1.20 真实抓包：gemini-3 系列使用 thinkingBudget: -1 与 includeThoughts: true
-            var modelLower = model.ToLowerInvariant();
-            if (modelLower.Contains("gemini-3", StringComparison.OrdinalIgnoreCase))
+            if (GeminiUsesThinkingLevel(GetGeminiBaseModelName(model)))
             {
+                // Normalization/effort overrides already selected the supported level.
+                // Never replace it with the old CLI-only -1 budget sentinel.
+                NormalizeGeminiThinking(inner, model);
                 if (config["thinkingConfig"] is JsonObject thinking)
-                {
-                    thinking.Remove("thinkingLevel");
-                    if (!thinking.ContainsKey("thinkingBudget"))
-                    {
-                        thinking["thinkingBudget"] = -1;
-                    }
-                    if (!thinking.ContainsKey("includeThoughts"))
-                    {
-                        thinking["includeThoughts"] = true;
-                    }
-                }
-                else
-                {
-                    config["thinkingConfig"] = new JsonObject
-                    {
-                        ["includeThoughts"] = true,
-                        ["thinkingBudget"] = -1
-                    };
-                }
+                    thinking.Remove("thinkingBudget");
             }
-            else
+            else if (config["thinkingConfig"] is JsonObject budgetThinking)
             {
-                if (config["thinkingConfig"] is JsonObject thinking)
-                {
-                    thinking.Remove("thinkingLevel");
-                }
+                budgetThinking.Remove("thinkingLevel");
             }
         }
 
@@ -522,8 +506,8 @@ public static partial class ProxyProtocolBridge
             if (!string.IsNullOrEmpty(firstUserText))
             {
                 var digest = SHA256.HashData(Encoding.UTF8.GetBytes(firstUserText));
-                var value = BitConverter.ToUInt64(digest, 0) & 0x7FFFFFFFFFFFFFFF;
-                sessionId = value.ToString();
+                var value = System.Buffers.Binary.BinaryPrimitives.ReadInt64BigEndian(digest);
+                sessionId = value.ToString(System.Globalization.CultureInfo.InvariantCulture);
             }
             else
             {

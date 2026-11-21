@@ -231,6 +231,8 @@ public sealed class AnthropicProxyController : ControllerBase
     [HttpPost("/v1/messages")]
     public async Task<IActionResult> Messages(CancellationToken cancellationToken)
     {
+        if (await ValidateAccessKeyAsync(cancellationToken) is null)
+            return Unauthorized(new { error = new { type = "authentication_error", message = "访问密钥无效或缺失", code = "invalid_access_key" } });
         // 读取原始请求体
         using var reader = new StreamReader(Request.Body, Encoding.UTF8);
         var requestBody = await reader.ReadToEndAsync(cancellationToken);

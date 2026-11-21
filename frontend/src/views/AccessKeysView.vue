@@ -20,7 +20,6 @@ const newKeyName = ref('')
 const newKeyPlain = ref('')
 const newKeyRoutes = ref<string[]>([])
 const saving = ref(false)
-const copyingKeyId = ref<string | null>(null)
 const deletingKeyId = ref<string | null>(null)
 const budgetVisible = ref(false)
 const budgetKey = ref<AccessKeyItem | null>(null)
@@ -213,19 +212,6 @@ async function copyText(text: string, successMessage = '已复制到剪贴板'):
   }
 }
 
-async function handleCopyPlain(row: AccessKeyItem): Promise<void> {
-  if (copyingKeyId.value) return
-  copyingKeyId.value = row.id
-  try {
-    const { plainKey } = await api.getAccessKeyPlain(row.id)
-    await copyText(plainKey, '已复制完整密钥')
-  } catch (e) {
-    message.error((e as Error).message)
-  } finally {
-    copyingKeyId.value = null
-  }
-}
-
 async function handleToggle(row: AccessKeyItem): Promise<void> {
   await api.toggleAccessKey(row.id)
   row.isEnabled = !row.isEnabled
@@ -295,7 +281,6 @@ const columns = computed<DataTableColumns<AccessKeyItem>>(() => [
   } },
   { title: '状态', key: 'isEnabled', width: 80, render: (r) => h(NTag, { size: 'small', type: r.isEnabled ? 'success' : 'default', bordered: false }, () => r.isEnabled ? '启用' : '禁用') },
   { title: '操作', key: 'actions', width: 342, fixed: 'right', render: (row) => h(NSpace, { size: 6, wrap: false }, () => [
-    h(NButton, { size: 'small', quaternary: true, loading: copyingKeyId.value === row.id, onClick: () => handleCopyPlain(row) }, () => '复制密钥'),
     h(NButton, { size: 'small', quaternary: true, disabled: !routeEntriesReady.value, onClick: () => openEditRoutes(row) }, () => '编辑路由'),
     h(NButton, { size: 'small', quaternary: true, disabled: budgetSaving.value || deletingKeyId.value === row.id, onClick: () => openBudgets(row) }, () => '预算'),
     h(NButton, { size: 'small', quaternary: true, onClick: () => handleToggle(row) }, () => row.isEnabled ? '禁用' : '启用'),

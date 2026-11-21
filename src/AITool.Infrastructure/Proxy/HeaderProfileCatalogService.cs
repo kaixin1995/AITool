@@ -226,10 +226,14 @@ public sealed class HeaderProfileCatalogService : IHeaderProfileCatalogService
                         return list;
                     }
                 }
+                throw new JsonException("The existing header catalog is empty or invalid.");
             }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
             catch (Exception ex)
             {
-                _logger?.LogWarning(ex, "读取请求头配置文件 {Path} 异常，使用默认内置预设", targetFile);
+                // Never destroy customized headers by silently overwriting a corrupt catalog.
+                _logger?.LogError(ex, "读取请求头配置文件 {Path} 异常；保留原文件并拒绝覆盖", targetFile);
+                throw new InvalidOperationException("The header catalog could not be read; restore the file from a backup before editing.");
             }
         }
 

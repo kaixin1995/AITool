@@ -1,4 +1,6 @@
 using System.Net;
+using System.Net.Http.Json;
+using System.Text.Json;
 using System.Security.Cryptography;
 using System.Text;
 using AITool.Application.Proxy;
@@ -62,6 +64,44 @@ public sealed class AdminAuthTests
         body.Should().Contain("auth-proxy-ok");
     }
 
+    [Theory]
+    [InlineData("/api/unregistered-endpoint")]
+    [InlineData("/api/auth/new-unregistered-action")]
+    public async Task Unknown_API_routes_require_authentication_by_default(string path)
+    {
+        await using var factory = new AdminAuthWebApplicationFactory(ComputeMd5("admin123"));
+        using var client = factory.CreateClient();
+        (await client.GetAsync(path)).StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+    }
+
+    [Fact]
+    public async Task Login_signing_and_bearer_validation_share_the_same_deployment_options()
+    {
+        await using var factory = new AdminAuthWebApplicationFactory(ComputeMd5("admin123"));
+        using var client = factory.CreateClient();
+        var login = await client.PostAsJsonAsync("/api/auth/login", new { password = "admin123" });
+        using var body = JsonDocument.Parse(await login.Content.ReadAsStringAsync());
+        body.RootElement.GetProperty("success").GetBoolean().Should().BeTrue();
+        client.DefaultRequestHeaders.Authorization = new("Bearer", body.RootElement.GetProperty("data").GetProperty("accessToken").GetString());
+        (await client.GetAsync("/api/admin/analytics/options")).StatusCode.Should().Be(HttpStatusCode.OK);
+    }
+
+    [Fact]
+    public async Task Setup_requires_out_of_band_token_and_cannot_be_replayed()
+    {
+        await using var factory = new AdminAuthWebApplicationFactory(string.Empty);
+        using var client = factory.CreateClient();
+        var password = "test-first-run-password";
+        var status = await client.GetStringAsync("/api/auth/status");
+        status.Should().NotContain(factory.BootstrapToken);
+        var denied = await client.PostAsJsonAsync("/api/auth/setup", new { password, confirmPassword = password });
+        denied.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        var accepted = await client.PostAsJsonAsync("/api/auth/setup", new { password, confirmPassword = password, bootstrapToken = factory.BootstrapToken });
+        accepted.StatusCode.Should().Be(HttpStatusCode.OK);
+        var replay = await client.PostAsJsonAsync("/api/auth/setup", new { password, confirmPassword = password, bootstrapToken = factory.BootstrapToken });
+        replay.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+    }
+
     /// <summary>
     /// 计算后台密码配置要使用的 MD5 值。
     /// </summary>
@@ -84,6 +124,7 @@ internal sealed class AdminAuthWebApplicationFactory : WebApplicationFactory<Pro
     /// 保存当前测试注入的后台密码哈希。
     /// </summary>
     private readonly string _passwordHash;
+    internal string BootstrapToken { get; } = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
     /// <summary>
     /// 提供固定代理响应，供鉴权测试复用。
     /// </summary>
@@ -108,6 +149,9 @@ internal sealed class AdminAuthWebApplicationFactory : WebApplicationFactory<Pro
             configBuilder.AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["AdminAuth:PasswordHash"] = _passwordHash,
+                ["Jwt:SigningKey"] = Convert.ToBase64String(RandomNumberGenerator.GetBytes(48)),
+                ["AuthSecurity:LocalSettingsPath"] = _databasePath + ".auth.json",
+                ["AuthSecurity:BootstrapToken"] = BootstrapToken,
                 ["Server:Port"] = "0"
             });
         });

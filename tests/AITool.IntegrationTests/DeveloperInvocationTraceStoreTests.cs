@@ -113,6 +113,28 @@ public sealed class DeveloperInvocationTraceStoreTests
         list[0].PreparedRequestHeaders.Should().ContainKey("User-Agent");
     }
     [Fact]
+    public void Request_and_attempt_headers_are_redacted_at_storage_and_not_aliased_to_the_caller()
+    {
+        var source = new Dictionary<string, string> { ["Authorization"] = "Bearer private", ["X-Api-Key"] = "secret", ["authorization"] = "duplicate-secret",
+            ["Cookie"] = "session", ["X-Private-Credential"] = "hidden", ["User-Agent"] = "safe-client" };
+        var store = new DeveloperInvocationTraceStore();
+        var id = store.AddRequest(new DeveloperInvocationTraceRequest { RequestHeaders = source });
+        store.AddAttempt(id, new DeveloperInvocationAttempt { PreparedRequestHeaders = source });
+        source["Authorization"] = "new-secret";
+        var entry = store.Get(id)!;
+        foreach (var headers in new[] { entry.RequestHeaders, entry.PreparedRequestHeaders, entry.Attempts.Single().PreparedRequestHeaders })
+        {
+            headers["Authorization"].Should().Be("[REDACTED]");
+            headers["X-Api-Key"].Should().Be("[REDACTED]");
+            headers["Cookie"].Should().Be("[REDACTED]");
+            headers["X-Private-Credential"].Should().Be("[REDACTED]");
+            headers["User-Agent"].Should().Be("safe-client");
+        }
+        entry.RequestHeaders["Authorization"] = "caller-mutated";
+        store.Get(id)!.RequestHeaders["Authorization"].Should().Be("[REDACTED]");
+    }
+
+    [Fact]
     public void Gateway_failure_completes_request_without_an_upstream_attempt()
     {
         var store = new DeveloperInvocationTraceStore();

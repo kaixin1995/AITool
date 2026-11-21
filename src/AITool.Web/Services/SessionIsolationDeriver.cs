@@ -55,6 +55,15 @@ public sealed class SessionIsolationDeriver(SessionIsolationKeyStore keyStore)
         }
     }
 
+    /// <summary>Full signed Int64 wire value; same account/client/domain isolation as hexadecimal sessions.</summary>
+    public async Task<string> DeriveInt64Async(string clientScope, string providerKey, Guid accountId,
+        string fieldDomain, string seed, CancellationToken ct = default)
+    {
+        var (digest, _) = await DeriveCoreAsync(clientScope, providerKey, accountId, fieldDomain, seed, ct);
+        try { return BinaryPrimitives.ReadInt64BigEndian(digest).ToString(CultureInfo.InvariantCulture); }
+        finally { CryptographicOperations.ZeroMemory(digest); }
+    }
+
     public async Task<SessionIsolationDerivation> DeriveWithGenerationAsync(string clientScope, string providerKey,
         Guid accountId, string fieldDomain, string seed, CancellationToken ct = default)
     {

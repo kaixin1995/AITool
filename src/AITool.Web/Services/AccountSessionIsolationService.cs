@@ -195,7 +195,7 @@ public sealed class AccountSessionIsolationService(SessionIsolationDeriver deriv
         if (gemini && isAntigravity && root is not null)
         {
             var inner = root["request"] as JsonObject ?? root;
-            var geminiSession = await deriver.DerivePositiveInt63Async(context.ClientScope, account.ProviderKey,
+            var geminiSession = await deriver.DeriveInt64Async(context.ClientScope, account.ProviderKey,
                 account.AccountId, "session", context.SessionSeed, cancellationToken);
             inner["sessionId"] = geminiSession;
             var labels = inner["labels"] as JsonObject;

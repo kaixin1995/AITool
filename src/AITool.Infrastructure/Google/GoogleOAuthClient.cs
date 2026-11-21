@@ -425,7 +425,16 @@ public sealed class GoogleOAuthClient : IGoogleOAuthClient
         var body = await response.Content.ReadAsStringAsync(ct);
         if (!response.IsSuccessStatusCode)
         {
-            var message = $"Google token endpoint returned {(int)response.StatusCode} {response.ReasonPhrase}: {body}";
+            // Never put an arbitrary upstream body (possibly echoing credentials) in exceptions/logs.
+            var code = "upstream_error";
+            try
+            {
+                using var error = JsonDocument.Parse(body);
+                var candidate = error.RootElement.ValueKind == JsonValueKind.Object && error.RootElement.TryGetProperty("error", out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+                if (candidate is "invalid_grant" or "invalid_token" or "invalid_client" or "invalid_request" or "unauthorized_client" or "access_denied") code = candidate;
+            }
+            catch (JsonException) { }
+            var message = $"Google token endpoint returned {(int)response.StatusCode} ({code})";
             if (parameters.TryGetValue("grant_type", out var grantType) && grantType == "refresh_token"
                 && AITool.Application.OAuth.OAuthRefreshRefusedException.IsCredentialRejection(response.StatusCode, body))
                 throw new AITool.Application.OAuth.OAuthRefreshRefusedException(message);

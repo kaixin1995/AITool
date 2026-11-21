@@ -272,7 +272,6 @@ onMounted(async () => {
   try {
     const init = await devApi.getDeveloperInit()
     baseUrl.value = init.defaultBaseUrl || ''
-    accessKey.value = init.defaultAccessKey || ''
     models.value = init.models || []
     if (models.value.length > 0) selectedModel.value = init.defaultOpenAiModel || models.value[0].modelName
   } catch {
@@ -296,7 +295,7 @@ watch(activeTab, (key) => {
     <div class="simulator-page-header">
       <div>
         <h3 class="simulator-title">客户端模拟</h3>
-        <p class="simulator-subtitle">按真实代理 URL 链路模拟 OpenAI 与 Anthropic 客户端调用，自动带入本机地址与访问密钥</p>
+        <p class="simulator-subtitle">按真实代理 URL 链路模拟 OpenAI 与 Anthropic 客户端调用，自动带入本机地址，访问密钥需手动填写</p>
       </div>
     </div>
 
