@@ -299,6 +299,8 @@ public static partial class ProxyProtocolBridge
     /// </summary>
     private static string BuildAnthropicRequestFromOpenAi(JsonObject rootNode, string targetModelName, bool enableStreaming)
     {
+        if (rootNode["response_format"] is JsonObject format && format["type"]?.ToString() is not (null or "text"))
+            throw new ProtocolConversionException("Structured output cannot be safely converted to Anthropic.");
         var claudeMessages = new JsonArray();
         var systemParts = new List<string>();
 
@@ -317,9 +319,13 @@ public static partial class ProxyProtocolBridge
                 var role = msgObj["role"]?.GetValue<string>() ?? "user";
                 var content = msgObj["content"];
 
-                // system 消息提取到 system 字段
-                if (string.Equals(role, "system", StringComparison.OrdinalIgnoreCase))
+                // system/developer 消息提取到 system 字段（developer 是 OpenAI 对 system 的正式更名，保持指令层级）
+                if (string.Equals(role, "system", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(role, "developer", StringComparison.OrdinalIgnoreCase))
                 {
+                    if (content is JsonArray instructionBlocks && instructionBlocks.Any(block =>
+                            block is not JsonObject item || item["type"]?.ToString() != "text" || item["text"] is not JsonValue))
+                        throw new ProtocolConversionException("Non-text Chat instructions cannot be converted to Anthropic safely.");
                     var sysText = ExtractOpenAiContentAsString(content);
                     if (!string.IsNullOrWhiteSpace(sysText))
                     {
@@ -483,10 +489,8 @@ public static partial class ProxyProtocolBridge
         var maxCompletionTokens = rootNode["max_completion_tokens"]?.GetValue<uint>() ?? 0;
         var maxTokens = rootNode["max_tokens"]?.GetValue<uint>() ?? 0;
         var effectiveMax = maxCompletionTokens > 0 ? maxCompletionTokens : maxTokens;
-        if (effectiveMax > 0)
-        {
-            payload["max_tokens"] = effectiveMax;
-        }
+        // Anthropic requires an explicit limit even when the Chat caller omits one.
+        payload["max_tokens"] = effectiveMax > 0 ? effectiveMax : 8192;
 
         // system 字段
         if (systemParts.Count > 0)
@@ -509,22 +513,26 @@ public static partial class ProxyProtocolBridge
         // stop → stop_sequences
         if (rootNode["stop"] is not null)
         {
-            payload["stop_sequences"] = rootNode["stop"]!.DeepClone();
+            var stop = rootNode["stop"]!;
+            if (stop is JsonValue stopValue && stopValue.TryGetValue<string>(out var stopText))
+                payload["stop_sequences"] = new JsonArray(stopText);
+            else if (stop is JsonArray)
+                payload["stop_sequences"] = stop.DeepClone();
+            else throw new ProtocolConversionException("Chat stop must be a string or an array.");
         }
 
         // reasoning_effort 分级映射到 thinking
         if (rootNode["reasoning_effort"] is JsonNode reasoningEffort)
         {
             var effort = reasoningEffort.GetValue<string>().Trim().ToLowerInvariant();
+            var limit = payload["max_tokens"]!.GetValue<uint>();
+            var budget = effort switch { "low" => 1280, "medium" => 2048, _ => 4096 };
+            if (limit <= 1024)
+                throw new ProtocolConversionException("Anthropic thinking requires max_tokens greater than 1024.");
             payload["thinking"] = new JsonObject
             {
                 ["type"] = "enabled",
-                ["budget_tokens"] = effort switch
-                {
-                    "low" => 1280,
-                    "medium" => 2048,
-                    _ => 4096
-                }
+                ["budget_tokens"] = (int)Math.Min((uint)budget, limit - 1)
             };
         }
 

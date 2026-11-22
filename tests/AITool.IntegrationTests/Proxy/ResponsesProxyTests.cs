@@ -509,10 +509,10 @@ public sealed class ResponsesProxyTests
     }
 
     /// <summary>
-    /// 转发到仅支持 OpenAI Chat 的站点时，应过滤 Responses 内置工具，只保留 Chat 可识别的工具类型。
+    /// 目标无法执行 Responses 内置工具时应明确拒绝，而不是静默删除搜索能力。
     /// </summary>
     [Fact]
-    public async Task Post_responses_bridge_filters_responses_builtin_tools_for_openai_chat()
+    public async Task Post_responses_bridge_rejects_unavailable_builtin_tools()
     {
         var fakeForwardService = new ResponsesFakeProxyForwardService
         {
@@ -532,16 +532,9 @@ public sealed class ResponsesProxyTests
         var response = await client.SendAsync(request);
         var body = await response.Content.ReadAsStringAsync();
 
-        response.StatusCode.Should().Be(HttpStatusCode.OK, body);
-        fakeForwardService.Requests.Should().ContainSingle();
-
-        using var preparedDocument = JsonDocument.Parse(
-            fakeForwardService.Requests[0].PreparedRequestBody!);
-        var tools = preparedDocument.RootElement.GetProperty("tools");
-        tools.GetArrayLength().Should().Be(1);
-        tools[0].GetProperty("type").GetString().Should().Be("function");
-        tools[0].GetProperty("function").GetProperty("name").GetString().Should().Be("get_weather");
-        tools.ToString().Should().NotContain("web_search_preview");
+        response.StatusCode.Should().Be(HttpStatusCode.BadRequest, body);
+        body.Should().Contain("web_search_preview");
+        fakeForwardService.Requests.Should().BeEmpty("不能在丢弃搜索工具后转发请求");
     }
 
     /// <summary>

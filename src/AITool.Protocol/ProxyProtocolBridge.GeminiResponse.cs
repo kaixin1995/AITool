@@ -48,6 +48,12 @@ public static partial class ProxyProtocolBridge
         /// <summary>输入 token（不含缓存）。</summary>
         public int InputTokens { get; set; }
 
+        /// <summary>上游累计输入总量；null 表示尚未提供。</summary>
+        public int? PromptTokens { get; set; }
+
+        /// <summary>是否观察到可用的上游 usageMetadata。</summary>
+        public bool HasUsage { get; set; }
+
         /// <summary>缓存命中 token。</summary>
         public int CachedTokens { get; set; }
 
@@ -59,6 +65,9 @@ public static partial class ProxyProtocolBridge
 
         /// <summary>thoughts 输出 token，用于在部分 usageMetadata 到达时保留已知分量。</summary>
         public int ThoughtsTokens { get; set; }
+
+        /// <summary>流式逐块转换是否发生过解析/转换异常（调用方据此按中断处理，不得发成功终态）。</summary>
+        public bool ConversionFailed { get; set; }
     }
 
     /// <summary>
@@ -68,6 +77,12 @@ public static partial class ProxyProtocolBridge
     {
         /// <summary>输入 token（不含缓存）。</summary>
         public int InputTokens { get; set; }
+
+        /// <summary>上游累计输入总量；null 表示尚未提供。</summary>
+        public int? PromptTokens { get; set; }
+
+        /// <summary>是否观察到可用的上游 usageMetadata。</summary>
+        public bool HasUsage { get; set; }
 
         /// <summary>缓存命中 token。</summary>
         public int CachedTokens { get; set; }
@@ -89,6 +104,12 @@ public static partial class ProxyProtocolBridge
 
         /// <summary>下一个 tool_call 索引：跨块递增，避免不同块的工具调用共享 index 0 互相覆盖。</summary>
         public int NextToolCallIndex { get; set; }
+
+        /// <summary>流中是否出现过工具调用（决定收尾 finish_reason 是否为 tool_calls，对齐非流式分支）。</summary>
+        public bool HasToolUse { get; set; }
+
+        /// <summary>流式逐块转换是否发生过解析/转换异常（调用方据此按中断处理，不得发成功终态）。</summary>
+        public bool ConversionFailed { get; set; }
     }
 
     /// <summary>
@@ -106,7 +127,14 @@ public static partial class ProxyProtocolBridge
             }
 
             var response = UnwrapGeminiResponse(root);
+            // 错误封套/内容阻断不是可转换的成功响应：返回 null 交给调用方按转换失败处理（保留 fallback）。
+            if (DetectGeminiErrorEnvelope(root, response) is not null)
+            {
+                return null;
+            }
+
             var candidate = (response["candidates"] as JsonArray)?[0] as JsonObject;
+            if (IsGeminiFailedFinish(candidate)) return null;
             var parts = (candidate?["content"] as JsonObject)?["parts"] as JsonArray;
             var usageMetadata = response["usageMetadata"] as JsonObject ?? candidate?["usageMetadata"] as JsonObject;
 
@@ -220,7 +248,14 @@ public static partial class ProxyProtocolBridge
             }
 
             var response = UnwrapGeminiResponse(root);
+            // 错误封套/内容阻断不是可转换的成功响应：返回 null 交给调用方按转换失败处理（保留 fallback）。
+            if (DetectGeminiErrorEnvelope(root, response) is not null)
+            {
+                return null;
+            }
+
             var candidate = (response["candidates"] as JsonArray)?[0] as JsonObject;
+            if (IsGeminiFailedFinish(candidate)) return null;
             var parts = (candidate?["content"] as JsonObject)?["parts"] as JsonArray;
 
             var textBuilder = new StringBuilder();
@@ -301,9 +336,7 @@ public static partial class ProxyProtocolBridge
                 message["reasoning_content"] = reasoningBuilder.ToString();
             }
 
-            var finishReason = hasToolUse && string.Equals(finishReasonGemini, "STOP", StringComparison.OrdinalIgnoreCase)
-                ? "tool_calls"
-                : MapGeminiFinishToOpenAi(finishReasonGemini);
+            var finishReason = ResolveOpenAiFinishReason(finishReasonGemini, hasToolUse);
 
             var usageMetadata = response["usageMetadata"] as JsonObject;
             var payload = new JsonObject
@@ -320,14 +353,14 @@ public static partial class ProxyProtocolBridge
                 })
             };
 
-            if (usageMetadata is not null)
+            if (usageMetadata is not null && HasGeminiUsageCounts(usageMetadata))
             {
                 var usage = BuildAnthropicUsageFromGemini(usageMetadata);
                 payload["usage"] = new JsonObject
                 {
-                    ["prompt_tokens"] = usage["input_tokens"]?.DeepClone(),
+                    ["prompt_tokens"] = (usage["input_tokens"]?.GetValue<int>() ?? 0) + (usage["cache_read_input_tokens"]?.GetValue<int>() ?? 0),
                     ["completion_tokens"] = usage["output_tokens"]?.DeepClone(),
-                    ["total_tokens"] = (usage["input_tokens"]?.GetValue<int>() ?? 0) + (usage["output_tokens"]?.GetValue<int>() ?? 0),
+                    ["total_tokens"] = (usage["input_tokens"]?.GetValue<int>() ?? 0) + (usage["cache_read_input_tokens"]?.GetValue<int>() ?? 0) + (usage["output_tokens"]?.GetValue<int>() ?? 0),
                     ["prompt_tokens_details"] = new JsonObject
                     {
                         ["cached_tokens"] = usage["cache_read_input_tokens"]?.DeepClone() ?? 0
@@ -354,17 +387,20 @@ public static partial class ProxyProtocolBridge
         try
         {
             var root = JsonNode.Parse(dataPayload) as JsonObject;
-            if (root is null)
-            {
-                return string.Empty;
-            }
+            if (root is null) { state.ConversionFailed = true; return string.Empty; }
 
             var response = UnwrapGeminiResponse(root);
+            if (DetectGeminiErrorEnvelope(root, response) is not null)
+            { state.ConversionFailed = true; return string.Empty; }
             var candidate = (response["candidates"] as JsonArray)?[0] as JsonObject;
+            if (IsGeminiFailedFinish(candidate)) { state.ConversionFailed = true; return string.Empty; }
             var parts = (candidate?["content"] as JsonObject)?["parts"] as JsonArray;
 
             if (response["usageMetadata"] is JsonObject usageMetadata)
             {
+                if (TryReadGeminiUsageInteger(usageMetadata, "promptTokenCount", "prompt_token_count", out var promptTotal))
+                    state.PromptTokens = promptTotal;
+                state.HasUsage |= HasGeminiUsageCounts(usageMetadata);
                 UpdateGeminiUsage(
                     usageMetadata,
                     state.InputTokens,
@@ -375,7 +411,7 @@ public static partial class ProxyProtocolBridge
                     out var cached,
                     out var candidates,
                     out var thoughts);
-                state.InputTokens = input;
+                state.InputTokens = state.PromptTokens is int totalPrompt ? Math.Max(0, totalPrompt - cached) : input;
                 state.CachedTokens = cached;
                 state.CandidatesTokens = candidates;
                 state.ThoughtsTokens = thoughts;
@@ -464,7 +500,7 @@ public static partial class ProxyProtocolBridge
                         }
 
                         var text = part["text"]?.GetValue<string>() ?? string.Empty;
-                        if (string.IsNullOrWhiteSpace(text))
+                        if (string.IsNullOrEmpty(text))
                         {
                             continue;
                         }
@@ -543,6 +579,8 @@ public static partial class ProxyProtocolBridge
         catch
         {
             // 单块部分事件已生成时照常返回，避免客户端事件序列缺块；完全失败才返回空。
+            // 标记转换失败：调用方据此不得把该流按成功终态收尾。
+            state.ConversionFailed = true;
             return builder.ToString();
         }
     }
@@ -552,7 +590,7 @@ public static partial class ProxyProtocolBridge
     /// </summary>
     public static string CompleteGeminiToAnthropicStream(GeminiToAnthropicStreamState state)
     {
-        if (state.Completed)
+        if (state.Completed || state.ConversionFailed || state.FinishReason is null)
         {
             return string.Empty;
         }
@@ -608,6 +646,7 @@ public static partial class ProxyProtocolBridge
             builder.Append(ConvertGeminiSseChunkToAnthropic(payload, modelName, state));
         }
 
+        if (state.ConversionFailed || state.FinishReason is null) return null;
         builder.Append(CompleteGeminiToAnthropicStream(state));
         return builder.ToString();
     }
@@ -629,6 +668,7 @@ public static partial class ProxyProtocolBridge
             }
         }
 
+        if (state.ConversionFailed || state.FinishReason is null) return null;
         var finish = CompleteGeminiToOpenAiStream(modelName, responseId, state);
         if (finish is not null)
         {
@@ -646,17 +686,20 @@ public static partial class ProxyProtocolBridge
         try
         {
             var root = JsonNode.Parse(dataPayload) as JsonObject;
-            if (root is null)
-            {
-                return null;
-            }
+            if (root is null) { state.ConversionFailed = true; return null; }
 
             var response = UnwrapGeminiResponse(root);
+            if (DetectGeminiErrorEnvelope(root, response) is not null)
+            { state.ConversionFailed = true; return null; }
             var candidate = (response["candidates"] as JsonArray)?[0] as JsonObject;
+            if (IsGeminiFailedFinish(candidate)) { state.ConversionFailed = true; return null; }
             var parts = (candidate?["content"] as JsonObject)?["parts"] as JsonArray;
 
             if (response["usageMetadata"] is JsonObject usageMetadata)
             {
+                if (TryReadGeminiUsageInteger(usageMetadata, "promptTokenCount", "prompt_token_count", out var promptTotal))
+                    state.PromptTokens = promptTotal;
+                state.HasUsage |= HasGeminiUsageCounts(usageMetadata);
                 UpdateGeminiUsage(
                     usageMetadata,
                     state.InputTokens,
@@ -667,7 +710,7 @@ public static partial class ProxyProtocolBridge
                     out var cached,
                     out var candidates,
                     out var thoughts);
-                state.InputTokens = input;
+                state.InputTokens = state.PromptTokens is int totalPrompt ? Math.Max(0, totalPrompt - cached) : input;
                 state.CachedTokens = cached;
                 state.CandidatesTokens = candidates;
                 state.ThoughtsTokens = thoughts;
@@ -706,6 +749,7 @@ public static partial class ProxyProtocolBridge
                     }
                     else if (part["functionCall"] is JsonObject functionCall)
                     {
+                        state.HasToolUse = true;
                         toolCalls ??= new JsonArray();
                         var id = functionCall["id"]?.GetValue<string>();
                         toolCalls.Add(new JsonObject
@@ -768,6 +812,8 @@ public static partial class ProxyProtocolBridge
         }
         catch
         {
+            // 标记转换失败：调用方据此不得把该流按成功终态收尾。
+            state.ConversionFailed = true;
             return null;
         }
     }
@@ -777,18 +823,18 @@ public static partial class ProxyProtocolBridge
     /// </summary>
     public static string? CompleteGeminiToOpenAiStream(string modelName, string responseId, GeminiToOpenAiStreamState state)
     {
-        if (state.Completed)
+        if (state.Completed || state.ConversionFailed || state.FinishReason is null)
         {
             return null;
         }
 
         state.Completed = true;
-        var finishReason = MapGeminiFinishToOpenAi(state.FinishReason);
+        var finishReason = ResolveOpenAiFinishReason(state.FinishReason, state.HasToolUse);
         var usage = new JsonObject
         {
-            ["prompt_tokens"] = state.InputTokens,
+            ["prompt_tokens"] = state.InputTokens + state.CachedTokens,
             ["completion_tokens"] = state.OutputTokens,
-            ["total_tokens"] = state.InputTokens + state.OutputTokens,
+            ["total_tokens"] = state.InputTokens + state.CachedTokens + state.OutputTokens,
             ["prompt_tokens_details"] = new JsonObject
             {
                 ["cached_tokens"] = state.CachedTokens
@@ -806,7 +852,7 @@ public static partial class ProxyProtocolBridge
                 ["delta"] = new JsonObject(),
                 ["finish_reason"] = finishReason
             }),
-            ["usage"] = usage
+            ["usage"] = state.HasUsage ? usage : null
         };
 
         return $"data: {payload.ToJsonString()}\n\ndata: [DONE]\n\n";
@@ -819,6 +865,29 @@ public static partial class ProxyProtocolBridge
     /// </summary>
     public static JsonObject UnwrapGeminiResponse(JsonObject root)
         => root["response"] as JsonObject ?? root;
+
+    /// <summary>
+    /// 检测 Gemini 错误封套（HTTP 200 内 {"error":{...}} 或 promptFeedback 阻断且无候选）。
+    /// 命中时返回可读的原因描述，供调用方按转换失败处理（返回 null 走 fallback 约定），不得包装成空成功响应。
+    /// </summary>
+    private static string? DetectGeminiErrorEnvelope(JsonObject root, JsonObject response)
+    {
+        var error = root["error"] as JsonObject ?? response["error"] as JsonObject;
+        if (error is not null)
+        {
+            var code = error["code"]?.ToString();
+            var status = error["status"]?.GetValue<string>();
+            return $"gemini upstream error envelope (code={code ?? "unknown"}, status={status ?? "unknown"})";
+        }
+
+        if ((response["promptFeedback"] as JsonObject)?["blockReason"] is { } blockReason
+            && response["candidates"] is not JsonArray { Count: > 0 })
+        {
+            return $"gemini prompt blocked (blockReason={blockReason})";
+        }
+
+        return null;
+    }
 
     /// <summary>
     /// 从聚合 SSE 文本中提取全部 data 负载（跳过 [DONE] 与非法行）。
@@ -875,6 +944,12 @@ public static partial class ProxyProtocolBridge
         state.CurrentThinkingSignature = null;
     }
 
+    private static bool IsGeminiFailedFinish(JsonObject? candidate)
+    {
+        var reason = candidate?["finishReason"]?.ToString();
+        return !string.IsNullOrEmpty(reason) && reason.ToUpperInvariant() is not ("STOP" or "MAX_TOKENS");
+    }
+
     private static string MapGeminiFinishToAnthropicStop(string? finishReason, bool hasToolUse)
     {
         if (hasToolUse && string.Equals(finishReason, "STOP", StringComparison.OrdinalIgnoreCase))
@@ -895,6 +970,14 @@ public static partial class ProxyProtocolBridge
             _ => "stop"
         };
     }
+
+    /// <summary>
+    /// 统一的 Gemini→OpenAI finish_reason 判定：出现过工具调用且上游 STOP 时为 tool_calls（流式与非流式共用同一口径）。
+    /// </summary>
+    private static string ResolveOpenAiFinishReason(string? geminiFinishReason, bool hasToolUse)
+        => hasToolUse && string.Equals(geminiFinishReason, "STOP", StringComparison.OrdinalIgnoreCase)
+            ? "tool_calls"
+            : MapGeminiFinishToOpenAi(geminiFinishReason);
 
     private static JsonObject BuildAnthropicUsageObject(int inputTokens, int cachedTokens, int outputTokens)
     {
@@ -975,6 +1058,12 @@ public static partial class ProxyProtocolBridge
             thoughtsTokens = thoughts;
         }
     }
+
+    private static bool HasGeminiUsageCounts(JsonObject usage) =>
+        TryReadGeminiUsageInteger(usage, "promptTokenCount", "prompt_token_count", out _)
+        || TryReadGeminiUsageInteger(usage, "cachedContentTokenCount", "cached_content_token_count", out _)
+        || TryReadGeminiUsageInteger(usage, "candidatesTokenCount", "candidates_token_count", out _)
+        || TryReadGeminiUsageInteger(usage, "thoughtsTokenCount", "thoughts_token_count", out _);
 
     private static bool TryReadGeminiUsageInteger(JsonObject usageMetadata, string camelCaseName, string snakeCaseName, out int parsedValue)
     {

@@ -81,8 +81,8 @@ public sealed class GeminiProxyEndToEndTests
         var message = root.GetProperty("choices")[0].GetProperty("message");
         message.GetProperty("content").GetString().Should().Be("你好，来自 Gemini");
         root.GetProperty("choices")[0].GetProperty("finish_reason").GetString().Should().Be("stop");
-        // usage 口径：input = 50-10；output = 6+2。
-        root.GetProperty("usage").GetProperty("prompt_tokens").GetInt32().Should().Be(40);
+        // Chat prompt_tokens 包含缓存输入；completion_tokens 包含思考用量。
+        root.GetProperty("usage").GetProperty("prompt_tokens").GetInt32().Should().Be(50);
         root.GetProperty("usage").GetProperty("prompt_tokens_details").GetProperty("cached_tokens").GetInt32().Should().Be(10);
         root.GetProperty("usage").GetProperty("completion_tokens").GetInt32().Should().Be(8);
     }
@@ -293,6 +293,96 @@ public sealed class GeminiProxyEndToEndTests
         mappings.Single(mapping => mapping.RemoteModelName == "gemini-2.5-pro").IsEnabled.Should().BeFalse();
         mappings.Single(mapping => mapping.RemoteModelName == "stale-antigravity-model").IsEnabled.Should().BeFalse();
         mappings.Single(mapping => mapping.RemoteModelName == "new-antigravity-model").IsEnabled.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task Chat_stream_without_finish_reason_is_reported_as_interrupted_not_success()
+    {
+        // PC-01：上游 HTTP 200 但 SSE 截断（无 finishReason 即 EOF）——客户端必须看到错误终态而非成功收尾。
+        const string truncatedSse =
+            "data: {\"response\":{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"partial answer\"}]}}]}}\n\n";
+        await using var factory = new GeminiProxyWebApplicationFactory(
+            _ => new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(truncatedSse, Encoding.UTF8, "text/event-stream")
+            });
+        using var client = factory.CreateClient();
+
+        using var response = await client.PostAsync(
+            "/v1/chat/completions",
+            new StringContent(
+                "{\"model\":\"auto\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true}",
+                Encoding.UTF8,
+                "application/json"));
+        var body = await response.Content.ReadAsStringAsync();
+
+        body.Should().Contain("partial answer", "中断前已生成的正文必须照常下发");
+        body.Should().NotContain("\"finish_reason\":\"stop\"", "无 finishReason 的截断流不得发成功终态");
+        body.Should().Contain("stream_interrupted", "截断流必须以错误终态明示客户端");
+        body.Should().Contain("data: [DONE]");
+
+        await using var scope = factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var logs = await db.ProxyUsageLogs.ToListAsync();
+        logs.Should().ContainSingle();
+        logs[0].Status.Should().Be("fail", "中断流必须按失败入账，不得记成功");
+    }
+
+    [Theory]
+    [InlineData("/v1/messages", "{\"model\":\"auto\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"max_tokens\":100,\"stream\":true}", "event: error", "event: message_stop")]
+    [InlineData("/v1/responses", "{\"model\":\"auto\",\"input\":\"hi\",\"stream\":true}", "response.failed", "response.completed")]
+    [InlineData("/v1/chat/completions", "{\"model\":\"auto\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true}", "stream_interrupted", "\"finish_reason\":\"stop\"")]
+    public async Task Gemini_stream_error_after_finish_is_reported_as_failure(string path, string request, string failure, string success)
+    {
+        const string sse = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"partial\"}]},\"finishReason\":\"STOP\"}]}\n\n" +
+                           "data: {\"error\":{\"code\":500,\"message\":\"oops\"}}\n\n";
+        await using var factory = new GeminiProxyWebApplicationFactory(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(sse, Encoding.UTF8, "text/event-stream")
+        });
+        using var client = factory.CreateClient();
+        using var response = await client.PostAsync(path, new StringContent(request, Encoding.UTF8, "application/json"));
+        var body = await response.Content.ReadAsStringAsync();
+        body.Should().Contain("partial").And.Contain(failure).And.NotContain(success);
+        await using var scope = factory.Services.CreateAsyncScope();
+        var logs = await scope.ServiceProvider.GetRequiredService<AppDbContext>().ProxyUsageLogs.ToListAsync();
+        logs.Should().ContainSingle().Which.Status.Should().Be("fail");
+    }
+
+    [Fact]
+    public async Task Gemini_responses_websocket_reports_failure_after_partial_stream()
+    {
+        const string sse = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"partial\"}]},\"finishReason\":\"STOP\"}]}\n\n" +
+                           "data: {\"error\":{\"code\":500,\"message\":\"oops\"}}\n\n";
+        await using var factory = new GeminiProxyWebApplicationFactory(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(sse, Encoding.UTF8, "text/event-stream")
+        });
+        using var seedClient = factory.CreateClient();
+        var client = factory.Server.CreateWebSocketClient();
+        client.ConfigureRequest = request => request.Headers["Authorization"] = "Bearer gemini-e2e-key";
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var socket = await client.ConnectAsync(new Uri("ws://localhost/v1/responses"), timeout.Token);
+        var request = Encoding.UTF8.GetBytes("{\"type\":\"response.create\",\"model\":\"auto\",\"input\":\"hi\"}");
+        await socket.SendAsync(request, System.Net.WebSockets.WebSocketMessageType.Text, true, timeout.Token);
+        var messages = new List<string>();
+        var buffer = new byte[8192];
+        while (!messages.Any(message => message.Contains("response.failed", StringComparison.Ordinal)))
+        {
+            using var memory = new MemoryStream();
+            System.Net.WebSockets.WebSocketReceiveResult result;
+            do
+            {
+                result = await socket.ReceiveAsync(new ArraySegment<byte>(buffer), timeout.Token);
+                if (result.MessageType == System.Net.WebSockets.WebSocketMessageType.Close) break;
+                memory.Write(buffer, 0, result.Count);
+            } while (!result.EndOfMessage);
+            if (result.MessageType == System.Net.WebSockets.WebSocketMessageType.Close) break;
+            messages.Add(Encoding.UTF8.GetString(memory.ToArray()));
+        }
+        messages.Should().Contain(message => message.Contains("partial", StringComparison.Ordinal));
+        messages.Should().Contain(message => message.Contains("response.failed", StringComparison.Ordinal));
+        messages.Should().NotContain(message => message.Contains("response.completed", StringComparison.Ordinal));
     }
 
     private sealed class StubNetworkTransport(Func<HttpRequestMessage, HttpResponseMessage> responder) : INetworkTransport

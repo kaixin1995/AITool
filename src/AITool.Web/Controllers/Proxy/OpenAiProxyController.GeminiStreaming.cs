@@ -93,6 +93,23 @@ public sealed partial class OpenAiProxyController
         }
 
         // Gemini 通常以 EOF 结束；finishReason 只表示候选结束，不证明后续用量已收齐。
+        // 中断/转换失败判定必须先于成功收尾写出：一旦发出 finish_reason+[DONE] 就无法再向客户端表达失败。
+        if (result.Success && state.FinishReason is null)
+        {
+            result.Success = false;
+            result.IsStreamInterrupted = startedWriting;
+            result.ErrorMessage ??= startedWriting
+                ? "stream interrupted before finishReason"
+                : "stream ended before any gemini candidate";
+        }
+
+        if (result.Success && state.ConversionFailed)
+        {
+            result.Success = false;
+            result.IsStreamInterrupted = startedWriting;
+            result.ErrorMessage ??= "gemini stream conversion failed";
+        }
+
         if (result.Success)
         {
             await WriteChunkAsync(ProxyProtocolBridge.CompleteGeminiToOpenAiStream(modelName, responseId, state) ?? string.Empty, cancellationToken);
@@ -105,20 +122,6 @@ public sealed partial class OpenAiProxyController
         result.CachedTokens = state.CachedTokens;
         result.OutputTokens = state.OutputTokens;
 
-        if (result.Success && state.FinishReason is null)
-        {
-            result.Success = false;
-            result.IsStreamInterrupted = startedWriting;
-            result.ErrorMessage ??= startedWriting
-                ? "stream interrupted before finishReason"
-                : "stream ended before any gemini candidate";
-        }
-
-        if (result.Success && !result.IsStreamInterrupted && state.FinishReason is not null)
-        {
-            result.ErrorMessage = null;
-        }
-
         if (!result.Success && startedWriting)
         {
             result.IsStreamInterrupted = true;
@@ -130,6 +133,8 @@ public sealed partial class OpenAiProxyController
         {
             if (result.ErrorMessage?.StartsWith("reply_loop:", StringComparison.Ordinal) == true)
                 await Response.TryWriteTerminatorAsync("data: {\"error\":{\"code\":\"reply_loop\",\"message\":\"Repeated model output was stopped.\"}}\n\n", cancellationToken);
+            else if (!result.Success)
+                await Response.TryWriteTerminatorAsync("data: {\"error\":{\"code\":\"stream_interrupted\",\"message\":\"Upstream stream ended before completion.\"}}\n\n", cancellationToken);
             await Response.TryWriteTerminatorAsync("data: [DONE]\n\n", cancellationToken);
         }
 
@@ -242,8 +247,9 @@ public sealed partial class OpenAiProxyController
             await FlushGeminiBlockAsync(cancellationToken);
         }
 
-        // 流结束：补齐 Anthropic 收尾事件并同样桥接为 Responses 终态事件。
-        if (result.Success)
+        // 流结束：仅在成功拿到上游 finishReason 且逐块转换未失败时才补齐 Anthropic 收尾并桥接 response.completed；
+        // 无条件合成会使 responsesState.Done 必然为 true，架空下方的中断判定（PC-01）。
+        if (result.Success && geminiState.FinishReason is not null && !geminiState.ConversionFailed && !responsesState.ConversionFailed)
         {
             var closing = ProxyProtocolBridge.CompleteGeminiToAnthropicStream(geminiState);
             foreach (var block in closing.Replace("\r\n", "\n", StringComparison.Ordinal)
@@ -270,11 +276,13 @@ public sealed partial class OpenAiProxyController
         result.CachedTokens = geminiState.CachedTokens;
         result.OutputTokens = geminiState.OutputTokens;
 
-        if (result.Success && !responsesState.Done && startedWriting)
+        if (result.Success && !responsesState.Done)
         {
             result.Success = false;
-            result.IsStreamInterrupted = true;
-            result.ErrorMessage ??= "stream interrupted before response.completed";
+            result.IsStreamInterrupted = startedWriting;
+            result.ErrorMessage ??= startedWriting
+                ? "stream interrupted before response.completed"
+                : "stream ended before any response event";
         }
 
         if (responsesState.Done)
@@ -394,8 +402,20 @@ public sealed partial class OpenAiProxyController
             await FlushGeminiBlockAsync(cancellationToken);
         }
 
-        // 流结束：补齐 Anthropic 收尾事件并桥接为 Responses 终态。
-        await WriteAnthropicEventsAsResponsesAsync(ProxyProtocolBridge.CompleteGeminiToAnthropicStream(geminiState), cancellationToken);
+        // 流结束：仅在成功拿到 finishReason 且逐块转换未失败时才补齐收尾并桥接 response.completed（PC-01）。
+        // 中断/失败且已向客户端写出内容时，发送 response.failed 终态，不伪装完成；未写出内容则留给外层 fallback；
+        // 客户端已断开（取消）时不发送，避免对失效连接抛出发送异常。
+        if (result.Success && geminiState.FinishReason is not null && !geminiState.ConversionFailed && !responsesState.ConversionFailed)
+        {
+            await WriteAnthropicEventsAsResponsesAsync(ProxyProtocolBridge.CompleteGeminiToAnthropicStream(geminiState), cancellationToken);
+        }
+        else if (startedWriting && !result.IsCanceled)
+        {
+            foreach (var wsPayload in ExtractWebSocketJsonPayloadsFromSseText(ResponsesStreamFailure(responsesState)))
+            {
+                await SendWebSocketJsonPayloadAsync(webSocket, wsPayload, cancellationToken);
+            }
+        }
 
         result.ResponseBody = responseBuilder.ToString();
         result.IsStreaming = true;

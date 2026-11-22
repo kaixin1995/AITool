@@ -274,7 +274,7 @@ public sealed class ProxyProtocolBridgeThinkingTests
         var root = new JsonObject
         {
             ["model"] = "auto",
-            ["max_tokens"] = 1024,
+            ["max_tokens"] = 32768,
             ["messages"] = new JsonArray
             {
                 new JsonObject

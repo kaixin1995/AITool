@@ -229,6 +229,8 @@ public static partial class ProxyProtocolBridge
     public static string BuildAnthropicRequestFromResponses(JsonObject rootNode, string targetModelName, bool enableStreaming)
     {
         rootNode = ApplyResponsesAllowedTools(rootNode);
+        if (rootNode["text"]?["format"] is JsonObject format && format["type"]?.ToString() is not (null or "text"))
+            throw new ProtocolConversionException("Structured output cannot be safely converted to Anthropic.");
         var claudeMessages = new JsonArray();
         var systemParts = new List<string>();
 
@@ -1602,7 +1604,8 @@ public static partial class ProxyProtocolBridge
         foreach (var (toolObj, toolNamespace) in ResponsesTools(rootNode))
         {
             var type = toolObj["type"]?.GetValue<string>() ?? "function";
-            if (type == "tool_search" && toolObj["execution"]?.ToString() == "server") continue;
+            if (type == "tool_search" && toolObj["execution"]?.ToString() == "server")
+                throw new ProtocolConversionException("Server-side tool_search cannot be executed by an Anthropic upstream.");
 
             if (string.Equals(type, "web_search", StringComparison.OrdinalIgnoreCase))
             {
@@ -1616,10 +1619,11 @@ public static partial class ProxyProtocolBridge
 
             if (type is not ("function" or "custom" or "tool_search"))
             {
-                // file_search / computer_use 等 Responses 内置工具在 Anthropic 上游没有对应物，丢弃。
-                continue;
+                throw new ProtocolConversionException($"Responses tool '{type}' cannot be executed by an Anthropic upstream.");
             }
 
+            if (toolObj["strict"]?.GetValue<bool>() == true)
+                throw new ProtocolConversionException("Strict Responses function tools cannot be guaranteed by the Anthropic bridge.");
             var name = type == "tool_search" ? "tool_search" : toolObj["name"]?.GetValue<string>();
             if (string.IsNullOrWhiteSpace(name))
             {

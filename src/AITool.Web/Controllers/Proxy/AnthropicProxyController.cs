@@ -2288,6 +2288,13 @@ public sealed class AnthropicProxyController : ControllerBase
                 : "stream ended before any gemini candidate";
         }
 
+        if (result.Success && state.ConversionFailed)
+        {
+            result.Success = false;
+            result.IsStreamInterrupted = startedWriting;
+            result.ErrorMessage ??= "gemini stream conversion failed";
+        }
+
         if (result.Success)
         {
             await WriteChunkAsync(ProxyProtocolBridge.CompleteGeminiToAnthropicStream(state), cancellationToken);
@@ -2321,8 +2328,8 @@ public sealed class AnthropicProxyController : ControllerBase
 
         if (startedWriting)
         {
-            // 已写出部分内容：补发收尾事件，客户端不至于挂起；不能再 fallback。
-            var terminator = ProxyProtocolBridge.CompleteGeminiToAnthropicStream(state);
+            // 已写出部分内容不能再 fallback；错误事件不能伪装成 message_stop。
+            const string terminator = "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"Upstream stream ended before completion.\"}}\n\n";
             if (responseBuilder.Length < ProxyForwardConstants.MaxStreamBodyCaptureChars)
             {
                 responseBuilder.Append(terminator);

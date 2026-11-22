@@ -405,7 +405,6 @@ public sealed class ProxyProtocolBridgeGeminiTests
         {
           "model": "m",
           "max_tokens": 100,
-          "stop_sequences": [ "END" ],
           "messages": [
             { "role": "user", "content": "hello antigravity" },
             { "role": "assistant", "content": "partial" }
@@ -550,7 +549,7 @@ public sealed class ProxyProtocolBridgeGeminiTests
         message["content"]!.GetValue<string>().Should().Be("the answer");
         message["reasoning_content"]!.GetValue<string>().Should().Be("deep thought");
         message["tool_calls"]!.AsArray()[0]!["function"]!["name"]!.GetValue<string>().Should().Be("read");
-        root["usage"]!["prompt_tokens"]!.GetValue<int>().Should().Be(40);
+        root["usage"]!["prompt_tokens"]!.GetValue<int>().Should().Be(50);
         root["usage"]!["prompt_tokens_details"]!["cached_tokens"]!.GetValue<int>().Should().Be(10);
     }
 
@@ -859,9 +858,9 @@ public sealed class ProxyProtocolBridgeGeminiTests
     }
 
     [Fact]
-    public void PrepareRequestBody_openai_to_gemini_handles_malformed_arguments_and_merges_consecutive_roles()
+    public void PrepareRequestBody_openai_to_gemini_rejects_malformed_arguments()
     {
-        // 模拟客户端历史记录中包含被截断/非法的参数 JSON，以及连续的 user 消息
+        // 历史工具参数损坏时，不能替换成空对象。
         var openAiBody = """
         {
           "model": "1M",
@@ -877,32 +876,10 @@ public sealed class ProxyProtocolBridgeGeminiTests
         }
         """;
 
-        var result = ProxyProtocolBridge.PrepareRequestBody(
+        Action act = () => ProxyProtocolBridge.PrepareRequestBody(
             "OpenAI", "Gemini", openAiBody, "gemini-3.7-flash-high", enableStreaming: true,
             targetBaseUrl: AntigravityBaseUrl, geminiProjectId: "test-proj");
-
-        var envelope = ParseEnvelope(result);
-        var contents = envelope["request"]!["contents"]!.AsArray();
-
-        // 验证：
-        // 1. 即使 arguments 损坏，tool_call 也不会被丢弃（兜底为 {}），从而保留了与 tool 响应的配对关系
-        // 2. 连续的 user 消息被合并，保证全链路严格交替（user → model → user）
-        contents.Should().HaveCount(3);
-        contents[0]!["role"]!.GetValue<string>().Should().Be("user");
-        contents[0]!["parts"]!.AsArray()[0]!["text"]!.GetValue<string>().Should().Be("hello");
-
-        contents[1]!["role"]!.GetValue<string>().Should().Be("model");
-        var call = contents[1]!["parts"]!.AsArray()[0]!["functionCall"]!.AsObject();
-        call["name"]!.GetValue<string>().Should().Be("edit");
-        call["id"]!.GetValue<string>().Should().Be("call_1");
-        call["args"]!.AsObject().Should().NotBeNull();
-
-        contents[2]!["role"]!.GetValue<string>().Should().Be("user");
-        var resp = contents[2]!["parts"]!.AsArray()[0]!["functionResponse"]!.AsObject();
-        resp["name"]!.GetValue<string>().Should().Be("edit");
-        resp["id"]!.GetValue<string>().Should().Be("call_1");
-        contents[2]!["parts"]!.AsArray()[1]!["text"]!.GetValue<string>().Should().Be("first user follow up");
-        contents[2]!["parts"]!.AsArray()[2]!["text"]!.GetValue<string>().Should().Be("second user follow up");
+        act.Should().Throw<ProtocolConversionException>().WithMessage("*invalid JSON*");
     }
 
     [Fact]
@@ -933,6 +910,119 @@ public sealed class ProxyProtocolBridgeGeminiTests
         var contents = envelope["request"]!["contents"]!.AsArray();
         var resp = contents[2]!["parts"]!.AsArray()[0]!["functionResponse"]!.AsObject();
         resp["name"]!.GetValue<string>().Should().Be("pwsh");
+    }
+
+    // ============ PC-02/05/07/11：协议语义保真回归（protocol-conversion-assessment-20261122 第一批修复）============
+
+    [Fact]
+    public void Developer_role_promotes_to_system_instruction_for_gemini()
+    {
+        var openAiBody = """
+        {
+          "model": "m",
+          "messages": [
+            { "role": "developer", "content": "dev instructions" },
+            { "role": "user", "content": "hi" }
+          ]
+        }
+        """;
+        var result = ProxyProtocolBridge.BuildGeminiInnerFromOpenAi(JsonNode.Parse(openAiBody)!.AsObject(), "m");
+        var system = result["systemInstruction"]!["parts"]!.AsArray();
+        system.Should().HaveCount(1);
+        system[0]!["text"]!.GetValue<string>().Should().Be("dev instructions");
+        // developer 不得再落入 contents 作为 user 消息（指令层级不得降级）。
+        result["contents"]!.AsArray().Should().HaveCount(1);
+        result["contents"]!.AsArray()[0]!["role"]!.GetValue<string>().Should().Be("user");
+    }
+
+    [Fact]
+    public void System_and_developer_order_is_preserved_in_gemini_system_instruction()
+    {
+        var openAiBody = """
+        {
+          "model": "m",
+          "messages": [
+            { "role": "system", "content": "first" },
+            { "role": "user", "content": "hi" },
+            { "role": "developer", "content": "second" }
+          ]
+        }
+        """;
+        var result = ProxyProtocolBridge.BuildGeminiInnerFromOpenAi(JsonNode.Parse(openAiBody)!.AsObject(), "m");
+        var parts = result["systemInstruction"]!["parts"]!.AsArray();
+        parts.Should().HaveCount(2);
+        parts[0]!["text"]!.GetValue<string>().Should().Be("first");
+        parts[1]!["text"]!.GetValue<string>().Should().Be("second");
+    }
+
+    [Fact]
+    public void Developer_role_promotes_to_system_field_for_anthropic()
+    {
+        var openAiBody = """
+        {
+          "model": "m",
+          "messages": [
+            { "role": "developer", "content": "dev instructions" },
+            { "role": "user", "content": "hi" }
+          ]
+        }
+        """;
+        var result = ProxyProtocolBridge.PrepareRequestBody("OpenAI", "Anthropic", openAiBody, "m", enableStreaming: false);
+        var root = JsonNode.Parse(result)!.AsObject();
+        root["system"]!.GetValue<string>().Should().Be("dev instructions");
+        root["messages"]!.AsArray().Should().HaveCount(1);
+        root["messages"]!.AsArray()[0]!["role"]!.GetValue<string>().Should().Be("user");
+    }
+
+    [Fact]
+    public void Streaming_tool_call_completion_finishes_with_tool_calls_reason()
+    {
+        var state = new ProxyProtocolBridge.GeminiToOpenAiStreamState();
+        ProxyProtocolBridge.ConvertGeminiSseChunkToOpenAi(
+            """{ "candidates": [ { "content": { "parts": [ { "functionCall": { "id": "fc_1", "name": "read", "args": { "path": "x" } } } ] }, "finishReason": "STOP" } ] }""",
+            "m", "resp_1", state);
+        var completion = ProxyProtocolBridge.CompleteGeminiToOpenAiStream("m", "resp_1", state);
+        completion.Should().NotBeNull();
+        completion.Should().Contain("\"finish_reason\":\"tool_calls\"", "流式工具调用收尾必须与非流式同口径（PC-05）");
+    }
+
+    [Fact]
+    public void Gemini_request_normalization_preserves_trailing_whitespace()
+    {
+        var openAiBody = """
+        { "model": "m", "messages": [ { "role": "user", "content": "preserve spaces \n\n" } ] }
+        """;
+        var inner = ProxyProtocolBridge.BuildGeminiInnerFromOpenAi(JsonNode.Parse(openAiBody)!.AsObject(), "m");
+        ProxyProtocolBridge.NormalizeGeminiInner(inner, "m");
+        var text = inner["contents"]!.AsArray()[0]!["parts"]!.AsArray()[0]!["text"]!.GetValue<string>();
+        text.Should().Be("preserve spaces \n\n", "尾部空白是代码/Markdown 语义的一部分，不得清除（PC-07）");
+    }
+
+    [Fact]
+    public void Whitespace_only_text_delta_is_not_dropped_in_anthropic_stream()
+    {
+        var state = new ProxyProtocolBridge.GeminiToAnthropicStreamState();
+        var output = ProxyProtocolBridge.ConvertGeminiSseChunkToAnthropic(
+            """{ "candidates": [ { "content": { "parts": [ { "text": "line1" } ] } } ] }""", "m", state)
+            + ProxyProtocolBridge.ConvertGeminiSseChunkToAnthropic(
+            """{ "candidates": [ { "content": { "parts": [ { "text": " \n    " } ] } } ] }""", "m", state);
+        output.Should().Contain("\"text\":\" \\n    \"", "纯空白分片必须产生 text_delta（PC-07）");
+    }
+
+    [Fact]
+    public void Gemini_error_envelope_is_not_converted_to_empty_success()
+    {
+        ProxyProtocolBridge.BuildOpenAiResponseFromGemini("""{"error":{"code":500,"message":"oops","status":"INTERNAL"}}""", "m")
+            .Should().BeNull("错误封套必须按转换失败处理（调用方保留 fallback），不得包装成空成功响应（PC-11）");
+        ProxyProtocolBridge.BuildAnthropicResponseFromGemini("""{"response":{"error":{"code":429,"message":"quota","status":"RESOURCE_EXHAUSTED"}}}""", "m")
+            .Should().BeNull("封套内的 error 同样不得转换为成功 message（PC-11）");
+    }
+
+    [Fact]
+    public void Gemini_prompt_block_feedback_without_candidates_is_not_converted_to_success()
+    {
+        ProxyProtocolBridge.BuildOpenAiResponseFromGemini("""{"candidates":[],"promptFeedback":{"blockReason":"SAFETY"}}""", "m")
+            .Should().BeNull("内容阻断且无候选不是可转换的成功响应（PC-11）");
     }
 }
 

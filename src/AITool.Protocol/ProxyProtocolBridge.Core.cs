@@ -136,6 +136,13 @@ public static partial class ProxyProtocolBridge
                 return requestBody;
             }
 
+            // The Antigravity wrapper removes these generation settings. Reject explicit
+            // caller requirements instead of silently claiming they were applied.
+            if (IsAntigravityTarget(targetBaseUrl) &&
+                (rootNode["stop"] is not null || rootNode["stop_sequences"] is not null ||
+                 rootNode["presence_penalty"] is not null || rootNode["frequency_penalty"] is not null))
+                throw new ProtocolConversionException("This Antigravity bridge cannot preserve stop sequences or presence/frequency penalties.");
+
             JsonObject inner;
             if (string.Equals(clientProtocol, "Anthropic", StringComparison.OrdinalIgnoreCase))
             {
@@ -147,7 +154,11 @@ public static partial class ProxyProtocolBridge
             }
             else
             {
-                var anthropicJson = BuildAnthropicRequestFromResponses(rootNode, targetModelName, enableStreaming);
+                // Preserve Responses structured output separately; the intermediate Anthropic
+                // format cannot express it, but Gemini can handle the supported subset.
+                var intermediate = (JsonObject)rootNode.DeepClone();
+                intermediate.Remove("text");
+                var anthropicJson = BuildAnthropicRequestFromResponses(intermediate, targetModelName, enableStreaming);
                 var anthropicNode = JsonNode.Parse(anthropicJson) as JsonObject;
                 if (anthropicNode is null)
                 {
@@ -155,6 +166,8 @@ public static partial class ProxyProtocolBridge
                 }
 
                 inner = BuildGeminiInnerFromAnthropic(anthropicNode, targetModelName);
+                if (rootNode["text"]?["format"] is JsonObject responsesFormat)
+                    ApplyResponsesFormatToGemini(inner["generationConfig"]!.AsObject(), responsesFormat);
             }
 
             NormalizeGeminiInner(inner, targetModelName);
@@ -312,19 +325,22 @@ public static partial class ProxyProtocolBridge
                 rootNode["output_config"] = new JsonObject { ["effort"] = normalized };
 
                 // thinking 同时设成 enabled + budget_tokens，兼容只认老式 budget_tokens 的 Anthropic 端点。
-                rootNode["thinking"] = new JsonObject
+                var budget = normalized switch
                 {
-                    ["type"] = "enabled",
-                    ["budget_tokens"] = normalized switch
-                    {
-                        "low" => 1280,
-                        "medium" => 2048,
-                        "high" => 4096,
-                        "xhigh" => 8192,
-                        "max" => 16384,
-                        _ => 4096 // 自定义值按 high 处理
-                    }
+                    "low" => 1280,
+                    "medium" => 2048,
+                    "high" => 4096,
+                    "xhigh" => 8192,
+                    "max" => 16384,
+                    _ => 4096
                 };
+                if (rootNode["max_tokens"] is JsonValue limitValue && limitValue.TryGetValue<uint>(out var limit))
+                {
+                    if (limit <= 1024)
+                        throw new ProtocolConversionException("Anthropic thinking requires max_tokens greater than 1024.");
+                    budget = (int)Math.Min((uint)budget, limit - 1);
+                }
+                rootNode["thinking"] = new JsonObject { ["type"] = "enabled", ["budget_tokens"] = budget };
             }
             else if (string.Equals(targetProtocol, "Responses", StringComparison.OrdinalIgnoreCase))
             {
@@ -343,6 +359,7 @@ public static partial class ProxyProtocolBridge
 
             return rootNode.ToJsonString();
         }
+        catch (ProtocolConversionException) { throw; }
         catch
         {
             return requestBody;

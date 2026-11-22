@@ -74,7 +74,9 @@ public static partial class ProxyProtocolBridge
             if (string.Equals(formatType, "json_schema", StringComparison.OrdinalIgnoreCase)
                 && responseFormat["json_schema"]?["schema"] is JsonObject schema)
             {
-                generationConfig["responseSchema"] = CleanJsonSchemaForGemini(schema.DeepClone(), schema);
+                if (responseFormat["json_schema"]?["strict"]?.GetValue<bool>() == true)
+                    throw new ProtocolConversionException("Strict JSON Schema cannot be guaranteed by the Gemini bridge.");
+                generationConfig["responseSchema"] = PrepareGeminiOutputSchema(schema);
                 generationConfig["responseMimeType"] = "application/json";
             }
             else if (string.Equals(formatType, "json_object", StringComparison.OrdinalIgnoreCase))
@@ -85,6 +87,7 @@ public static partial class ProxyProtocolBridge
             {
                 generationConfig["responseMimeType"] = "text/plain";
             }
+            else throw new ProtocolConversionException("Unsupported or invalid Chat response_format for Gemini.");
         }
 
         if (contents.Count == 0)
@@ -118,6 +121,55 @@ public static partial class ProxyProtocolBridge
         }
 
         return inner;
+    }
+
+    // Unlike the tool compatibility cleaner, output schemas must not silently lose constraints.
+    private static JsonObject PrepareGeminiOutputSchema(JsonObject schema)
+    {
+        EnsureGeminiOutputSchemaIsRepresentable(schema);
+        return (JsonObject)schema.DeepClone();
+    }
+
+    private static void EnsureGeminiOutputSchemaIsRepresentable(JsonNode? node, int depth = 0)
+    {
+        if (depth > 64) throw new ProtocolConversionException("Gemini output schema exceeds safe depth.");
+        if (node is JsonArray array)
+        {
+            foreach (var item in array) EnsureGeminiOutputSchemaIsRepresentable(item, depth + 1);
+            return;
+        }
+        if (node is not JsonObject obj) return;
+        string[] representable = ["type", "description", "title", "properties", "required", "items", "enum", "format"];
+        foreach (var (key, value) in obj)
+        {
+            if (!representable.Contains(key, StringComparer.Ordinal) || (key == "type" && value is JsonArray))
+                throw new ProtocolConversionException($"Gemini output schema constraint '{key}' cannot be safely converted.");
+            // Property names and enum values are data, not schema keywords.
+            if (key == "properties" && value is JsonObject properties)
+            {
+                foreach (var property in properties) EnsureGeminiOutputSchemaIsRepresentable(property.Value, depth + 1);
+            }
+            else if (key == "items") EnsureGeminiOutputSchemaIsRepresentable(value, depth + 1);
+        }
+    }
+
+    private static void ApplyResponsesFormatToGemini(JsonObject config, JsonObject format)
+    {
+        var type = format["type"]?.ToString();
+        if (type == "text") { config["responseMimeType"] = "text/plain"; return; }
+        if (type == "json_object") { config["responseMimeType"] = "application/json"; return; }
+        if (type == "json_schema")
+        {
+            var schemaFormat = format["json_schema"] as JsonObject ?? format;
+            if (schemaFormat["strict"]?.GetValue<bool>() == true)
+                throw new ProtocolConversionException("Strict JSON Schema cannot be guaranteed by the Gemini bridge.");
+            if (schemaFormat["schema"] is not JsonObject schema)
+                throw new ProtocolConversionException("Responses json_schema requires a schema.");
+            config["responseSchema"] = PrepareGeminiOutputSchema(schema);
+            config["responseMimeType"] = "application/json";
+            return;
+        }
+        throw new ProtocolConversionException("Unsupported Responses text format for Gemini.");
     }
 
     /// <summary>
@@ -168,7 +220,7 @@ public static partial class ProxyProtocolBridge
             if (!config.ContainsKey("maxOutputTokens")) config["maxOutputTokens"] = 64000;
         }
 
-        // —— part 清理：移除全空 part；text 非 string 时转字符串；text 去尾部空白 ——
+        // —— part 清理：移除全空 part；text 非 string 时转字符串。文本内容原样保留（含尾部空白）——
         if (inner["contents"] is JsonArray contents)
         {
             for (var i = contents.Count - 1; i >= 0; i--)
@@ -187,10 +239,6 @@ public static partial class ProxyProtocolBridge
                     else if (part["text"] is { } textNode && textNode.GetValueKind() != JsonValueKind.String)
                     {
                         part["text"] = textNode.ToJsonString();
-                    }
-                    else if (part["text"]?.GetValue<string>() is { } text)
-                    {
-                        part["text"] = text.TrimEnd();
                     }
                 }
 
@@ -1035,6 +1083,8 @@ public static partial class ProxyProtocolBridge
                 continue;
             }
 
+            if (tool["type"]?.ToString() is { Length: > 0 } toolType && toolType != "custom")
+                throw new ProtocolConversionException($"Anthropic built-in tool '{toolType}' cannot be executed by the Gemini bridge.");
             var name = tool["name"]?.GetValue<string>() ?? "nameless_function";
             var declaration = new JsonObject
             {
@@ -1161,7 +1211,9 @@ public static partial class ProxyProtocolBridge
             }
 
             var role = message["role"]?.GetValue<string>() ?? "user";
-            if (string.Equals(role, "system", StringComparison.OrdinalIgnoreCase))
+            // system 与 developer 都是系统级指令（OpenAI 新命名），统一进 systemInstruction，不落入 contents。
+            if (string.Equals(role, "system", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(role, "developer", StringComparison.OrdinalIgnoreCase))
             {
                 continue;
             }
@@ -1247,15 +1299,20 @@ public static partial class ProxyProtocolBridge
                         {
                             args = JsonNode.Parse(argumentsJson) as JsonObject;
                         }
-                        catch
+                        catch (JsonException)
                         {
-                            // 参数 JSON 非法时（例如历史消息被客户端截断），兜底为空对象，绝不能丢弃工具调用以防破坏对话轮次配对。
-                            args = new JsonObject();
+                            throw new ProtocolConversionException("Chat tool arguments contain invalid JSON and cannot be converted to Gemini.");
                         }
+                        if (args is null)
+                            throw new ProtocolConversionException("Chat tool arguments must be a JSON object for Gemini.");
                     }
                     else if (function["arguments"] is JsonObject argsObject)
                     {
-                        args = argsObject;
+                        args = (JsonObject)argsObject.DeepClone();
+                    }
+                    else if (argumentsNode is not null)
+                    {
+                        throw new ProtocolConversionException("Chat tool arguments must be a JSON object for Gemini.");
                     }
 
                     var functionCall = new JsonObject
@@ -1368,8 +1425,10 @@ public static partial class ProxyProtocolBridge
         {
             foreach (var messageNode in messages)
             {
+                // developer 是 OpenAI 对 system 的正式更名：与 system 同级进入 systemInstruction，保留消息顺序。
                 if (messageNode is JsonObject message
-                    && string.Equals(message["role"]?.GetValue<string>(), "system", StringComparison.OrdinalIgnoreCase))
+                    && (string.Equals(message["role"]?.GetValue<string>(), "system", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(message["role"]?.GetValue<string>(), "developer", StringComparison.OrdinalIgnoreCase)))
                 {
                     AppendOpenAiTextParts(parts, message["content"]);
                 }
@@ -1467,7 +1526,7 @@ public static partial class ProxyProtocolBridge
                 || function["name"]?.GetValueKind() != JsonValueKind.String
                 || function["name"]!.GetValue<string>() is not { Length: > 0 } name)
             {
-                continue;
+                throw new ProtocolConversionException("Only valid function tools can be converted to Gemini.");
             }
 
             var description = function["description"]?.GetValueKind() == JsonValueKind.String
@@ -1480,6 +1539,8 @@ public static partial class ProxyProtocolBridge
                 ["description"] = description,
             };
 
+            if (function["strict"]?.GetValue<bool>() == true)
+                throw new ProtocolConversionException("Strict function tools cannot be guaranteed by the Gemini bridge.");
             if (function["parameters"] is JsonObject schema)
             {
                 var cleanedSchema = CleanJsonSchemaForGemini(schema.DeepClone(), schema);

@@ -290,7 +290,8 @@ public static partial class ProxyProtocolBridge
             foreach (var (toolObj, toolNamespace) in responsesTools)
             {
                 var toolType = toolObj["type"]?.ToString() ?? "function";
-                if (toolType == "tool_search" && toolObj["execution"]?.ToString() == "server") continue;
+                if (toolType == "tool_search" && toolObj["execution"]?.ToString() == "server")
+                    throw new ProtocolConversionException("Server-side tool_search cannot be executed by a Chat upstream.");
                 if (toolType is "function" or "custom" or "tool_search")
                 {
                     var chatTool = new JsonObject { ["type"] = "function" };
@@ -310,13 +311,16 @@ public static partial class ProxyProtocolBridge
                     {
                         function["parameters"] = parameters?.DeepClone();
                     }
+                    if (toolObj.TryGetPropertyValue("strict", out var strict)) function["strict"] = strict?.DeepClone();
                     if (toolType == "custom") function["parameters"] = CustomToolSchema();
 
                     chatTool["function"] = function;
                     chatTools.Add(chatTool);
                 }
-                // web_search、file_search、computer_use 等 Responses 内置工具直接丢弃，
-                // 避免发送 Chat 上游不认识的 tools[].type 导致整次请求失败。
+                else
+                {
+                    throw new ProtocolConversionException($"Responses tool '{toolType}' cannot be executed by a Chat upstream.");
+                }
             }
 
             payload["tools"] = chatTools;
@@ -350,14 +354,20 @@ public static partial class ProxyProtocolBridge
             {
                 payload["response_format"] = new JsonObject { ["type"] = "json_object" };
             }
+            else if (string.Equals(formatType, "text", StringComparison.OrdinalIgnoreCase))
+            {
+                payload["response_format"] = new JsonObject { ["type"] = "text" };
+            }
             else if (string.Equals(formatType, "json_schema", StringComparison.OrdinalIgnoreCase))
             {
-                payload["response_format"] = new JsonObject
-                {
-                    ["type"] = "json_schema",
-                    ["json_schema"] = format["json_schema"]?.DeepClone() ?? new JsonObject()
-                };
+                // Responses uses a flat {type,name,schema,strict}; support legacy nested fixtures too.
+                var schema = format["json_schema"] is JsonObject nested ? (JsonObject)nested.DeepClone() : (JsonObject)format.DeepClone();
+                schema.Remove("type");
+                if (schema["name"] is null || schema["schema"] is not JsonObject)
+                    throw new ProtocolConversionException("Responses json_schema requires name and schema.");
+                payload["response_format"] = new JsonObject { ["type"] = "json_schema", ["json_schema"] = schema };
             }
+            else throw new ProtocolConversionException("Unsupported Responses text format for Chat.");
         }
 
         return payload.ToJsonString();
@@ -510,6 +520,22 @@ public static partial class ProxyProtocolBridge
             };
         }
 
+        if (root["response_format"] is JsonObject responseFormat)
+        {
+            var type = responseFormat["type"]?.ToString();
+            JsonObject format;
+            if (type == "json_schema")
+            {
+                if (responseFormat["json_schema"] is not JsonObject schema || schema["name"] is null || schema["schema"] is not JsonObject)
+                    throw new ProtocolConversionException("Chat json_schema requires name and schema.");
+                format = (JsonObject)schema.DeepClone();
+                format["type"] = "json_schema";
+            }
+            else if (type is "json_object" or "text") format = (JsonObject)responseFormat.DeepClone();
+            else throw new ProtocolConversionException("Unsupported Chat response_format.");
+            payload["text"] = new JsonObject { ["format"] = format };
+        }
+
         if (root.TryGetPropertyValue("tools", out var toolsNode) && toolsNode is JsonArray toolsArray)
         {
             var responsesTools = new JsonArray();
@@ -523,13 +549,16 @@ public static partial class ProxyProtocolBridge
                 var toolType = toolObj["type"]?.ToString() ?? "function";
                 if (string.Equals(toolType, "function", StringComparison.OrdinalIgnoreCase))
                 {
-                    responsesTools.Add(new JsonObject
+                    var convertedTool = new JsonObject
                     {
                         ["type"] = "function",
                         ["name"] = toolObj["function"]?["name"]?.DeepClone() ?? string.Empty,
                         ["description"] = toolObj["function"]?["description"]?.DeepClone(),
                         ["parameters"] = toolObj["function"]?["parameters"]?.DeepClone() ?? new JsonObject()
-                    });
+                    };
+                    if (toolObj["function"]?["strict"] is JsonNode strict)
+                        convertedTool["strict"] = strict.DeepClone();
+                    responsesTools.Add(convertedTool);
                 }
                 else
                 {
