@@ -118,6 +118,12 @@ public static partial class ProxyProtocolBridge
     /// </summary>
     public static string? BuildAnthropicResponseFromGemini(string geminiBody, string modelName)
     {
+        // 上游统一走 alt=sse（端点指纹对齐官方 CLI）：SSE 形态的响应体聚合为单个 message。
+        if (LooksLikeGeminiSse(geminiBody))
+        {
+            return BuildAnthropicResponseFromGeminiSse(geminiBody, modelName);
+        }
+
         try
         {
             var root = JsonNode.Parse(geminiBody) as JsonObject;
@@ -239,6 +245,12 @@ public static partial class ProxyProtocolBridge
     /// </summary>
     public static string? BuildOpenAiResponseFromGemini(string geminiBody, string modelName)
     {
+        // 上游统一走 alt=sse（端点指纹对齐官方 CLI）：SSE 形态的响应体聚合为单个 chat.completion。
+        if (LooksLikeGeminiSse(geminiBody))
+        {
+            return BuildOpenAiResponseFromGeminiSse(geminiBody, modelName);
+        }
+
         try
         {
             var root = JsonNode.Parse(geminiBody) as JsonObject;
@@ -679,6 +691,297 @@ public static partial class ProxyProtocolBridge
     }
 
     /// <summary>
+    /// 把 Gemini SSE 整段聚合为单个 OpenAI Chat Completions 非流式响应。
+    /// 用于非流式客户端消费 alt=sse 上游（端点指纹对齐官方 CLI）。截断流（无 finishReason）返回 null。
+    /// </summary>
+    public static string? BuildOpenAiResponseFromGeminiSse(string geminiSseText, string modelName)
+    {
+        var state = new GeminiToOpenAiStreamState();
+        var textBuilder = new StringBuilder();
+        var reasoningBuilder = new StringBuilder();
+        JsonArray? toolCalls = null;
+        var hasToolUse = false;
+
+        foreach (var payload in ExtractGeminiSseDataPayloads(geminiSseText))
+        {
+            try
+            {
+                var root = JsonNode.Parse(payload) as JsonObject;
+                if (root is null)
+                {
+                    continue;
+                }
+
+                var response = UnwrapGeminiResponse(root);
+                if (DetectGeminiErrorEnvelope(root, response) is not null)
+                {
+                    return null;
+                }
+
+                if (response["usageMetadata"] is JsonObject usageMetadata)
+                {
+                    UpdateGeminiUsage(usageMetadata, state.InputTokens, state.CachedTokens, state.CandidatesTokens,
+                        state.ThoughtsTokens, out var input, out var cached, out var candidates, out var thoughts);
+                    state.InputTokens = input;
+                    state.CachedTokens = cached;
+                    state.CandidatesTokens = candidates;
+                    state.ThoughtsTokens = thoughts;
+                    state.OutputTokens = candidates + thoughts;
+                }
+
+                var candidate = (response["candidates"] as JsonArray)?[0] as JsonObject;
+                var parts = (candidate?["content"] as JsonObject)?["parts"] as JsonArray;
+                if (parts is not null)
+                {
+                    foreach (var partNode in parts)
+                    {
+                        if (partNode is not JsonObject part)
+                        {
+                            continue;
+                        }
+
+                        if (part["thought"]?.GetValueKind() == JsonValueKind.True)
+                        {
+                            if (IsGeminiThoughtSignaturePlaceholder(part))
+                            {
+                                continue;
+                            }
+
+                            reasoningBuilder.Append(part["text"]?.GetValue<string>() ?? string.Empty);
+                        }
+                        else if (part.ContainsKey("text"))
+                        {
+                            if (IsGeminiThoughtSignaturePlaceholder(part))
+                            {
+                                continue;
+                            }
+
+                            textBuilder.Append(part["text"]?.GetValue<string>() ?? string.Empty);
+                        }
+                        else if (part["functionCall"] is JsonObject functionCall)
+                        {
+                            hasToolUse = true;
+                            toolCalls ??= new JsonArray();
+                            var id = functionCall["id"]?.GetValue<string>();
+                            toolCalls.Add(new JsonObject
+                            {
+                                ["id"] = string.IsNullOrEmpty(id) ? $"call_{Guid.NewGuid():N}" : id,
+                                ["type"] = "function",
+                                ["function"] = new JsonObject
+                                {
+                                    ["name"] = functionCall["name"]?.GetValue<string>() ?? string.Empty,
+                                    ["arguments"] = (functionCall["args"] as JsonObject ?? new JsonObject()).ToJsonString()
+                                }
+                            });
+                        }
+                        else if (part["inlineData"] is JsonObject inline)
+                        {
+                            var mime = inline["mimeType"]?.GetValue<string>() ?? "image/png";
+                            textBuilder.Append($"![gemini-generated-content](data:{mime};base64,{inline["data"]?.GetValue<string>() ?? string.Empty})");
+                        }
+                    }
+                }
+
+                if (candidate?["finishReason"]?.GetValue<string>() is { Length: > 0 } finishReason)
+                {
+                    state.FinishReason ??= finishReason;
+                }
+            }
+            catch
+            {
+                state.ConversionFailed = true;
+            }
+        }
+
+        if (state.ConversionFailed || state.FinishReason is null)
+        {
+            return null;
+        }
+
+        var message = new JsonObject { ["role"] = "assistant" };
+        if (toolCalls is { Count: > 0 })
+        {
+            message["tool_calls"] = toolCalls;
+            message["content"] = textBuilder.Length > 0 ? textBuilder.ToString() : null;
+        }
+        else
+        {
+            message["content"] = textBuilder.ToString();
+        }
+
+        if (reasoningBuilder.Length > 0)
+        {
+            message["reasoning_content"] = reasoningBuilder.ToString();
+        }
+
+        var payloadJson = new JsonObject
+        {
+            ["id"] = $"chatcmpl-{Guid.NewGuid():N}",
+            ["object"] = "chat.completion",
+            ["created"] = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
+            ["model"] = modelName,
+            ["choices"] = new JsonArray(new JsonObject
+            {
+                ["index"] = 0,
+                ["message"] = message,
+                ["finish_reason"] = ResolveOpenAiFinishReason(state.FinishReason, hasToolUse)
+            }),
+            ["usage"] = new JsonObject
+            {
+                ["prompt_tokens"] = state.InputTokens,
+                ["completion_tokens"] = state.OutputTokens,
+                ["total_tokens"] = state.InputTokens + state.OutputTokens,
+                ["prompt_tokens_details"] = new JsonObject
+                {
+                    ["cached_tokens"] = state.CachedTokens
+                }
+            }
+        };
+        return payloadJson.ToJsonString();
+    }
+
+    /// <summary>
+    /// 把 Gemini SSE 整段聚合为单个 Anthropic Messages 非流式响应（非流式客户端消费 alt=sse 上游）。
+    /// 截断流（无 finishReason）返回 null。
+    /// </summary>
+    public static string? BuildAnthropicResponseFromGeminiSse(string geminiSseText, string modelName)
+    {
+        var state = new GeminiToAnthropicStreamState();
+        var content = new JsonArray();
+        var hasToolUse = false;
+
+        foreach (var payload in ExtractGeminiSseDataPayloads(geminiSseText))
+        {
+            try
+            {
+                var root = JsonNode.Parse(payload) as JsonObject;
+                if (root is null)
+                {
+                    continue;
+                }
+
+                var response = UnwrapGeminiResponse(root);
+                if (DetectGeminiErrorEnvelope(root, response) is not null)
+                {
+                    return null;
+                }
+
+                if (response["usageMetadata"] is JsonObject usageMetadata)
+                {
+                    UpdateGeminiUsage(usageMetadata, state.InputTokens, state.CachedTokens, state.CandidatesTokens,
+                        state.ThoughtsTokens, out var input, out var cached, out var candidates, out var thoughts);
+                    state.InputTokens = input;
+                    state.CachedTokens = cached;
+                    state.CandidatesTokens = candidates;
+                    state.ThoughtsTokens = thoughts;
+                    state.OutputTokens = candidates + thoughts;
+                }
+
+                var candidate = (response["candidates"] as JsonArray)?[0] as JsonObject;
+                var parts = (candidate?["content"] as JsonObject)?["parts"] as JsonArray;
+                if (parts is null)
+                {
+                    continue;
+                }
+
+                foreach (var partNode in parts)
+                {
+                    if (partNode is not JsonObject part)
+                    {
+                        continue;
+                    }
+
+                    if (part["thought"]?.GetValueKind() == JsonValueKind.True)
+                    {
+                        if (IsGeminiThoughtSignaturePlaceholder(part))
+                        {
+                            continue;
+                        }
+
+                        var thinkingBlock = new JsonObject
+                        {
+                            ["type"] = "thinking",
+                            ["thinking"] = part["text"]?.GetValue<string>() ?? string.Empty
+                        };
+                        if (part["thoughtSignature"]?.GetValue<string>() is { Length: > 0 } signature
+                            && !string.Equals(signature, SkipThoughtSignatureValidator, StringComparison.Ordinal))
+                        {
+                            thinkingBlock["thoughtSignature"] = signature;
+                        }
+
+                        content.Add(thinkingBlock);
+                    }
+                    else if (part.ContainsKey("text"))
+                    {
+                        if (IsGeminiThoughtSignaturePlaceholder(part))
+                        {
+                            continue;
+                        }
+
+                        var text = part["text"]?.GetValue<string>() ?? string.Empty;
+                        if (text.Length > 0)
+                        {
+                            content.Add(new JsonObject { ["type"] = "text", ["text"] = text });
+                        }
+                    }
+                    else if (part["functionCall"] is JsonObject functionCall)
+                    {
+                        hasToolUse = true;
+                        var id = functionCall["id"]?.GetValue<string>();
+                        content.Add(new JsonObject
+                        {
+                            ["type"] = "tool_use",
+                            ["id"] = string.IsNullOrEmpty(id) ? $"toolu_{Guid.NewGuid():N}" : id,
+                            ["name"] = functionCall["name"]?.GetValue<string>() ?? string.Empty,
+                            ["input"] = RemoveNullFields(functionCall["args"]?.DeepClone() ?? new JsonObject())
+                        });
+                    }
+                    else if (part["inlineData"] is JsonObject inline)
+                    {
+                        content.Add(new JsonObject
+                        {
+                            ["type"] = "image",
+                            ["source"] = new JsonObject
+                            {
+                                ["type"] = "base64",
+                                ["media_type"] = inline["mimeType"]?.GetValue<string>() ?? "image/png",
+                                ["data"] = inline["data"]?.GetValue<string>() ?? string.Empty
+                            }
+                        });
+                    }
+                }
+
+                if (candidate?["finishReason"]?.GetValue<string>() is { Length: > 0 } finishReason)
+                {
+                    state.FinishReason ??= finishReason;
+                }
+            }
+            catch
+            {
+                state.ConversionFailed = true;
+            }
+        }
+
+        if (state.ConversionFailed || state.FinishReason is null)
+        {
+            return null;
+        }
+
+        var message = new JsonObject
+        {
+            ["id"] = state.MessageId,
+            ["type"] = "message",
+            ["role"] = "assistant",
+            ["content"] = content,
+            ["model"] = modelName,
+            ["stop_reason"] = MapGeminiFinishToAnthropicStop(state.FinishReason, hasToolUse),
+            ["stop_sequence"] = null,
+            ["usage"] = BuildAnthropicUsageObject(state.InputTokens, state.CachedTokens, state.OutputTokens)
+        };
+        return message.ToJsonString();
+    }
+
+    /// <summary>
     /// 处理单个 Gemini SSE data 负载，转换为 OpenAI chat.completion.chunk SSE 文本。无可输出内容时返回 null。
     /// </summary>
     public static string? ConvertGeminiSseChunkToOpenAi(string dataPayload, string modelName, string responseId, GeminiToOpenAiStreamState state)
@@ -870,8 +1173,7 @@ public static partial class ProxyProtocolBridge
     /// 检测 Gemini 错误封套（HTTP 200 内 {"error":{...}} 或 promptFeedback 阻断且无候选）。
     /// 命中时返回可读的原因描述，供调用方按转换失败处理（返回 null 走 fallback 约定），不得包装成空成功响应。
     /// </summary>
-    private static string? DetectGeminiErrorEnvelope(JsonObject root, JsonObject response)
-    {
+    private static string? DetectGeminiErrorEnvelope(JsonObject root, JsonObject response)    {
         var error = root["error"] as JsonObject ?? response["error"] as JsonObject;
         if (error is not null)
         {
@@ -889,11 +1191,18 @@ public static partial class ProxyProtocolBridge
         return null;
     }
 
+    /// <summary>检测响应体是否为 SSE 形态（上游统一走 alt=sse 后非流式消费方的自动适配）。</summary>
+    private static bool LooksLikeGeminiSse(string body)
+    {
+        var trimmed = body.TrimStart();
+        return trimmed.StartsWith("data:", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("event:", StringComparison.OrdinalIgnoreCase);
+    }
+
     /// <summary>
     /// 从聚合 SSE 文本中提取全部 data 负载（跳过 [DONE] 与非法行）。
     /// </summary>
-    public static IEnumerable<string> ExtractGeminiSseDataPayloads(string sseText)
-    {
+    public static IEnumerable<string> ExtractGeminiSseDataPayloads(string sseText)    {
         foreach (var line in sseText.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n'))
         {
             var trimmed = line.TrimEnd('\r');

@@ -443,7 +443,7 @@ public sealed class AnthropicProxyController : ControllerBase
                 InvalidateTargetCredentialAsync = CreateCredentialInvalidationCallback(route),
                 DisableTargetCredentialAsync = CreateCredentialDisableCallback(route),
                 TargetPath = string.Equals(actualProtocolType, "Gemini", StringComparison.OrdinalIgnoreCase)
-                    ? (enableStreaming ? "/v1internal:streamGenerateContent?alt=sse" : "/v1internal:generateContent")
+                    ? (enableStreaming ? "/v1internal:streamGenerateContent?alt=sse" : "/v1internal:streamGenerateContent?alt=sse")
                     : string.Equals(actualProtocolType, "Responses", StringComparison.OrdinalIgnoreCase)
                         ? SiteEndpointPathResolver.ResolvePath(route.EndpointPathMode, "responses")
                         : null

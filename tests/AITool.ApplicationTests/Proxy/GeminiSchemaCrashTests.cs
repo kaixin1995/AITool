@@ -109,7 +109,8 @@ public sealed class GeminiSchemaCrashTests
     [Fact]
     public void PrepareRequestBody_gemini_with_non_string_tool_type_does_not_crash()
     {
-        // tool.type 为数字（非字符串）
+        // tool.type 为数字（非字符串）：按 b656eec 语义显式拒绝（ProtocolConversionException），
+        // 不再静默跳过该工具——受控失败优于静默语义丢失。
         var body = BuildOpenAiBodyWithTools("""
             [{
                 "type": 123,
@@ -120,12 +121,12 @@ public sealed class GeminiSchemaCrashTests
             }]
             """);
 
-        var result = ProxyProtocolBridge.PrepareRequestBody(
+        var act = () => ProxyProtocolBridge.PrepareRequestBody(
             "OpenAI", "Gemini", body, "gemini-3-pro", false,
             null, "https://daily-cloudcode-pa.googleapis.com", null,
             isPassthrough: false, isCompact: false, geminiProjectId: null);
 
-        result.Should().NotBeNullOrEmpty("非字符串 tool.type 应被跳过该工具而非崩溃");
+        act.Should().Throw<ProtocolConversionException>("非字符串 tool.type 显式拒绝而非崩溃或静默跳过");
     }
 
     [Fact]

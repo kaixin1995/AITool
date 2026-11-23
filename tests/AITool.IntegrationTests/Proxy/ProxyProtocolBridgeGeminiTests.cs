@@ -390,9 +390,14 @@ public sealed class ProxyProtocolBridgeGeminiTests
             var thinking = inner["generationConfig"]!["thinkingConfig"]!.AsObject();
             thinking["thinkingLevel"]!.GetValue<string>().Should().Be("high");
             thinking.ContainsKey("thinkingBudget").Should().BeFalse();
-            inner["generationConfig"]!["maxOutputTokens"]!.GetValue<int>().Should().Be(2048);
-            inner["systemInstruction"]!.ToJsonString().Should().Contain("Keep original policy");
-            inner["contents"]!.ToJsonString().Should().Contain("hello");
+            // 指纹对齐：官方 CLI 恒用 262144（客户端 max_tokens 不透传到上游）。
+            inner["generationConfig"]!["maxOutputTokens"]!.GetValue<int>().Should().Be(262144);
+            // 官方身份词占据 systemInstruction；客户端 system 降级前置进首条用户文本（USER_REQUEST 之前）。
+            var systemText = inner["systemInstruction"]!["parts"]!.AsArray()[0]!["text"]!.GetValue<string>();
+            systemText.Should().StartWith("<identity>\nYou are Antigravity");
+            var contentsJson = inner["contents"]!.ToJsonString();
+            contentsJson.Should().Contain("Keep original policy", "客户端 system 前置进首条用户文本");
+            contentsJson.Should().Contain("hello");
         }
     }
 
@@ -421,19 +426,42 @@ public sealed class ProxyProtocolBridgeGeminiTests
         envelope["requestId"]!.GetValue<string>().Should().StartWith("agent/");
 
         var request = envelope["request"]!.AsObject();
-        // CLI 不发送 safetySettings；stopSequences/presencePenalty/frequencyPenalty 剔除。
+        // CLI 不发送 safetySettings；采样参数与 stopSequences/penalties 全部剔除（指纹白名单）。
         request.ContainsKey("safetySettings").Should().BeFalse();
         var config = request["generationConfig"]!.AsObject();
         config.ContainsKey("stopSequences").Should().BeFalse();
         config.ContainsKey("presencePenalty").Should().BeFalse();
         config.ContainsKey("frequencyPenalty").Should().BeFalse();
+        config.ContainsKey("temperature").Should().BeFalse();
+        config.ContainsKey("topP").Should().BeFalse();
+        config.ContainsKey("topK").Should().BeFalse();
+        config.ContainsKey("seed").Should().BeFalse();
+        config["maxOutputTokens"]!.GetValue<int>().Should().Be(262144, "官方 CLI 恒用 262144");
 
-        // sessionId + labels 注入。
+        // sessionId + 全量 labels 注入（指纹对齐：trajectory 为 UUID，与 requestId 一致）。
         request["sessionId"].Should().NotBeNull();
-        request["labels"]!["model_enum"]!.GetValue<string>().Should().Be("claude-sonnet-4-5");
-        request["labels"]!["used_claude"]!.GetValue<string>().Should().Be("true");
-        // toolConfig 默认 VALIDATED。
-        request["toolConfig"]!["functionCallingConfig"]!["mode"]!.GetValue<string>().Should().Be("VALIDATED");
+        var labels = request["labels"]!.AsObject();
+        labels["model_enum"]!.GetValue<string>().Should().Be("claude-sonnet-4-5", "未验证映射的模型保留 slug");
+        labels["used_claude"]!.GetValue<string>().Should().Be("true");
+        labels["used_claude_conservative"]!.GetValue<string>().Should().Be("true");
+        labels["used_non_gemini_model"]!.GetValue<string>().Should().Be("true");
+        labels.ContainsKey("cascade_id").Should().BeTrue();
+        labels.ContainsKey("root_cascade_id").Should().BeTrue();
+        labels.ContainsKey("request_id").Should().BeTrue();
+        Guid.TryParse(labels["trajectory_id"]!.GetValue<string>(), out _).Should().BeTrue("trajectory 为 UUID");
+        envelope["requestId"]!.GetValue<string>().Should()
+            .EndWith($"/{labels["trajectory_id"]!.GetValue<string>()}/1", "首轮 step=1，轨迹与 labels 一致");
+        // toolConfig：不再注入默认 functionCallingConfig（官方抓包未见该默认值）。
+        request.ContainsKey("toolConfig").Should().BeFalse();
+
+        // 官方身份词占据 systemInstruction；用户文本以 USER_REQUEST 包装。
+        var systemText = request["systemInstruction"]!["parts"]!.AsArray()[0]!["text"]!.GetValue<string>();
+        systemText.Should().StartWith("<identity>\nYou are Antigravity");
+        var firstUserText = request["contents"]!.AsArray()[0]!["parts"]!.AsArray()
+            .Select(p => p!["text"]?.GetValue<string>())
+            .FirstOrDefault(t => t?.Contains("<USER_REQUEST>") == true);
+        firstUserText.Should().Contain("hello antigravity");
+        firstUserText.Should().Contain("<ADDITIONAL_METADATA>");
 
         // claude 系列不支持预填充：末尾 model 消息剥离。
         var contents = request["contents"]!.AsArray();
@@ -1023,6 +1051,74 @@ public sealed class ProxyProtocolBridgeGeminiTests
     {
         ProxyProtocolBridge.BuildOpenAiResponseFromGemini("""{"candidates":[],"promptFeedback":{"blockReason":"SAFETY"}}""", "m")
             .Should().BeNull("内容阻断且无候选不是可转换的成功响应（PC-11）");
+    }
+
+    // ============ 指纹级对齐（2026-11-23 批次：CLI 人格/封套/包装/端点统一）============
+
+    [Fact]
+    public void BuildOpenAiResponseFromGemini_aggregates_sse_body_into_single_completion()
+    {
+        const string sse =
+            "data: {\"response\":{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"你\"}]}}],\"usageMetadata\":{\"promptTokenCount\":30,\"cachedContentTokenCount\":6,\"candidatesTokenCount\":5}}}\n\n" +
+            "data: {\"response\":{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"好\"},{\"functionCall\":{\"id\":\"fc_1\",\"name\":\"read\",\"args\":{\"path\":\"x\"}}}]},\"finishReason\":\"STOP\"}]}}\n\n";
+
+        var result = ProxyProtocolBridge.BuildOpenAiResponseFromGemini(sse, "m");
+        result.Should().NotBeNull("SSE 形态的响应体必须自动聚合（非流式客户端消费 alt=sse 上游）");
+        var root = JsonNode.Parse(result!)!.AsObject();
+        root["object"]!.GetValue<string>().Should().Be("chat.completion");
+        var choice = root["choices"]!.AsArray()[0]!.AsObject();
+        choice["finish_reason"]!.GetValue<string>().Should().Be("tool_calls", "聚合路径与非流式同口径");
+        choice["message"]!["content"]!.GetValue<string>().Should().Be("你好");
+        choice["message"]!["tool_calls"]!.AsArray()[0]!["function"]!["name"]!.GetValue<string>().Should().Be("read");
+        root["usage"]!["prompt_tokens"]!.GetValue<int>().Should().Be(24);
+    }
+
+    [Fact]
+    public void BuildAnthropicResponseFromGemini_aggregates_sse_body_into_single_message()
+    {
+        const string sse =
+            "data: {\"response\":{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"answer\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":30,\"cachedContentTokenCount\":6,\"candidatesTokenCount\":5}}}\n\n";
+
+        var result = ProxyProtocolBridge.BuildAnthropicResponseFromGemini(sse, "m");
+        result.Should().NotBeNull();
+        var root = JsonNode.Parse(result!)!.AsObject();
+        root["type"]!.GetValue<string>().Should().Be("message");
+        root["stop_reason"]!.GetValue<string>().Should().Be("end_turn");
+        root["content"]!.AsArray()[0]!["text"]!.GetValue<string>().Should().Be("answer");
+        root["usage"]!["input_tokens"]!.GetValue<int>().Should().Be(24);
+    }
+
+    [Fact]
+    public void Sse_aggregation_returns_null_for_truncated_stream()
+    {
+        const string truncated = "data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"partial\"}]}}]}}\n\n";
+        ProxyProtocolBridge.BuildOpenAiResponseFromGemini(truncated, "m").Should().BeNull("截断流不得聚合为成功响应");
+        ProxyProtocolBridge.BuildAnthropicResponseFromGemini(truncated, "m").Should().BeNull();
+    }
+
+    [Fact]
+    public void MapAntigravityModelEnum_maps_verified_slug_and_falls_back_to_slug()
+    {
+        ProxyProtocolBridge.MapAntigravityModelEnum("gemini-4-neon-high").Should().Be("MODEL_PLACEHOLDER_M532");
+        ProxyProtocolBridge.MapAntigravityModelEnum("gemini-4-neon-xhigh").Should().Be("gemini-4-neon-xhigh", "未验证映射保留 slug");
+        ProxyProtocolBridge.MapAntigravityModelEnum(null).Should().Be("MODEL_PLACEHOLDER_UNSPECIFIED");
+    }
+
+    [Fact]
+    public void Empty_messages_are_rejected_instead_of_placeholder_turn()
+    {
+        var openAiBody = """{"model":"m","messages":[]}""";
+        var act = () => ProxyProtocolBridge.BuildGeminiInnerFromOpenAi(JsonNode.Parse(openAiBody)!.AsObject(), "m");
+        act.Should().Throw<ProtocolConversionException>("官方客户端从不合成用户轮次");
+    }
+
+    [Fact]
+    public void Assistant_first_prefill_is_rejected_for_gemini_upstream()
+    {
+        var openAiBody = """{"model":"m","messages":[{"role":"assistant","content":"prefill"},{"role":"user","content":"hi"}]}""";
+        var inner = ProxyProtocolBridge.BuildGeminiInnerFromOpenAi(JsonNode.Parse(openAiBody)!.AsObject(), "m");
+        var act = () => ProxyProtocolBridge.NormalizeGeminiInner(inner, "m");
+        act.Should().Throw<ProtocolConversionException>("官方客户端不支持 assistant 开头的预填充");
     }
 }
 

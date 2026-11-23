@@ -198,11 +198,56 @@ public sealed class AccountSessionIsolationService(SessionIsolationDeriver deriv
             var geminiSession = await deriver.DeriveInt64Async(context.ClientScope, account.ProviderKey,
                 account.AccountId, "session", context.SessionSeed, cancellationToken);
             inner["sessionId"] = geminiSession;
-            var labels = inner["labels"] as JsonObject;
-            if (labels is null) inner["labels"] = labels = new JsonObject();
-            labels["trajectory_id"] = geminiSession;
+
+            // 指纹对齐（官方 CLI 抓包）：conversation/trajectory 为会话稳定 UUID（跨轮不变），
+            // requestId 步号随轮次递增；labels 全量 9 键与 requestId/trajectory 保持一致。
+            var conversationSeed = context.ConversationSeed ?? context.SessionSeed;
+            var conversationId = await deriver.DeriveUuidAsync(context.ClientScope, account.ProviderKey,
+                account.AccountId, "conversation", conversationSeed, cancellationToken);
+            var step = Math.Max(1, CountAntigravityUserTurns(inner));
+            var nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            root["requestId"] = $"agent/{conversationId}/{nowMs}/{conversationId}/{step}";
+            root["userAgent"] = "antigravity";
+            root["requestType"] = Text(root["model"]) is { } envelopeModel
+                && envelopeModel.Contains("image", StringComparison.OrdinalIgnoreCase)
+                ? "image_gen"
+                : "agent";
+
+            var modelSlug = Text(root["model"]) ?? string.Empty;
+            var usedClaude = modelSlug.Contains("claude", StringComparison.OrdinalIgnoreCase).ToString().ToLowerInvariant();
+            var usedNonGemini = (!modelSlug.Contains("gemini", StringComparison.OrdinalIgnoreCase)).ToString().ToLowerInvariant();
+            inner["labels"] = new JsonObject
+            {
+                ["cascade_id"] = conversationId,
+                ["last_step_index"] = (step - 1).ToString(System.Globalization.CultureInfo.InvariantCulture),
+                ["model_enum"] = AITool.Protocol.ProxyProtocolBridge.MapAntigravityModelEnum(modelSlug),
+                ["request_id"] = $"{conversationId}-{step - 1}",
+                ["root_cascade_id"] = conversationId,
+                ["trajectory_id"] = conversationId,
+                ["used_claude"] = usedClaude,
+                ["used_claude_conservative"] = usedClaude,
+                ["used_non_gemini_model"] = usedNonGemini
+            };
         }
         return new(root?.ToJsonString() ?? preparedRequestBody, headers);
+    }
+
+    private static int CountAntigravityUserTurns(JsonObject inner)
+    {
+        var count = 0;
+        if (inner["contents"] is JsonArray contents)
+        {
+            foreach (var contentNode in contents)
+            {
+                if (contentNode is JsonObject content
+                    && string.Equals(content["role"]?.GetValue<string>(), "user", StringComparison.OrdinalIgnoreCase))
+                {
+                    count++;
+                }
+            }
+        }
+
+        return count;
     }
 
     private async Task<bool> IsWorkBuddyAsync(AccountIdentity account, CancellationToken cancellationToken)

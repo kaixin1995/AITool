@@ -154,6 +154,26 @@ public sealed class ProxyForwardService : IProxyForwardService
         Google.AntigravityDesktopHeaders.DecodeResponse(await response);
 
     /// <summary>
+    /// 不预置长度的 JSON 请求体内容：HttpClient 对未知长度内容自动使用 Transfer-Encoding: chunked，
+    /// 对齐官方 CLI 抓包（v1internal 聊天请求不带 Content-Length）。
+    /// </summary>
+    private sealed class ChunkedJsonContent(string json) : HttpContent
+    {
+        private readonly byte[] _bytes = Encoding.UTF8.GetBytes(json);
+
+        // Content-Type 由 AntigravityDesktopHeaders 发送边界统一设置（对齐 CLI 抓包）。
+
+        protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context)
+            => stream.WriteAsync(_bytes).AsTask();
+
+        protected override bool TryComputeLength(out long length)
+        {
+            length = 0;
+            return false;
+        }
+    }
+
+    /// <summary>
     /// 429 重试的默认退避间隔与上限。
     /// </summary>
     private static readonly TimeSpan RateLimitRetryDefaultDelay = TimeSpan.FromMilliseconds(1500);
@@ -394,22 +414,34 @@ public sealed class ProxyForwardService : IProxyForwardService
                 // 透明聚合成完整 JSON，上层 usage 提取与协议转换均无感。
                 if (!isStreaming && IsSseContent(response, responseBody))
                 {
-                    var aggregated = TryExtractResponsesCompletion(responseBody);
-                    if (string.IsNullOrEmpty(aggregated))
+                    // Gemini 上游统一走 alt=sse（指纹对齐）：SSE 原样透传，
+                    // 由协议层 BuildXxxFromGemini 自动检测并聚合；此处仅预检流完整性。
+                    if (string.Equals(request.ProtocolType, "Gemini", StringComparison.OrdinalIgnoreCase))
                     {
-                        // OpenAI Chat Completions 格式的 SSE（WorkBuddy 等强制流式上游）：
-                        // 聚合 chat.completion.chunk 为完整 chat.completion 对象。
-                        aggregated = TryAggregateChatCompletionSse(responseBody);
-                    }
-
-                    if (!string.IsNullOrEmpty(aggregated))
-                    {
-                        responseBody = aggregated;
+                        if (!GeminiSseHasFinishReason(responseBody))
+                        {
+                            return new ProxyForwardResult { Success = false, StatusCode = 502, ErrorMessage = "Upstream stream was incomplete or invalid.", IsStreaming = false, TotalDurationMs = (int)Math.Max(0, stopwatch.ElapsedMilliseconds) };
+                        }
                     }
                     else
                     {
-                        _logger.LogWarning("Failed to aggregate upstream SSE into response JSON.");
-                        return new ProxyForwardResult { Success = false, StatusCode = 502, ErrorMessage = "Upstream stream was incomplete or invalid.", IsStreaming = false, TotalDurationMs = (int)Math.Max(0, stopwatch.ElapsedMilliseconds) };
+                        var aggregated = TryExtractResponsesCompletion(responseBody);
+                        if (string.IsNullOrEmpty(aggregated))
+                        {
+                            // OpenAI Chat Completions 格式的 SSE（WorkBuddy 等强制流式上游）：
+                            // 聚合 chat.completion.chunk 为完整 chat.completion 对象。
+                            aggregated = TryAggregateChatCompletionSse(responseBody);
+                        }
+
+                        if (!string.IsNullOrEmpty(aggregated))
+                        {
+                            responseBody = aggregated;
+                        }
+                        else
+                        {
+                            _logger.LogWarning("Failed to aggregate upstream SSE into response JSON.");
+                            return new ProxyForwardResult { Success = false, StatusCode = 502, ErrorMessage = "Upstream stream was incomplete or invalid.", IsStreaming = false, TotalDurationMs = (int)Math.Max(0, stopwatch.ElapsedMilliseconds) };
+                        }
                     }
                 }
 
@@ -1351,9 +1383,14 @@ public sealed class ProxyForwardService : IProxyForwardService
             : request.TargetPath!;
         var targetUrl = $"{request.TargetBaseUrl.TrimEnd('/')}/{targetPath.TrimStart('/')}";
 
+        // Antigravity 上游：请求体以 chunked 传输（对齐官方 CLI 抓包——v1internal 聊天/伴随请求不带 Content-Length）。
+        // 其余上游保持 StringContent（Content-Length）。
+        var isAntigravityUpstream = targetPath.Contains("v1internal:", StringComparison.OrdinalIgnoreCase);
         var httpRequest = new HttpRequestMessage(HttpMethod.Post, targetUrl)
         {
-            Content = new StringContent(requestBody, Encoding.UTF8, "application/json")
+            Content = isAntigravityUpstream
+                ? new ChunkedJsonContent(requestBody)
+                : new StringContent(requestBody, Encoding.UTF8, "application/json")
         };
 
         // 根据协议类型设置认证头
@@ -1885,6 +1922,80 @@ public sealed class ProxyForwardService : IProxyForwardService
     }
 
     /// <summary>
+    /// 判断 Gemini SSE 流是否含 finishReason（非流式消费 SSE 上游时的完整性预检）。
+    /// </summary>
+    private static bool GeminiSseHasFinishReason(string sseBody)
+    {
+        foreach (var payload in AITool.Protocol.ProxyProtocolBridge.ExtractGeminiSseDataPayloads(sseBody))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(payload);
+                var root = doc.RootElement;
+                var response = root.ValueKind == JsonValueKind.Object && root.TryGetProperty("response", out var nested) && nested.ValueKind == JsonValueKind.Object
+                    ? nested
+                    : root;
+                if (response.ValueKind != JsonValueKind.Object || !response.TryGetProperty("candidates", out var candidates) || candidates.ValueKind != JsonValueKind.Array)
+                {
+                    continue;
+                }
+
+                foreach (var candidate in candidates.EnumerateArray())
+                {
+                    if (candidate.ValueKind == JsonValueKind.Object
+                        && candidate.TryGetProperty("finishReason", out var finish)
+                        && finish.ValueKind == JsonValueKind.String
+                        && !string.IsNullOrEmpty(finish.GetString()))
+                    {
+                        return true;
+                    }
+                }
+            }
+            catch (JsonException)
+            {
+                // 单个非法 payload 不影响其余事件的完整性判定。
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// 从 Gemini SSE 流合并用量（逐 payload 的 usageMetadata，字段级"最后非零值胜出"，
+    /// 与协议层 UpdateGeminiUsage 的部分块合并语义一致；input 为不含缓存的新输入口径）。
+    /// </summary>
+    private static (int InputTokens, int CachedTokens, int OutputTokens) ExtractGeminiSseUsage(string sseBody)
+    {
+        int prompt = 0, cached = 0, candidates = 0, thoughts = 0;
+        foreach (var payload in AITool.Protocol.ProxyProtocolBridge.ExtractGeminiSseDataPayloads(sseBody))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(payload);
+                var root = doc.RootElement;
+                var response = root.ValueKind == JsonValueKind.Object && root.TryGetProperty("response", out var nested) && nested.ValueKind == JsonValueKind.Object
+                    ? nested
+                    : root;
+                if (response.ValueKind != JsonValueKind.Object || !response.TryGetProperty("usageMetadata", out var usage) || usage.ValueKind != JsonValueKind.Object)
+                {
+                    continue;
+                }
+
+                if (usage.TryGetProperty("promptTokenCount", out var p) && p.ValueKind == JsonValueKind.Number && p.GetInt32() > 0) prompt = p.GetInt32();
+                if (usage.TryGetProperty("cachedContentTokenCount", out var c) && c.ValueKind == JsonValueKind.Number && c.GetInt32() > 0) cached = c.GetInt32();
+                if (usage.TryGetProperty("candidatesTokenCount", out var cd) && cd.ValueKind == JsonValueKind.Number && cd.GetInt32() > 0) candidates = cd.GetInt32();
+                if (usage.TryGetProperty("thoughtsTokenCount", out var t) && t.ValueKind == JsonValueKind.Number && t.GetInt32() > 0) thoughts = t.GetInt32();
+            }
+            catch (JsonException)
+            {
+                // 忽略单个非法 payload。
+            }
+        }
+
+        return (Math.Max(0, prompt - cached), cached, candidates + thoughts);
+    }
+
+    /// <summary>
     /// 判断上游响应是否为 SSE 流（content-type 为 text/event-stream，或正文以 event:/data: 开头）。
     /// 用于识别 Codex /responses 等强制 stream=true 的上游在客户端非流式请求下返回的 SSE。
     /// </summary>
@@ -2130,6 +2241,15 @@ public sealed class ProxyForwardService : IProxyForwardService
             return false;
         }
 
+        // Gemini 上游统一走 alt=sse：SSE 形态的完整性以 finishReason 为准（透传给协议层聚合）。
+        var trimmedStart = responseBody.AsSpan().TrimStart();
+        if (string.Equals(protocolType, "Gemini", StringComparison.OrdinalIgnoreCase)
+            && (trimmedStart.StartsWith("data:", StringComparison.OrdinalIgnoreCase)
+                || trimmedStart.StartsWith("event:", StringComparison.OrdinalIgnoreCase)))
+        {
+            return GeminiSseHasFinishReason(responseBody);
+        }
+
         try
         {
             using var doc = JsonDocument.Parse(responseBody);
@@ -2240,6 +2360,15 @@ public sealed class ProxyForwardService : IProxyForwardService
     {
         try
         {
+            // Gemini SSE（非流式消费 alt=sse 上游）：从流内 usageMetadata 合并用量。
+            var trimmedStart = responseBody.AsSpan().TrimStart();
+            if (string.Equals(protocolType, "Gemini", StringComparison.OrdinalIgnoreCase)
+                && (trimmedStart.StartsWith("data:", StringComparison.OrdinalIgnoreCase)
+                    || trimmedStart.StartsWith("event:", StringComparison.OrdinalIgnoreCase)))
+            {
+                return ExtractGeminiSseUsage(responseBody);
+            }
+
             using var doc = JsonDocument.Parse(responseBody);
             var root = doc.RootElement;
 

@@ -64,6 +64,27 @@ public sealed class SessionIsolationDeriver(SessionIsolationKeyStore keyStore)
         finally { CryptographicOperations.ZeroMemory(digest); }
     }
 
+    /// <summary>
+    /// 会话稳定 UUID（D 格式）：同一 client/provider/account/domain/seed 组合跨请求得到相同 UUID，
+    /// 用于 Antigravity 官方封套的 conversation/trajectory 标识（官方客户端轨迹随会话稳定、步号递增）。
+    /// </summary>
+    public async Task<string> DeriveUuidAsync(string clientScope, string providerKey, Guid accountId,
+        string fieldDomain, string seed, CancellationToken ct = default)
+    {
+        var (digest, _) = await DeriveCoreAsync(clientScope, providerKey, accountId, fieldDomain, seed, ct);
+        try
+        {
+            // RFC 4122 版本 4 形态（官方封套使用标准 GUID D 格式）；确定性派生保证会话稳定。
+            // 摘要为 SHA-256（32 字节），取前 16 字节构造 Guid。
+            var guidBytes = new byte[16];
+            Array.Copy(digest, guidBytes, 16);
+            guidBytes[6] = (byte)((guidBytes[6] & 0x0F) | 0x40);
+            guidBytes[8] = (byte)((guidBytes[8] & 0x3F) | 0x80);
+            return new Guid(guidBytes).ToString("D");
+        }
+        finally { CryptographicOperations.ZeroMemory(digest); }
+    }
+
     public async Task<SessionIsolationDerivation> DeriveWithGenerationAsync(string clientScope, string providerKey,
         Guid accountId, string fieldDomain, string seed, CancellationToken ct = default)
     {

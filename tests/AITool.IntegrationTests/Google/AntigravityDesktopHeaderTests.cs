@@ -63,14 +63,14 @@ public sealed class AntigravityDesktopHeaderTests
             }
         }
         await Send();
-        AssertCaptured(handler.Last!, "antigravity/hub/2.34.0 (aidev_client; os_type=windows; arch=amd64; cl=1026637980)");
-        catalog.SetHeaders(new() { ["user-agent"] = "antigravity/hub/2.35.0 (aidev_client; cl=1026637980)", ["Accept-Encoding"] = "gzip", ["X-Test-Live"] = "${guid}" });
+        AssertCaptured(handler.Last!, GoogleAccountKinds.AntigravityUserAgent);
+        catalog.SetHeaders(new() { ["user-agent"] = "antigravity/cli/1.5.15 (custom override)", ["Accept-Encoding"] = "gzip", ["X-Test-Live"] = "${guid}" });
         await Send();
-        AssertCaptured(handler.Last!, "antigravity/hub/2.35.0 (aidev_client; cl=1026637980)");
+        AssertCaptured(handler.Last!, "antigravity/cli/1.5.15 (custom override)");
         Assert.True(Guid.TryParse(handler.Last!.Headers["X-Test-Live"], out _));
-        catalog.SetHeaders(new() { ["User-Agent"] = "antigravity/hub/2.36.0" });
+        catalog.SetHeaders(new() { ["User-Agent"] = "antigravity/cli/1.5.17" });
         await Send();
-        Assert.Equal("antigravity/hub/2.36.0", handler.Last!.Headers["User-Agent"]);
+        Assert.Equal("antigravity/cli/1.5.17", handler.Last!.Headers["User-Agent"]);
         Assert.False(handler.Last.Headers.ContainsKey("X-Test-Live"));
         Assert.False(handler.Last.Headers.ContainsKey("Accept-Encoding"));
         Assert.Equal("application/json", handler.Last.ContentType);
@@ -92,14 +92,14 @@ public sealed class AntigravityDesktopHeaderTests
             TargetPath = "v1internal:generateContent", ProtocolType = "Gemini", RequestBody = "{}", RequestTimeoutSeconds = 10,
             RefreshTargetApiKeyAsync = (_, _) =>
             {
-                catalog.SetHeaders(new() { ["User-Agent"] = "antigravity/hub/2.35.0" });
+                catalog.SetHeaders(new() { ["User-Agent"] = "antigravity/cli/1.5.16" });
                 return Task.FromResult<string?>("rotated-token");
             }
         };
         var result = await service.ForwardAsync(request, default);
         Assert.True(result.Success, result.ErrorMessage);
         Assert.Equal(2, handler.Calls);
-        Assert.Equal("antigravity/hub/2.35.0", handler.Last!.Headers["User-Agent"]);
+        Assert.Equal("antigravity/cli/1.5.16", handler.Last!.Headers["User-Agent"]);
         Assert.Equal("Bearer rotated-token", handler.Last.Headers["Authorization"]);
     }
 
@@ -113,7 +113,7 @@ public sealed class AntigravityDesktopHeaderTests
         catalog.Profile.HeadersJson = json;
         catalog.Profile.IsEnabled = enabled;
         var headers = await new AntigravityDesktopHeaders(catalog).ResolveAsync();
-        Assert.Equal(GoogleAccountKinds.AntigravityDesktopUserAgent, headers["User-Agent"]);
+        Assert.Equal(GoogleAccountKinds.AntigravityUserAgent, headers["User-Agent"]);
     }
 
     [Fact]
@@ -149,9 +149,9 @@ public sealed class AntigravityDesktopHeaderTests
     }
 
     [Fact]
-    public void Existing_google_mappings_select_desktop_but_ordinary_sites_keep_cli()
+    public void Existing_google_mappings_select_cli_and_ordinary_sites_keep_precedence()
     {
-        Assert.Equal("AntigravityDesktop", ProxyRequestMetadataCache.ResolveClientEmulation("Antigravity", "Custom", "None", "Google"));
+        Assert.Equal("Antigravity", ProxyRequestMetadataCache.ResolveClientEmulation("Antigravity", "Custom", "None", "Google"));
         Assert.Equal("AntigravityDesktop", ClientEmulationConstants.Normalize("antigravity-desktop"));
         Assert.Equal("Antigravity", ProxyRequestMetadataCache.ResolveClientEmulation("Antigravity", null, null));
         Assert.Equal(GoogleAccountKinds.AntigravityUserAgent, ClientEmulationEngine.ResolveHeaders("Antigravity", null)["User-Agent"]);
@@ -212,11 +212,11 @@ public sealed class AntigravityDesktopHeaderTests
 
 internal sealed class MutableDesktopCatalog : IHeaderProfileCatalogService
 {
-    public HeaderProfile Profile { get; } = new() { Key = "AntigravityDesktop", IsEnabled = true, HeadersJson = JsonSerializer.Serialize(ClientEmulationEngine.AntigravityDesktopHeaders()) };
+    public HeaderProfile Profile { get; } = new() { Key = "Antigravity", IsEnabled = true, HeadersJson = JsonSerializer.Serialize(ClientEmulationEngine.AntigravityCliHeaders()) };
     public void SetHeaders(Dictionary<string, string> headers) => Profile.HeadersJson = JsonSerializer.Serialize(headers);
     public Task<HeaderProfile?> GetByKeyAsync(string key, CancellationToken cancellationToken = default)
     {
-        Assert.Equal("AntigravityDesktop", key);
+        Assert.Equal("Antigravity", key);
         return Task.FromResult<HeaderProfile?>(Profile);
     }
     public Task<IReadOnlyList<HeaderProfile>> GetAllAsync(CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<HeaderProfile>>([Profile]);

@@ -582,7 +582,7 @@ public sealed class ChatApiController : ControllerBase
                     SiteId = route.SiteId, ManagedSource = route.ManagedSource,
                     DisableTargetCredentialAsync = CreateCredentialDisableCallback(route.ManagedSource, route.SiteId),
                     TargetPath = isGeminiRoute
-                        ? "/v1internal:generateContent"
+                        ? "/v1internal:streamGenerateContent?alt=sse"
                         : string.Equals(route.ProtocolType, "Responses", StringComparison.OrdinalIgnoreCase)
                             ? SiteEndpointPathResolver.ResolvePath(route.EndpointPathMode, "responses")
                             : null
@@ -1007,7 +1007,7 @@ public sealed class ChatApiController : ControllerBase
             SiteId = mapping.SiteId, ManagedSource = mapping.ManagedSource,
             DisableTargetCredentialAsync = CreateCredentialDisableCallback(mapping.ManagedSource, mapping.SiteId),
             TargetPath = isGeminiMapping
-                ? "/v1internal:generateContent"
+                ? "/v1internal:streamGenerateContent?alt=sse"
                 : string.Equals(mapping.ProtocolType, "Responses", StringComparison.OrdinalIgnoreCase)
                     ? SiteEndpointPathResolver.ResolvePath(mapping.EndpointPathMode, "responses")
                     : null

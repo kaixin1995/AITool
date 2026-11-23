@@ -166,7 +166,7 @@ public sealed class AuxiliaryNetworkPolicyTests
         target.SiteKeyId.Should().Be(key.Id);
         target.ApiKey.Should().Be("selected-secret");
         target.EgressProxyUrl.Should().Be("profile:selected");
-        target.ClientEmulation.Should().Be("AntigravityDesktop", "managed Google accounts upgrade legacy CLI mappings without changing account or egress identity");
+        target.ClientEmulation.Should().Be("Antigravity", "managed Google accounts use the official CLI persona (fingerprint alignment) without changing account or egress identity");
         target.GoogleProjectId.Should().Be("project");
         target.ManagedSource.Should().Be("Google");
     }
@@ -353,13 +353,13 @@ public sealed class AuxiliaryNetworkPolicyTests
             new SiteKeySelector(fixture.Db, new OwnerStore(site.Id, account)), sessionPreparation: fixture.SessionPreparation());
         (await health.ProbeMappingAsync(mapping.Id, "test", default)).Status.Should().Be("success");
         var sent = transport.Requests.Single();
-        sent.Url.Should().EndWith("/v1internal:generateContent");
+        sent.Url.Should().EndWith("/v1internal:streamGenerateContent?alt=sse", "端点统一走 alt=sse（指纹对齐）");
         var body = JsonNode.Parse(sent.Body)!;
         body["project"]!.ToString().Should().Be("test-project");
         var request = body["request"] ?? body;
         var session = request["sessionId"]!.ToString();
         long.TryParse(session, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out _).Should().BeTrue();
-        request["labels"]!["trajectory_id"]!.ToString().Should().Be(session);
+        Guid.TryParse(request["labels"]!["trajectory_id"]!.ToString(), out _).Should().BeTrue("指纹对齐：trajectory 为 UUID（官方形态），与会话 Int64 sessionId 不同源");
         policies.Requests.Single().AccountIdentity.Should().Be(account);
         policies.Requests.Single().SiteId.Should().Be(site.Id);
         policies.Requests.Single().ManagedSource.Should().Be("Google");

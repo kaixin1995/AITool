@@ -292,10 +292,11 @@ public sealed partial class OpenAiProxyController
     }
 
     /// <summary>
-    /// 解析 Gemini 上游的目标路径：流式走 streamGenerateContent?alt=sse，非流式走 generateContent（v1internal）。
+    /// 解析 Gemini 上游的目标路径：统一走 streamGenerateContent?alt=sse（对齐官方 CLI 抓包——
+    /// 官方客户端从不调用 generateContent；非流式客户端由协议桥聚合 SSE 为完整响应）。
     /// </summary>
     private static string ResolveGeminiTargetPath(bool enableStreaming)
-        => enableStreaming ? "/v1internal:streamGenerateContent?alt=sse" : "/v1internal:generateContent";
+        => "/v1internal:streamGenerateContent?alt=sse";
 
     /// <summary>
     /// 仅为托管隐藏站点绑定实时凭证刷新回调（Codex / Google / Kimi），普通站点的 401 不触发 OAuth 刷新。

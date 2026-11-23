@@ -264,15 +264,29 @@ public sealed class AccountSessionIsolationTests : IDisposable
         var original = "{\"request\":{\"sessionId\":\"client-seed\"}}";
         var context = AccountSessionIsolationService.Capture("client", new HeaderDictionary(), original);
         var first = await _service.ApplyAsync(context, _account, "Gemini", true,
-            "{\"request\":{\"sessionId\":\"first-user-hash\",\"labels\":{\"trajectory_id\":\"first-user-hash\",\"other\":\"keep\"}},\"userAgent\":\"unchanged\"}", null);
+            "{\"model\":\"gemini-4-neon-high\",\"request\":{\"sessionId\":\"first-user-hash\",\"labels\":{\"trajectory_id\":\"first-user-hash\",\"other\":\"keep\"}},\"userAgent\":\"unchanged\"}", null);
         var root = JsonNode.Parse(first.PreparedRequestBody)!;
         var session = root["request"]!["sessionId"]!.ToString();
         long.TryParse(session, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out _).Should().BeTrue();
-        root["request"]!["labels"]!["trajectory_id"]!.ToString().Should().Be(session);
-        root["request"]!["labels"]!["other"]!.ToString().Should().Be("keep");
-        root["userAgent"]!.ToString().Should().Be("unchanged");
+        // 指纹对齐：trajectory 为会话稳定 UUID（官方形态），labels 全量重建为官方 9 键。
+        var labels = root["request"]!["labels"]!.AsObject();
+        Guid.TryParse(labels["trajectory_id"]!.ToString(), out _).Should().BeTrue("trajectory 为 UUID 而非 sessionId 数字串");
+        labels["cascade_id"]!.ToString().Should().Be(labels["trajectory_id"]!.ToString());
+        labels["root_cascade_id"]!.ToString().Should().Be(labels["trajectory_id"]!.ToString());
+        labels["request_id"]!.ToString().Should().Be($"{labels["trajectory_id"]}-0");
+        labels.ContainsKey("other").Should().BeFalse("labels 按官方 9 键全量重建");
+        labels["used_non_gemini_model"]!.ToString().Should().Be("false");
+        labels["model_enum"]!.ToString().Should().Be("MODEL_PLACEHOLDER_M532", "已验证映射：gemini-4-neon-high → M532");
+        root["userAgent"]!.ToString().Should().Be("antigravity", "人格归一");
+        root["requestType"]!.ToString().Should().Be("agent");
+        var requestId = root["requestId"]!.ToString();
+        requestId.Should().StartWith("agent/");
+        requestId.Should().EndWith($"/{labels["trajectory_id"]}/1");
         var second = await _service.ApplyAsync(context, _account, "Gemini", true, "{\"request\":{\"sessionId\":\"different-hash\"}}", null);
-        JsonNode.Parse(second.PreparedRequestBody)!["request"]!["sessionId"]!.ToString().Should().Be(session);
+        var secondRoot = JsonNode.Parse(second.PreparedRequestBody)!;
+        secondRoot["request"]!["sessionId"]!.ToString().Should().Be(session);
+        secondRoot["request"]!["labels"]!["trajectory_id"]!.ToString().Should()
+            .Be(labels["trajectory_id"]!.ToString(), "同会话轨迹稳定（官方：轨迹随会话不随请求）");
     }
 
     [Fact]

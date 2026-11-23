@@ -1975,13 +1975,13 @@ public sealed class ProxyRequestMetadataCache
         string.Equals(managedSource, "Google", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
-    /// Google OAuth accounts always select the live Desktop profile, including legacy CLI mappings.
+    /// Google OAuth accounts always select the live CLI profile (official persona default), including legacy mappings.
     /// Ordinary sites retain Mapping > Model > Site precedence and custom profile keys.
     /// </summary>
     internal static string ResolveClientEmulation(string? mappingEmulation, string? modelEmulation, string? siteEmulation, string? managedSource = null)
     {
         if (UseLiveGoogleHeaders(managedSource))
-            return ClientEmulationConstants.AntigravityDesktop;
+            return ClientEmulationConstants.Antigravity;
         foreach (var candidate in new[] { mappingEmulation, modelEmulation, siteEmulation })
         {
             var trimmed = candidate?.Trim();

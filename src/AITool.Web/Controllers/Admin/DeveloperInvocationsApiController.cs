@@ -342,7 +342,7 @@ public sealed class DeveloperInvocationsApiController : ControllerBase
                 AccountIdentity = target.AccountIdentity,
             SiteId = target.SiteId, ManagedSource = target.ManagedSource,
             TargetPath = isGeminiRoute
-                ? "/v1internal:generateContent"
+                ? "/v1internal:streamGenerateContent?alt=sse"
                 : string.Equals(target.ProtocolType, "Responses", StringComparison.OrdinalIgnoreCase)
                     ? SiteEndpointPathResolver.ResolvePath(target.EndpointPathMode, "responses")
                     : null
@@ -501,7 +501,7 @@ public sealed class DeveloperInvocationsApiController : ControllerBase
                 isTestAntigravity);
 
             var targetPath = isGeminiRoute
-                ? "/v1internal:generateContent"
+                ? "/v1internal:streamGenerateContent?alt=sse"
                 : isResponsesRoute
                     ? SiteEndpointPathResolver.ResolvePath(testEndpointPathMode, "responses")
                     : null;
@@ -844,7 +844,7 @@ public sealed class DeveloperInvocationsApiController : ControllerBase
         AccountIdentity = target.AccountIdentity,
             SiteId = target.SiteId, ManagedSource = target.ManagedSource,
             TargetPath = isGeminiRoute
-                ? "/v1internal:generateContent"
+                ? "/v1internal:streamGenerateContent?alt=sse"
                 : string.Equals(target.ProtocolType, "Responses", StringComparison.OrdinalIgnoreCase)
                     ? SiteEndpointPathResolver.ResolvePath(target.EndpointPathMode, "responses")
                     : null

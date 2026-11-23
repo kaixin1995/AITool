@@ -65,10 +65,12 @@ var buildTime = ReadBuildTimestamp() ?? DateTimeOffset.UtcNow;
 builder.Services.AddSingleton(new AppVersionInfo(applicationVersion, buildTime));
 
 var serverPort = builder.Configuration.GetValue<int?>("Server:Port") ?? 15029;
-// Prefer explicit Kestrel/ASPNETCORE_URLS endpoints; otherwise bind to loopback unless an operator opts in.
-var bindAddress = builder.Configuration["Server:BindAddress"] ?? "127.0.0.1";
-if (string.IsNullOrWhiteSpace(builder.Configuration["urls"]))
-    builder.WebHost.UseUrls($"http://{bindAddress}:{serverPort}");
+// Preserve the historical all-interface listener for existing installations. Operators
+// can explicitly select loopback with Server:BindAddress; ASPNETCORE_URLS takes precedence.
+var bindAddress = ServerBindSettings.ResolveAddress(builder.Configuration);
+var defaultServerUrl = ServerBindSettings.ResolveDefaultUrl(builder.Configuration, serverPort);
+if (defaultServerUrl is not null)
+    builder.WebHost.UseUrls(defaultServerUrl);
 
 // 配置 Kestrel 连接与请求体限制，确保代理大请求体（长对话、base64 图片）和可预测的并发行为。
 builder.WebHost.ConfigureKestrel(options =>

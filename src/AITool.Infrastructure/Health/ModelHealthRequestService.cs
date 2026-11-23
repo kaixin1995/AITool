@@ -201,7 +201,7 @@ public sealed class ModelHealthRequestService
                     ManagedSource = site.ManagedSource,
                     AccountIdentity = credential.AccountIdentity,
                     TargetPath = managedAntigravity
-                        ? "/v1internal:generateContent"
+                        ? "/v1internal:streamGenerateContent?alt=sse"
                         : string.Equals(protocolType, "Responses", StringComparison.OrdinalIgnoreCase)
                             ? SiteEndpointPathResolver.ResolvePath(site.EndpointPathMode, "responses")
                             : null

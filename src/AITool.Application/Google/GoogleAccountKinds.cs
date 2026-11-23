@@ -82,9 +82,9 @@ public static class GoogleAccountKinds
     /// <summary>Desktop language_server identity, captured from Antigravity App 2.34.0.</summary>
     public const string AntigravityDesktopUserAgent = "antigravity/hub/2.34.0 (aidev_client; os_type=windows; arch=amd64; cl=1026637980)";
 
-    /// <summary>OAuth accounts use the Desktop identity; CLI remains a separate emulation preset.</summary>
+    /// <summary>OAuth accounts use the official CLI identity by default (fingerprint alignment; Desktop remains a selectable emulation preset).</summary>
     public static string GetUserAgent(string? accountKind = null)
     {
-        return AntigravityDesktopUserAgent;
+        return AntigravityUserAgent;
     }
 }

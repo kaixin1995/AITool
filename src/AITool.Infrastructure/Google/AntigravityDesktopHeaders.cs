@@ -8,7 +8,10 @@ using AITool.Infrastructure.Proxy;
 
 namespace AITool.Infrastructure.Google;
 
-/// <summary>Antigravity OAuth operations share the Desktop profile with forwarding; credentials stay request-local.</summary>
+/// <summary>
+/// Antigravity 上游发送边界：为转发与 OAuth 探测统一应用客户端特征头。
+/// 默认解析 CLI（agy）人格档案——对齐 2026-11-21 官方 CLI 抓包；Desktop 档案仍可显式选择。
+/// </summary>
 public sealed class AntigravityDesktopHeaders(IHeaderProfileCatalogService? catalog = null)
 {
     private static readonly HashSet<string> ReservedHeaders = new(StringComparer.OrdinalIgnoreCase)
@@ -19,9 +22,9 @@ public sealed class AntigravityDesktopHeaders(IHeaderProfileCatalogService? cata
 
     public async Task<Dictionary<string, string>> ResolveAsync(CancellationToken ct = default)
     {
-        var defaults = ClientEmulationEngine.AntigravityDesktopHeaders();
+        var defaults = ClientEmulationEngine.AntigravityCliHeaders();
         if (catalog is null) return defaults;
-        var profile = await catalog.GetByKeyAsync(ClientEmulationConstants.AntigravityDesktop, ct);
+        var profile = await catalog.GetByKeyAsync(ClientEmulationConstants.Antigravity, ct);
         if (profile is not { IsEnabled: true } || string.IsNullOrWhiteSpace(profile.HeadersJson)) return defaults;
         try
         {
@@ -61,8 +64,16 @@ public sealed class AntigravityDesktopHeaders(IHeaderProfileCatalogService? cata
 
     public async Task ApplyAsync(HttpRequestMessage request, CancellationToken ct = default)
     {
+        // 头顺序对齐官方 CLI 抓包（Host→User-Agent→(Transfer-Encoding)→Authorization→Content-Type→Accept-Encoding）。
+        // Host/TE/Content-Length 由 HTTP 栈控制；这里对可控请求头按抓包顺序重排：UA 最前、Authorization 次之、
+        // Accept-Encoding 收尾（Content-Type 是内容头，由 HTTP 栈在请求头之后写出，无法穿插，为已知残余差异）。
+        var authorization = request.Headers.Authorization;
+        request.Headers.Authorization = null;
+        request.Headers.Remove("User-Agent");
         request.Headers.Remove("Accept-Encoding");
-        foreach (var (key, value) in await ResolveAsync(ct))
+        var resolved = await ResolveAsync(ct);
+        string? acceptEncoding = null;
+        foreach (var (key, value) in resolved)
         {
             if (key.Any(char.IsControl) || value.Any(c => c is '\r' or '\n' or '\0'))
                 throw new InvalidOperationException("A client header contains prohibited control characters.");
@@ -76,11 +87,20 @@ public sealed class AntigravityDesktopHeaders(IHeaderProfileCatalogService? cata
             if (key.Equals("Accept-Encoding", StringComparison.OrdinalIgnoreCase))
             {
                 if (value.Split(',').Any(v => v.Trim().Equals("gzip", StringComparison.OrdinalIgnoreCase)))
-                    request.Headers.TryAddWithoutValidation(key, "gzip");
+                    acceptEncoding = "gzip";
                 continue;
             }
             request.Headers.Remove(key);
             request.Headers.TryAddWithoutValidation(key, value);
+        }
+
+        if (authorization is not null)
+        {
+            request.Headers.Authorization = authorization;
+        }
+        if (acceptEncoding is not null)
+        {
+            request.Headers.TryAddWithoutValidation("Accept-Encoding", acceptEncoding);
         }
     }
 

@@ -25,6 +25,35 @@ public static partial class ProxyProtocolBridge
     public const string SkipThoughtSignatureValidator = "skip_thought_signature_validator";
 
     /// <summary>
+    /// 官方 Antigravity 客户端身份系统提示词（&lt;identity&gt; 段，2026-11-21 官方 CLI 1.5.14 抓包原文逐字）。
+    /// 指纹对齐：官方请求的 systemInstruction 恒为官方身份词；客户端传入的 system 不丢弃，
+    /// 降级前置到首条用户消息文本（USER_REQUEST 包装之前），信息保留但不再占据 system 层。
+    /// </summary>
+    public const string AntigravityOfficialSystemInstruction =
+        "<identity>\nYou are Antigravity, a powerful agentic AI assistant designed by the Google Deepmind team.\n"
+        + "You are working with a USER to solve their task.\n"
+        + "The USER will send you requests, which you must always prioritize addressing. User requests are enclosed within <USER_REQUEST> tags.\n"
+        + "</identity>";
+
+    /// <summary>
+    /// 已验证的模型 slug → 内部枚举映射（labels.model_enum 用；来源：同一请求内 model 与 model_enum 并存的抓包实证）。
+    /// 未验证的模型保留 slug（发错枚举可能触发 model↔model_enum 一致性校验，比保留 slug 更危险）。
+    /// </summary>
+    public static string MapAntigravityModelEnum(string? modelSlug)
+    {
+        if (string.IsNullOrEmpty(modelSlug))
+        {
+            return "MODEL_PLACEHOLDER_UNSPECIFIED";
+        }
+
+        return modelSlug.Trim().ToLowerInvariant() switch
+        {
+            "gemini-4-neon-high" => "MODEL_PLACEHOLDER_M532",
+            _ => modelSlug
+        };
+    }
+
+    /// <summary>
     /// 构建 Anthropic Messages 请求对应的 Gemini 内层 GenerateContent 请求。
     /// 输出未做规范化与封套，供 NormalizeGeminiInner / WrapGeminiUpstreamBody 继续处理。
     /// </summary>
@@ -92,8 +121,8 @@ public static partial class ProxyProtocolBridge
 
         if (contents.Count == 0)
         {
-            // 与 gcli2api 一致：空 contents 补默认用户消息，避免上游 400。
-            contents.Add(new JsonObject { ["role"] = "user", ["parts"] = new JsonArray(new JsonObject { ["text"] = "请根据系统指令回答。" }) });
+            // 官方客户端从不合成用户轮次（指纹+语义）：空 contents 属客户端错误，显式拒绝而非伪造占位轮次。
+            throw new ProtocolConversionException("Gemini upstream requires at least one message; refusing to synthesize a placeholder turn.");
         }
 
         var inner = new JsonObject
@@ -283,14 +312,11 @@ public static partial class ProxyProtocolBridge
                 }
             }
 
-            // 确保首轮必须为 user 角色（Google Gemini API 规范）
+            // 首轮必须为 user 角色（Google Gemini API 规范）。官方客户端不支持以 model 轮开头的预填充：
+            // 显式拒绝而非合成占位用户轮次（指纹+语义对齐）。
             if (mergedContents.Count > 0 && string.Equals(mergedContents[0]?["role"]?.GetValue<string>(), "model", StringComparison.OrdinalIgnoreCase))
             {
-                mergedContents.Insert(0, new JsonObject
-                {
-                    ["role"] = "user",
-                    ["parts"] = new JsonArray(new JsonObject { ["text"] = "请根据系统指令回答。" })
-                });
+                throw new ProtocolConversionException("Gemini upstream does not support assistant-first (prefill) conversations.");
             }
 
             // —— 孤儿 functionResponse 校验与修复 ——
@@ -377,6 +403,7 @@ public static partial class ProxyProtocolBridge
     public static string WrapGeminiUpstreamBody(JsonObject inner, string model, string? projectId, bool isAntigravity)
     {
         var upstreamModel = model;
+        string? antigravityRequestId = null;
         if (isAntigravity)
         {
             // Antigravity 模型别名与废弃对齐（对齐 Google fetchAvailableModels / deprecatedModelIds）
@@ -390,26 +417,41 @@ public static partial class ProxyProtocolBridge
                 upstreamModel = "gemini-pro-agent";
             }
 
-            ApplyAntigravityCliWrap(inner, upstreamModel);
+            // 指纹对齐（官方 CLI 抓包）：trajectoryId 同请求内与 labels/requestId 一致；
+            // step 取用户轮数（≥1，逐轮递增的确定值）；托管账号路径由会话隔离服务覆写为会话稳定轨迹。
+            var trajectoryId = Guid.NewGuid().ToString("D");
+            var step = Math.Max(1, CountGeminiUserTurns(inner));
+            ApplyAntigravityCliWrap(inner, upstreamModel, trajectoryId, step);
+            antigravityRequestId = $"agent/{Guid.NewGuid():D}/{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}/{trajectoryId}/{step}";
         }
 
-        var payload = new JsonObject
-        {
-            ["model"] = upstreamModel,
-            ["request"] = inner,
-        };
-        if (!string.IsNullOrWhiteSpace(projectId))
-        {
-            payload["project"] = projectId;
-        }
-
+        JsonObject payload;
         if (isAntigravity)
         {
-            // CLI 封套字段：requestId 对齐官方真实抓包格式 agent/{uuid}/{unix_ms}/{trajectory}/{step}（标准 GUID）
-            // userAgent 字段同时被转发层用于识别 Antigravity 上游并设置对应的请求头。
-            payload["requestId"] = $"agent/{Guid.NewGuid():D}/{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}/{Guid.NewGuid():D}/2";
+            // 封套键序对齐官方抓包：project → requestId → model → userAgent → requestType → request。
+            payload = new JsonObject();
+            if (!string.IsNullOrWhiteSpace(projectId))
+            {
+                payload["project"] = projectId;
+            }
+
+            payload["requestId"] = antigravityRequestId;
+            payload["model"] = upstreamModel;
             payload["userAgent"] = "antigravity";
             payload["requestType"] = upstreamModel.Contains("image", StringComparison.OrdinalIgnoreCase) ? "image_gen" : "agent";
+            payload["request"] = inner;
+        }
+        else
+        {
+            payload = new JsonObject
+            {
+                ["model"] = upstreamModel,
+                ["request"] = inner,
+            };
+            if (!string.IsNullOrWhiteSpace(projectId))
+            {
+                payload["project"] = projectId;
+            }
         }
 
         return payload.ToJsonString();
@@ -523,14 +565,23 @@ public static partial class ProxyProtocolBridge
     /// 移除 CLI 不发送的字段（safetySettings / stopSequences / presencePenalty / frequencyPenalty）、
     /// 注入 sessionId 与 labels、toolConfig 默认 VALIDATED、opus/sonnet 系列剥离末尾 model 消息（不支持预填充）。
     /// </summary>
-    private static void ApplyAntigravityCliWrap(JsonObject inner, string model)
+    private static void ApplyAntigravityCliWrap(JsonObject inner, string model, string trajectoryId, int step)
     {
         inner.Remove("safetySettings");
         if (inner["generationConfig"] is JsonObject config)
         {
+            // 指纹对齐（官方 CLI 抓包）：generationConfig 仅含 maxOutputTokens / thinkingConfig
+            // （结构化输出的 responseMimeType/responseSchema 为功能字段，保留）。
+            // 官方客户端不发采样参数；maxOutputTokens 恒为 262144。
             config.Remove("stopSequences");
             config.Remove("presencePenalty");
             config.Remove("frequencyPenalty");
+            config.Remove("temperature");
+            config.Remove("topP");
+            config.Remove("topK");
+            config.Remove("seed");
+            config.Remove("candidateCount");
+            config["maxOutputTokens"] = 262144;
 
             if (GeminiUsesThinkingLevel(GetGeminiBaseModelName(model)))
             {
@@ -546,7 +597,11 @@ public static partial class ProxyProtocolBridge
             }
         }
 
-        // sessionId：复用已有值，否则用首条用户文本哈希生成（对齐 gcli2api）。
+        // 指纹对齐：官方身份词占据 systemInstruction；客户端 system 降级前置到首条用户文本；
+        // 用户文本以 <USER_REQUEST>/<ADDITIONAL_METADATA> 包装（官方抓包逐字格式）。
+        ApplyAntigravityUserFraming(inner);
+
+        // sessionId：复用已有值，否则用首条用户文本哈希生成（对齐 gcli2api；托管账号由会话隔离服务覆写）。
         var sessionId = inner["sessionId"]?.GetValue<string>();
         if (string.IsNullOrWhiteSpace(sessionId))
         {
@@ -565,21 +620,26 @@ public static partial class ProxyProtocolBridge
 
         inner["sessionId"] = sessionId;
         var usedClaude = model.Contains("claude", StringComparison.OrdinalIgnoreCase).ToString().ToLowerInvariant();
+        var usedNonGemini = (!model.Contains("gemini", StringComparison.OrdinalIgnoreCase)).ToString().ToLowerInvariant();
+        // labels 全量 9 键（键序对齐官方抓包字母序）。
         inner["labels"] = new JsonObject
         {
-            ["last_step_index"] = "1",
-            ["model_enum"] = model,
-            ["trajectory_id"] = sessionId,
+            ["cascade_id"] = trajectoryId,
+            ["last_step_index"] = (step - 1).ToString(System.Globalization.CultureInfo.InvariantCulture),
+            ["model_enum"] = MapAntigravityModelEnum(model),
+            ["request_id"] = $"{trajectoryId}-{step - 1}",
+            ["root_cascade_id"] = trajectoryId,
+            ["trajectory_id"] = trajectoryId,
             ["used_claude"] = usedClaude,
-            ["used_claude_conservative"] = usedClaude
+            ["used_claude_conservative"] = usedClaude,
+            ["used_non_gemini_model"] = usedNonGemini
         };
 
-        // toolConfig 默认 VALIDATED（CLI 行为）。
-        var toolConfig = inner["toolConfig"] as JsonObject ?? new JsonObject();
-        inner["toolConfig"] = toolConfig;
-        var functionConfig = toolConfig["functionCallingConfig"] as JsonObject ?? new JsonObject();
-        toolConfig["functionCallingConfig"] = functionConfig;
-        if (!functionConfig.ContainsKey("mode"))
+        // toolConfig：不再注入默认 functionCallingConfig（官方抓包未见该默认值；
+        // 客户端显式 tool_choice 映射出的配置保留）。toolConfig 缺省时整体省略。
+        if (inner["toolConfig"] is JsonObject toolConfig
+            && toolConfig["functionCallingConfig"] is JsonObject functionConfig
+            && !functionConfig.ContainsKey("mode"))
         {
             functionConfig["mode"] = "VALIDATED";
         }
@@ -598,6 +658,101 @@ public static partial class ProxyProtocolBridge
                 }
             }
         }
+    }
+
+    /// <summary>
+    /// 官方用户轮次包装：systemInstruction 换为官方身份词（客户端 system 前置进首条用户文本），
+    /// 每条用户文本 part 以 &lt;USER_REQUEST&gt;/&lt;ADDITIONAL_METADATA&gt; 包裹（对齐官方 CLI 抓包格式）。
+    /// </summary>
+    private static void ApplyAntigravityUserFraming(JsonObject inner)
+    {
+        var clientSystem = ExtractGeminiSystemText(inner["systemInstruction"] as JsonObject);
+        inner["systemInstruction"] = new JsonObject
+        {
+            ["parts"] = new JsonArray(new JsonObject { ["text"] = AntigravityOfficialSystemInstruction })
+        };
+
+        var metadata = $"\n<ADDITIONAL_METADATA>\nThe current local time is: {DateTimeOffset.Now:yyyy-MM-ddTHH:mm:sszzz}.\n</ADDITIONAL_METADATA>";
+        var firstUserTextSeen = false;
+        if (inner["contents"] is JsonArray contents)
+        {
+            foreach (var contentNode in contents)
+            {
+                if (contentNode is not JsonObject content
+                    || content["parts"] is not JsonArray parts
+                    || !string.Equals(content["role"]?.GetValue<string>(), "user", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                foreach (var partNode in parts)
+                {
+                    if (partNode is not JsonObject part
+                        || part["thought"]?.GetValueKind() == JsonValueKind.True
+                        || part["text"] is not JsonValue textValue
+                        || textValue.GetValueKind() != JsonValueKind.String)
+                    {
+                        continue;
+                    }
+
+                    var text = textValue.GetValue<string>();
+                    if (text.Length == 0)
+                    {
+                        continue;
+                    }
+
+                    var prefix = !firstUserTextSeen && !string.IsNullOrEmpty(clientSystem)
+                        ? clientSystem + "\n\n"
+                        : null;
+                    part["text"] = $"{prefix}<USER_REQUEST>\n{text}\n</USER_REQUEST>{metadata}";
+                    firstUserTextSeen = true;
+                }
+            }
+        }
+    }
+
+    private static string? ExtractGeminiSystemText(JsonObject? systemInstruction)
+    {
+        if (systemInstruction?["parts"] is not JsonArray parts)
+        {
+            return null;
+        }
+
+        var builder = new StringBuilder();
+        foreach (var partNode in parts)
+        {
+            if (partNode is JsonObject part
+                && part["text"] is JsonValue text
+                && text.GetValueKind() == JsonValueKind.String)
+            {
+                if (builder.Length > 0)
+                {
+                    builder.Append('\n');
+                }
+
+                builder.Append(text.GetValue<string>());
+            }
+        }
+
+        return builder.Length > 0 ? builder.ToString() : null;
+    }
+
+    private static int CountGeminiUserTurns(JsonObject inner)
+    {
+        var count = 0;
+        if (inner["contents"] is JsonArray contents)
+        {
+            foreach (var contentNode in contents)
+            {
+                if (contentNode is JsonObject content
+                    && string.Equals(content["role"]?.GetValue<string>(), "user", StringComparison.OrdinalIgnoreCase))
+                {
+                    count++;
+                }
+            }
+        }
+
+        return count;
     }
 
     /// <summary>

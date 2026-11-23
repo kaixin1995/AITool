@@ -168,7 +168,7 @@ public sealed class AiAssistantService
                     ManagedSource = site.ManagedSource,
                     AccountIdentity = target.AccountIdentity,
                     TargetPath = isGeminiRoute
-                        ? "/v1internal:generateContent"
+                        ? "/v1internal:streamGenerateContent?alt=sse"
                         : string.Equals(target.ProtocolType, "Responses", StringComparison.OrdinalIgnoreCase)
                             ? SiteEndpointPathResolver.ResolvePath(target.EndpointPathMode, "responses")
                             : null
@@ -284,6 +284,23 @@ public sealed class AiAssistantService
     public static (string Content, string? Reasoning) ExtractChatCompletionContent(string responseBody, string protocolType)
     {
         if (string.IsNullOrWhiteSpace(responseBody)) return (string.Empty, null);
+
+        // Gemini 上游统一走 alt=sse（指纹对齐）：SSE 形态先经协议层聚合为完整响应再提取。
+        if (string.Equals(protocolType, "Gemini", StringComparison.OrdinalIgnoreCase))
+        {
+            var trimmed = responseBody.AsSpan().TrimStart();
+            if (trimmed.StartsWith("data:", StringComparison.OrdinalIgnoreCase)
+                || trimmed.StartsWith("event:", StringComparison.OrdinalIgnoreCase))
+            {
+                var aggregated = AITool.Protocol.ProxyProtocolBridge.BuildAnthropicResponseFromGemini(responseBody, string.Empty);
+                if (!string.IsNullOrWhiteSpace(aggregated))
+                {
+                    return ExtractChatCompletionContent(aggregated, "Anthropic");
+                }
+
+                return (string.Empty, null);
+            }
+        }
 
         try
         {

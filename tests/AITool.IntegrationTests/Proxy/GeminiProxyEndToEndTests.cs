@@ -60,7 +60,7 @@ public sealed class GeminiProxyEndToEndTests
 
         // —— 上游请求断言 ——
         captured.Should().NotBeNull();
-        captured!.RequestUri!.AbsolutePath.Should().Be("/v1internal:generateContent", "Gemini 非流式走 v1internal 端点");
+        captured!.RequestUri!.AbsolutePath.Should().Be("/v1internal:streamGenerateContent", "Gemini 统一走 alt=sse 端点（指纹对齐官方 CLI）");
         captured.RequestUri.Host.Should().Be("daily-cloudcode-pa.googleapis.com");
         captured.Headers.Authorization?.Scheme.Should().Be("Bearer");
         captured.Headers.Authorization?.Parameter.Should().Be("ya29-upstream-token");
@@ -383,6 +383,42 @@ public sealed class GeminiProxyEndToEndTests
         messages.Should().Contain(message => message.Contains("partial", StringComparison.Ordinal));
         messages.Should().Contain(message => message.Contains("response.failed", StringComparison.Ordinal));
         messages.Should().NotContain(message => message.Contains("response.completed", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Chat_completions_nonstream_hits_sse_endpoint_and_aggregates()
+    {
+        // 指纹对齐：非流式客户端也走 streamGenerateContent?alt=sse（官方 CLI 唯一端点），本地聚合回完整 JSON。
+        const string geminiSse =
+            "data: {\"response\":{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"你好\"}]},\"finishReason\":\"STOP\"}]}}\n\n" +
+            "data: {\"response\":{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[]}}],\"usageMetadata\":{\"promptTokenCount\":30,\"cachedContentTokenCount\":6,\"candidatesTokenCount\":5}}}\n\n";
+        HttpRequestMessage? captured = null;
+        await using var factory = new GeminiProxyWebApplicationFactory(request =>
+        {
+            captured = request;
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(geminiSse, Encoding.UTF8, "text/event-stream")
+            };
+        });
+        using var client = factory.CreateClient();
+
+        using var response = await client.PostAsync(
+            "/v1/chat/completions",
+            new StringContent(
+                "{\"model\":\"auto\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":false}",
+                Encoding.UTF8,
+                "application/json"));
+        var body = await response.Content.ReadAsStringAsync();
+
+        response.StatusCode.Should().Be(HttpStatusCode.OK, body);
+        captured!.RequestUri!.AbsolutePath.Should().Be("/v1internal:streamGenerateContent", "非流式也统一走 alt=sse");
+        using var doc = System.Text.Json.JsonDocument.Parse(body);
+        var root = doc.RootElement;
+        root.GetProperty("object").GetString().Should().Be("chat.completion", "SSE 上游聚合为完整 JSON");
+        root.GetProperty("choices")[0].GetProperty("message").GetProperty("content").GetString().Should().Be("你好");
+        root.GetProperty("choices")[0].GetProperty("finish_reason").GetString().Should().Be("stop");
+        root.GetProperty("usage").GetProperty("prompt_tokens").GetInt32().Should().Be(24);
     }
 
     private sealed class StubNetworkTransport(Func<HttpRequestMessage, HttpResponseMessage> responder) : INetworkTransport
