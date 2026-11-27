@@ -207,6 +207,33 @@ public static partial class ClientEmulationEngine
         }
     }
 
+    /// <summary>
+    /// 统一解析有效客户端预设：Codex OAuth 托管站点默认使用桌面端（CodexCli），
+    /// Google OAuth 托管站点使用官方 CLI（Antigravity）；显式手动配置优先。
+    /// </summary>
+    public static string ResolveEffectivePreset(string? emulation, string? protocolType, string? managedSource)
+    {
+        if (string.Equals(managedSource, "Google", StringComparison.OrdinalIgnoreCase))
+        {
+            return ClientEmulationConstants.Antigravity;
+        }
+
+        var normalized = ClientEmulationConstants.Normalize(emulation);
+        if (!string.Equals(normalized, ClientEmulationConstants.None, StringComparison.OrdinalIgnoreCase))
+        {
+            return normalized;
+        }
+
+        if (string.Equals(managedSource, "Codex", StringComparison.OrdinalIgnoreCase))
+        {
+            return ClientEmulationConstants.CodexCli;
+        }
+
+        return string.Equals(protocolType, "Gemini", StringComparison.OrdinalIgnoreCase)
+            ? ClientEmulationConstants.Antigravity
+            : ClientEmulationConstants.None;
+    }
+
     public static Dictionary<string, string> AntigravityCliHeaders() => new(StringComparer.OrdinalIgnoreCase)
     {
         ["User-Agent"] = GoogleAccountKinds.AntigravityUserAgent,

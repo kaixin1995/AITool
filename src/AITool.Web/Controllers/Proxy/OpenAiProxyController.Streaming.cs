@@ -43,6 +43,7 @@ public sealed partial class OpenAiProxyController
         var mergedUsage = new ResponsesUsageAccumulator();
         var receivedDoneEvent = false;
         var receivedErrorEvent = false;
+        var outputCollector = new ResponsesWsOutputCollector();
 
         async Task FlushSseBlockAsync(CancellationToken token)
         {
@@ -100,9 +101,9 @@ public sealed partial class OpenAiProxyController
                         : ExtractWebSocketJsonPayloadsFromSseText(responsePayload);
                     foreach (var convertedPayload in responsePayloads)
                     {
-                        if (TryExtractResponsesCompletedOutput(convertedPayload, out var outputJson))
+                        if (outputCollector.Observe(convertedPayload, out var outputJson))
                         {
-                            // 保存 response.completed 的 output，供下一轮 response.append 合并上下文。
+                            // 保存完整 output（若上游 response.completed.output 为空，则由 output_item.done / delta 重建）。
                             completedOutputJson = outputJson;
                             receivedDoneEvent = true;
                         }
@@ -143,7 +144,7 @@ public sealed partial class OpenAiProxyController
         {
             foreach (var payload in ExtractWebSocketJsonPayloadsFromSseText(ProxyProtocolBridge.FlushChatResponsesCompletion(responsesState)))
             {
-                if (TryExtractResponsesCompletedOutput(payload, out var outputJson)) { completedOutputJson = outputJson; receivedDoneEvent = true; }
+                if (outputCollector.Observe(payload, out var outputJson)) { completedOutputJson = outputJson; receivedDoneEvent = true; }
                 await CommitReferenceOutputAsync(payload, cancellationToken);
                 await SendWebSocketJsonPayloadAsync(webSocket, payload, cancellationToken);
                 if (responseBuilder.Length < ProxyForwardConstants.MaxStreamBodyCaptureChars) responseBuilder.AppendLine(payload);
@@ -852,6 +853,7 @@ public sealed partial class OpenAiProxyController
         {
             Model = modelName
         };
+        ProxyProtocolBridge.ConfigureChatReverseToolNames(responsesState, forwardRequest.RequestBody);
 
         async Task WriteChunkAsync(string chunk, CancellationToken token)
         {

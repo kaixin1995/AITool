@@ -107,10 +107,8 @@ public sealed class AiAssistantService
         }
 
         var isAntigravity = ProxyProtocolBridge.IsAntigravityTarget(target.BaseUrl);
-        var effectiveEmulation = !string.IsNullOrWhiteSpace(target.ClientEmulation)
-            && !string.Equals(Domain.Sites.ClientEmulationConstants.None, target.ClientEmulation, StringComparison.OrdinalIgnoreCase)
-            ? target.ClientEmulation
-            : (isGeminiRoute ? Domain.Sites.ClientEmulationConstants.Antigravity : Domain.Sites.ClientEmulationConstants.None);
+        var effectiveEmulation = ClientEmulationEngine.ResolveEffectivePreset(
+            target.ClientEmulation, target.ProtocolType, target.ManagedSource);
 
         var forwardHeaders = ClientEmulationEngine.ResolveHeaders(
             effectiveEmulation,

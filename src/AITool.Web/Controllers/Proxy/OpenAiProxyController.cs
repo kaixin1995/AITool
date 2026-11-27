@@ -475,7 +475,7 @@ public sealed partial class OpenAiProxyController : ControllerBase
             requestBody: requestBody,
             preparedClientRequestBody: requestBody,
             requestPath: "/v1/chat/completions",
-            responseFactory: static (result, actualProtocolType, modelName) =>
+            responseFactory: (result, actualProtocolType, modelName) =>
                 ProxyProtocolBridge.AdaptResponseBodyForClient(
                     "OpenAI",
                     actualProtocolType,
@@ -484,7 +484,8 @@ public sealed partial class OpenAiProxyController : ControllerBase
                     modelName,
                     result.InputTokens,
                     result.CachedTokens,
-                    result.OutputTokens),
+                    result.OutputTokens,
+                    requestBody),
             streamingBridgeFactory: static (controller, forwardRequest, modelName, cancellationToken) =>
                 string.Equals(forwardRequest.ProtocolType, "Anthropic", StringComparison.OrdinalIgnoreCase)
                     ? controller.ForwardAnthropicStreamAsOpenAiAsync(forwardRequest, modelName, cancellationToken)
@@ -524,7 +525,7 @@ public sealed partial class OpenAiProxyController : ControllerBase
             requestBody: requestBody,
             preparedClientRequestBody: requestBody,
             requestPath: "/v1/embeddings",
-            responseFactory: static (result, actualProtocolType, modelName) =>
+            responseFactory: (result, actualProtocolType, modelName) =>
                 ProxyProtocolBridge.AdaptResponseBodyForClient(
                     "OpenAI",
                     actualProtocolType,
@@ -533,7 +534,8 @@ public sealed partial class OpenAiProxyController : ControllerBase
                     modelName,
                     result.InputTokens,
                     result.CachedTokens,
-                    result.OutputTokens),
+                    result.OutputTokens,
+                    requestBody),
             streamingBridgeFactory: null,
             cancellationToken: cancellationToken,
             allowStreaming: false,
@@ -607,7 +609,11 @@ public sealed partial class OpenAiProxyController : ControllerBase
             return Unauthorized(new { error = new { message = "访问密钥无效或缺失，请在请求头中携带有效的 Authorization Bearer 令牌", type = "authentication_error", code = "invalid_access_key" } });
         }
 
-        var isolationContext = AccountSessionIsolationService.Capture(accessKey.Id.ToString("D"), Request.Headers, requestBody);
+        var isolationContext = AccountSessionIsolationService.Capture(
+            accessKey.Id.ToString("D"),
+            Request.Headers,
+            requestBody,
+            SessionAffinityService.TryResolveConversationKey(Request, modelName, requestBody));
         var requestSource = ResolveRequestSource(Request);
         var runtimeSettings = await _metadataCache.GetRuntimeSettingsAsync(cancellationToken);
         var traceId = TryCreateDeveloperTraceSafely(runtimeSettings, requestSource, routeLabel, modelName, requestBody);

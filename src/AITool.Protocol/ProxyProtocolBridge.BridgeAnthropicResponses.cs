@@ -26,6 +26,7 @@ public static partial class ProxyProtocolBridge
     {
         var input = new JsonArray();
         string? instructions = null;
+        var (toolNameForwardMap, _) = BuildResponsesToolNameMaps(ExtractAnthropicToolNames(rootNode));
 
         var systemNode = rootNode["system"];
         if (systemNode is not null)
@@ -39,6 +40,7 @@ public static partial class ProxyProtocolBridge
 
         if (rootNode["messages"] is JsonArray srcMessages)
         {
+            var pendingToolUseIds = new List<string>();
             foreach (var msg in srcMessages)
             {
                 if (msg is not JsonObject msgObj)
@@ -63,8 +65,9 @@ public static partial class ProxyProtocolBridge
                     continue;
                 }
 
-                if (msgObj["content"] is not JsonArray blocks)
+                if (msgObj["content"] is not JsonArray rawBlocks)
                 {
+                    pendingToolUseIds.Clear();
                     // 字符串 content：user/assistant 纯文本各生成一个 message 输出项。
                     var plainText = msgObj["content"] is JsonValue textValue && textValue.TryGetValue<string>(out var s)
                         ? s
@@ -83,6 +86,11 @@ public static partial class ProxyProtocolBridge
 
                     continue;
                 }
+
+                var blocks = string.Equals(role, "user", StringComparison.OrdinalIgnoreCase) && pendingToolUseIds.Count > 0
+                    ? AlignAnthropicToolResults(rawBlocks, pendingToolUseIds)
+                    : rawBlocks;
+                pendingToolUseIds.Clear();
 
                 // 内容块按到达顺序转换；文本累积成 message 输出项，工具调用紧跟其后作为顶层 item。
                 var pendingParts = new JsonArray();
@@ -134,54 +142,176 @@ public static partial class ProxyProtocolBridge
                     }
                     else if (type == "image")
                         throw new ProtocolConversionException("Unsupported Anthropic image source.");
-                    else if (type == "document" && blockObj["source"] is JsonObject docSrc
-                             && string.Equals(docSrc["type"]?.GetValue<string>(), "base64", StringComparison.OrdinalIgnoreCase))
+                    else if (type == "document" && blockObj["source"] is JsonObject docSrc)
                     {
-                        // Responses 的 input_file 承载 Anthropic document 的 base64 内容。
-                        var mediaType = docSrc["media_type"]?.GetValue<string>() ?? "application/pdf";
-                        var data = docSrc["data"]?.GetValue<string>() ?? string.Empty;
-                        var fileItem = new JsonObject
+                        var docSourceType = docSrc["type"]?.GetValue<string>();
+                        var docTitle = blockObj["title"]?.GetValue<string>();
+                        if (string.Equals(docSourceType, "base64", StringComparison.OrdinalIgnoreCase))
                         {
-                            ["type"] = "input_file",
-                            ["file_data"] = $"data:{mediaType};base64,{data}"
-                        };
-                        var title = blockObj["title"]?.GetValue<string>();
-                        if (!string.IsNullOrWhiteSpace(title))
-                        {
-                            fileItem["filename"] = title;
-                        }
+                            // Responses 的 input_file 承载 Anthropic document 的 base64 内容。
+                            var mediaType = docSrc["media_type"]?.GetValue<string>() ?? "application/pdf";
+                            var data = docSrc["data"]?.GetValue<string>() ?? string.Empty;
+                            var fileItem = new JsonObject
+                            {
+                                ["type"] = "input_file",
+                                ["file_data"] = $"data:{mediaType};base64,{data}"
+                            };
+                            if (!string.IsNullOrWhiteSpace(docTitle))
+                            {
+                                fileItem["filename"] = docTitle;
+                            }
 
-                        pendingParts.Add(fileItem);
+                            pendingParts.Add(fileItem);
+                        }
+                        else if (string.Equals(docSourceType, "url", StringComparison.OrdinalIgnoreCase)
+                                 && docSrc["url"]?.GetValue<string>() is { Length: > 0 } docUrl)
+                        {
+                            var fileItem = new JsonObject
+                            {
+                                ["type"] = "input_file",
+                                ["file_url"] = docUrl
+                            };
+                            if (!string.IsNullOrWhiteSpace(docTitle))
+                            {
+                                fileItem["filename"] = docTitle;
+                            }
+
+                            pendingParts.Add(fileItem);
+                        }
+                        else if (string.Equals(docSourceType, "text", StringComparison.OrdinalIgnoreCase))
+                        {
+                            // Claude Code 内联纯文本文档：保留文本正文而非抛 400 中断会话。
+                            var docText = docSrc["data"]?.GetValue<string>() ?? docSrc["text"]?.GetValue<string>() ?? string.Empty;
+                            var formatted = !string.IsNullOrWhiteSpace(docTitle)
+                                ? $"[document: {docTitle}]\n{docText}"
+                                : docText;
+                            if (!string.IsNullOrEmpty(formatted))
+                            {
+                                pendingParts.Add(new JsonObject
+                                {
+                                    ["type"] = string.Equals(role, "assistant", StringComparison.OrdinalIgnoreCase) ? "output_text" : "input_text",
+                                    ["text"] = formatted
+                                });
+                            }
+                        }
+                        else if (string.Equals(docSourceType, "content", StringComparison.OrdinalIgnoreCase))
+                        {
+                            var contentNode = docSrc["content"];
+                            if (contentNode is JsonValue scalar && scalar.TryGetValue<string>(out var scalarText) && !string.IsNullOrEmpty(scalarText))
+                            {
+                                pendingParts.Add(new JsonObject
+                                {
+                                    ["type"] = string.Equals(role, "assistant", StringComparison.OrdinalIgnoreCase) ? "output_text" : "input_text",
+                                    ["text"] = scalarText
+                                });
+                            }
+                            else if (contentNode is JsonArray docBlocks)
+                            {
+                                foreach (var subBlock in docBlocks.OfType<JsonObject>())
+                                {
+                                    var subType = subBlock["type"]?.GetValue<string>() ?? "";
+                                    if (subType == "text" && subBlock["text"]?.GetValue<string>() is { Length: > 0 } subText)
+                                    {
+                                        pendingParts.Add(new JsonObject
+                                        {
+                                            ["type"] = string.Equals(role, "assistant", StringComparison.OrdinalIgnoreCase) ? "output_text" : "input_text",
+                                            ["text"] = subText
+                                        });
+                                    }
+                                    else if (subType == "image" && subBlock["source"] is JsonObject subImgSrc)
+                                    {
+                                        var subImgType = subImgSrc["type"]?.ToString();
+                                        var subImgMedia = subImgSrc["media_type"]?.GetValue<string>() ?? "image/png";
+                                        var subImgData = subImgSrc["data"]?.GetValue<string>() ?? string.Empty;
+                                        var subUrl = subImgType == "url"
+                                            ? subImgSrc["url"]?.GetValue<string>()
+                                            : subImgType == "base64" && !string.IsNullOrEmpty(subImgData) ? $"data:{subImgMedia};base64,{subImgData}" : null;
+                                        if (!string.IsNullOrWhiteSpace(subUrl))
+                                        {
+                                            pendingParts.Add(new JsonObject { ["type"] = "input_image", ["image_url"] = subUrl });
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        else
+                        {
+                            throw new ProtocolConversionException("Unsupported Anthropic document source.");
+                        }
                     }
                     else if (type == "document")
                         throw new ProtocolConversionException("Unsupported Anthropic document source.");
-                    else if (type == "tool_result")
+                    else if (type == "compaction")
                     {
-                        // Responses has no is_error flag; preserve its meaning in the result text.
-                        var toolOutput = SerializeAnthropicToolResultContent(blockObj["content"]);
-                        if (blockObj["is_error"]?.GetValue<bool>() == true) toolOutput = "[Tool execution error]\n" + toolOutput;
+                        var compactText = blockObj["content"]?.GetValue<string>();
+                        if (!string.IsNullOrEmpty(compactText))
+                        {
+                            pendingParts.Add(new JsonObject
+                            {
+                                ["type"] = string.Equals(role, "assistant", StringComparison.OrdinalIgnoreCase) ? "output_text" : "input_text",
+                                ["text"] = compactText
+                            });
+                        }
+                    }
+                    else if (type is "tool_result" or "mcp_tool_result")
+                    {
+                        // Responses 的 function_call_output.output 同时支持字符串与多模态数组（input_text/input_image/input_file），
+                        // 保留图片、PDF、tool_reference（ToolSearch）等工具结果，避免工具调用后整条历史崩溃。
+                        var toolOutput = BuildResponsesToolResultOutput(
+                            blockObj["content"],
+                            blockObj["is_error"]?.GetValue<bool>() == true);
                         // tool_result 是顶层 function_call_output item，必须先落盘累积的文本。
                         FlushPendingMessageItem(input, ref pendingParts, role);
-                        input.Add(new JsonObject
+                        var rawToolUseId = blockObj["tool_use_id"]?.GetValue<string>() ?? string.Empty;
+                        if (string.IsNullOrWhiteSpace(rawToolUseId))
                         {
-                            ["type"] = "function_call_output",
-                            ["call_id"] = blockObj["tool_use_id"]?.DeepClone() ?? string.Empty,
-                            ["output"] = toolOutput
-                        });
+                            var fallbackText = toolOutput is JsonValue jv && jv.TryGetValue<string>(out var ts)
+                                ? ts
+                                : toolOutput.ToJsonString();
+                            pendingParts.Add(new JsonObject
+                            {
+                                ["type"] = "input_text",
+                                ["text"] = $"Tool output:\n{(string.IsNullOrWhiteSpace(fallbackText) ? "(empty)" : fallbackText)}"
+                            });
+                        }
+                        else
+                        {
+                            input.Add(new JsonObject
+                            {
+                                ["type"] = "function_call_output",
+                                ["call_id"] = ShortenCodexCallId(rawToolUseId),
+                                ["output"] = toolOutput
+                            });
+                        }
                     }
-                    else if (type == "tool_use")
+                    else if (type is "tool_use" or "mcp_tool_use")
                     {
                         // assistant 的 tool_use 是顶层 function_call item；thinking 历史块无对应物，丢弃
                         // （与经 Chat 中转的旧路径行为一致，签名信息无法在请求方向重建）。
                         FlushPendingMessageItem(input, ref pendingParts, role);
-                        var callId = blockObj["id"]?.GetValue<string>();
+                        var rawCallId = blockObj["id"]?.GetValue<string>();
+                        if (!string.IsNullOrWhiteSpace(rawCallId))
+                        {
+                            pendingToolUseIds.Add(rawCallId);
+                        }
+                        var callId = string.IsNullOrWhiteSpace(rawCallId)
+                            ? $"call_{Guid.NewGuid():N}"
+                            : ShortenCodexCallId(rawCallId);
+                        var rawToolName = blockObj["name"]?.GetValue<string>() ?? string.Empty;
+                        var inputNode = blockObj["input"];
+                        var argumentsJson = inputNode is null
+                            ? "{}"
+                            : inputNode is JsonValue iv && iv.TryGetValue<string>(out var rawStrInput)
+                                ? (string.IsNullOrWhiteSpace(rawStrInput) ? "{}" : rawStrInput)
+                                : inputNode.ToJsonString();
+                        if (string.IsNullOrWhiteSpace(argumentsJson)) argumentsJson = "{}";
                         input.Add(new JsonObject
                         {
                             ["type"] = "function_call",
                             ["id"] = $"fc_{Guid.NewGuid():N}",
-                            ["call_id"] = string.IsNullOrWhiteSpace(callId) ? $"call_{Guid.NewGuid():N}" : callId,
-                            ["name"] = blockObj["name"]?.DeepClone() ?? string.Empty,
-                            ["arguments"] = blockObj["input"] is null ? "{}" : blockObj["input"]!.ToJsonString()
+                            ["call_id"] = callId,
+                            ["name"] = string.IsNullOrEmpty(rawToolName) ? string.Empty : MapShortToolName(rawToolName, toolNameForwardMap),
+                            ["arguments"] = argumentsJson
                         });
                     }
                 }
@@ -211,14 +341,57 @@ public static partial class ProxyProtocolBridge
         CopyNodeIfPresent(rootNode, payload, "temperature");
         CopyNodeIfPresent(rootNode, payload, "top_p");
 
+        if (rootNode["speed"] is JsonValue speedVal
+            && speedVal.TryGetValue<string>(out var speedStr)
+            && string.Equals(speedStr.Trim(), "fast", StringComparison.OrdinalIgnoreCase))
+        {
+            payload["service_tier"] = "priority";
+        }
+        else if (rootNode["service_tier"] is JsonValue tierVal
+                 && tierVal.TryGetValue<string>(out var tierStr)
+                 && !string.IsNullOrWhiteSpace(tierStr))
+        {
+            payload["service_tier"] = string.Equals(tierStr.Trim(), "fast", StringComparison.OrdinalIgnoreCase)
+                ? "priority"
+                : tierStr.Trim();
+        }
+
         var effort = ResolveEffortFromAnthropicThinking(rootNode);
         if (!string.IsNullOrEmpty(effort))
         {
             payload["reasoning"] = new JsonObject { ["effort"] = effort };
         }
 
-        ConvertAnthropicToolsToResponses(rootNode, payload);
-        ConvertAnthropicToolChoiceToResponses(rootNode, payload);
+        if (rootNode["output_config"]?["format"] is JsonObject outputFormat
+            && string.Equals(outputFormat["type"]?.GetValue<string>(), "json_schema", StringComparison.OrdinalIgnoreCase)
+            && outputFormat["schema"] is JsonObject schemaObj)
+        {
+            var formatName = outputFormat["name"]?.GetValue<string>();
+            if (string.IsNullOrWhiteSpace(formatName))
+            {
+                formatName = "cli_proxy_structured_output";
+            }
+
+            var strict = !(outputFormat["strict"] is JsonValue sv && sv.TryGetValue<bool>(out var sb) && !sb);
+            if (strict && SchemaMissesRequired(schemaObj))
+            {
+                strict = false;
+            }
+
+            payload["text"] = new JsonObject
+            {
+                ["format"] = new JsonObject
+                {
+                    ["type"] = "json_schema",
+                    ["name"] = formatName,
+                    ["strict"] = strict,
+                    ["schema"] = schemaObj.DeepClone()
+                }
+            };
+        }
+
+        ConvertAnthropicToolsToResponses(rootNode, payload, toolNameForwardMap);
+        ConvertAnthropicToolChoiceToResponses(rootNode, payload, toolNameForwardMap);
 
         return payload.ToJsonString();
     }
@@ -472,6 +645,15 @@ public static partial class ProxyProtocolBridge
     /// 顶层 status=failed/cancelled 或携带 error 对象时视为失败，返回空串交由调用层 fallback。
     /// </summary>
     public static string BuildAnthropicResponseFromResponses(string responseBody, string modelName, int inputTokens, int cachedTokens, int outputTokens)
+        => BuildAnthropicResponseFromResponses(responseBody, modelName, inputTokens, cachedTokens, outputTokens, reverseToolNames: null);
+
+    internal static string BuildAnthropicResponseFromResponses(
+        string responseBody,
+        string modelName,
+        int inputTokens,
+        int cachedTokens,
+        int outputTokens,
+        IReadOnlyDictionary<string, string>? reverseToolNames)
     {
         try
         {
@@ -543,35 +725,55 @@ public static partial class ProxyProtocolBridge
                     }
                     // Responses 的 reasoning 输出项 → thinking block（无签名，仅客户端展示；
                     // 客户端回传时请求方向按无桥接容器处理直接丢弃，不会构造非法签名块）。
-                    var summary = item["summary"] as JsonArray;
-                    var summaryText = summary is null
-                        ? string.Empty
-                        : string.Concat(summary.OfType<JsonObject>()
+                    var summaryText = string.Concat(
+                        ((item["summary"] as JsonArray)?.OfType<JsonObject>() ?? [])
                             .Select(p => p["text"]?.GetValue<string>() ?? string.Empty));
+                    if (string.IsNullOrWhiteSpace(summaryText))
+                    {
+                        summaryText = string.Concat(
+                            ((item["content"] as JsonArray)?.OfType<JsonObject>() ?? [])
+                                .Select(p => p["text"]?.GetValue<string>() ?? string.Empty));
+                    }
                     if (!string.IsNullOrWhiteSpace(summaryText))
                     {
                         content.Add(new JsonObject { ["type"] = "thinking", ["thinking"] = summaryText });
                     }
                 }
-                else if (type == "function_call")
+                else if (type is "function_call" or "custom_tool_call")
                 {
                     hasToolUse = true;
-                    JsonNode? toolInput;
-                    var arguments = item["arguments"]?.GetValue<string>() ?? "{}";
-                    try
+                    JsonObject toolInput;
+                    if (type == "custom_tool_call")
                     {
-                        toolInput = JsonNode.Parse(arguments);
+                        var customInput = item["input"] is JsonValue inputVal && inputVal.TryGetValue<string>(out var rawInput)
+                            ? rawInput
+                            : item["input"]?.ToJsonString() ?? string.Empty;
+                        toolInput = new JsonObject { ["input"] = customInput };
                     }
-                    catch
+                    else
                     {
-                        toolInput = arguments;
+                        var arguments = item["arguments"]?.GetValue<string>() ?? "{}";
+                        if (string.IsNullOrWhiteSpace(arguments)) arguments = "{}";
+                        try
+                        {
+                            toolInput = JsonNode.Parse(arguments) as JsonObject ?? new JsonObject();
+                        }
+                        catch
+                        {
+                            toolInput = new JsonObject();
+                        }
                     }
+
+                    var rawName = item["name"]?.GetValue<string>() ?? string.Empty;
+                    var restoredName = reverseToolNames is not null && reverseToolNames.TryGetValue(rawName, out var origName)
+                        ? origName
+                        : rawName;
 
                     content.Add(new JsonObject
                     {
                         ["type"] = "tool_use",
-                        ["id"] = item["call_id"]?.DeepClone() ?? $"toolu_{Guid.NewGuid():N}",
-                        ["name"] = item["name"]?.DeepClone() ?? string.Empty,
+                        ["id"] = SanitizeAnthropicToolUseId(item["call_id"]?.GetValue<string>()),
+                        ["name"] = restoredName,
                         ["input"] = toolInput
                     });
                 }
@@ -633,6 +835,15 @@ public static partial class ProxyProtocolBridge
     /// 优先取 response.completed 携带的完整 response 对象；缺失时返回空串。
     /// </summary>
     public static string BuildAnthropicStreamFromResponses(string sseBody, string modelName, int inputTokens, int cachedTokens, int outputTokens)
+        => BuildAnthropicStreamFromResponses(sseBody, modelName, inputTokens, cachedTokens, outputTokens, reverseToolNames: null);
+
+    internal static string BuildAnthropicStreamFromResponses(
+        string sseBody,
+        string modelName,
+        int inputTokens,
+        int cachedTokens,
+        int outputTokens,
+        IReadOnlyDictionary<string, string>? reverseToolNames)
     {
         try
         {
@@ -641,6 +852,16 @@ public static partial class ProxyProtocolBridge
             string currentEvent = string.Empty;
             var dataLines = new List<string>();
             JsonObject? completedResponse = null;
+            var completedItems = new SortedDictionary<int, JsonObject>();
+
+            void CaptureDoneItem(JsonNode? node)
+            {
+                if (node is not JsonObject obj) return;
+                if (obj["item"] is JsonObject item && obj["output_index"] is JsonValue oi && oi.TryGetValue<int>(out var idx) && idx >= 0)
+                {
+                    completedItems[idx] = (JsonObject)item.DeepClone();
+                }
+            }
 
             void FlushEvent()
             {
@@ -668,10 +889,15 @@ public static partial class ProxyProtocolBridge
                     var eventType = !string.IsNullOrWhiteSpace(currentEvent)
                         ? currentEvent
                         : node["type"]?.GetValue<string>() ?? string.Empty;
-                    if (string.Equals(eventType, "response.completed", StringComparison.OrdinalIgnoreCase)
+                    if (string.Equals(eventType, "response.output_item.done", StringComparison.OrdinalIgnoreCase))
+                    {
+                        CaptureDoneItem(node);
+                    }
+                    else if ((string.Equals(eventType, "response.completed", StringComparison.OrdinalIgnoreCase)
+                            || string.Equals(eventType, "response.incomplete", StringComparison.OrdinalIgnoreCase))
                         && node["response"] is JsonObject response)
                     {
-                        completedResponse = response;
+                        completedResponse = (JsonObject)response.DeepClone();
                     }
                 }
                 catch
@@ -717,7 +943,14 @@ public static partial class ProxyProtocolBridge
                 return string.Empty;
             }
 
-            var anthropicBody = BuildAnthropicResponseFromResponses(completedResponse.ToJsonString(), modelName, inputTokens, cachedTokens, outputTokens);
+            if ((completedResponse["output"] is not JsonArray arr || arr.Count == 0) && completedItems.Count > 0)
+            {
+                var rebuilt = new JsonArray();
+                foreach (var entry in completedItems.Values) rebuilt.Add(entry.DeepClone());
+                completedResponse["output"] = rebuilt;
+            }
+
+            var anthropicBody = BuildAnthropicResponseFromResponses(completedResponse.ToJsonString(), modelName, inputTokens, cachedTokens, outputTokens, reverseToolNames);
             if (string.IsNullOrEmpty(anthropicBody))
             {
                 return string.Empty;
@@ -749,6 +982,20 @@ public static partial class ProxyProtocolBridge
         public bool Failed { get; set; }
         /// <summary>按 Responses output_index 保存输出项与 Anthropic 内容块索引的映射。</summary>
         public Dictionary<int, ResponsesOutputItemState> Items { get; } = [];
+        /// <summary>已收到流式参数/输入增量的工具调用 output_index，防止 .done 重复补写。</summary>
+        public HashSet<int> ToolCallsWithDelta { get; } = [];
+        /// <summary>custom_tool_call 流式原始 input 累积缓冲区（统一在 done 包装为 JSON 对象）。</summary>
+        public Dictionary<int, StringBuilder> CustomToolInputs { get; } = [];
+        /// <summary>缩短工具名（<=64 字符）→ 客户端原始工具名映射。</summary>
+        public Dictionary<string, string> ReverseToolNames { get; } = new(StringComparer.Ordinal);
+        /// <summary>是否已发出过无键文本增量，防止 output_text.done 重复。</summary>
+        public bool HasTextDelta { get; set; }
+        /// <summary>是否已发出过无键推理文本增量，防止 reasoning_summary_text.done 重复。</summary>
+        public bool HasReasoningDelta { get; set; }
+        /// <summary>当前未关闭的工具调用 output_index；为保证 Anthropic SSE 块严格顺序，并发事件暂存队列。</summary>
+        internal int? ActiveToolOutputIndex { get; set; }
+        internal Queue<(string EventName, string PayloadJson)> DeferredEvents { get; } = new();
+        internal HashSet<int> EmittedOutputIndices { get; } = [];
     }
 
     /// <summary>
@@ -756,12 +1003,16 @@ public static partial class ProxyProtocolBridge
     /// </summary>
     public sealed class ResponsesOutputItemState
     {
-        /// <summary>输出项类型：message / reasoning / function_call。</summary>
+        /// <summary>输出项类型：message / reasoning / function_call / custom_tool_call。</summary>
         public string Kind { get; set; } = string.Empty;
         /// <summary>对应的 Anthropic 内容块索引；-1 表示尚未分配。</summary>
         public int BlockIndex { get; set; } = -1;
         /// <summary>内容块是否已关闭。</summary>
         public bool BlockClosed { get; set; }
+        /// <summary>该输出项是否已收到正文增量（逐项跟踪，避免多段 message 互相屏蔽）。</summary>
+        public bool HasTextDelta { get; set; }
+        /// <summary>该输出项是否已收到推理增量。</summary>
+        public bool HasReasoningDelta { get; set; }
     }
 
     /// <summary>
@@ -775,10 +1026,110 @@ public static partial class ProxyProtocolBridge
         var core = state.Core;
         if (state.Failed || core.ConversionFailed || state.Completed) return string.Empty;
 
-        try
+        static string ResolveEventName(string initialName, JsonElement root)
         {
-            using var doc = JsonDocument.Parse(payloadJson);
+            if (string.IsNullOrWhiteSpace(initialName)
+                && root.TryGetProperty("type", out var rootTypeEl)
+                && rootTypeEl.ValueKind == JsonValueKind.String)
+            {
+                return rootTypeEl.GetString() ?? string.Empty;
+            }
+            return initialName;
+        }
+
+        static string ExtractItemTextParts(JsonElement item)
+        {
+            if (!item.TryGetProperty("content", out var msgContent) || msgContent.ValueKind != JsonValueKind.Array)
+            {
+                return string.Empty;
+            }
+            return string.Concat(msgContent.EnumerateArray()
+                .Where(p => p.ValueKind == JsonValueKind.Object)
+                .Select(p =>
+                {
+                    var pt = p.TryGetProperty("type", out var tp) && tp.ValueKind == JsonValueKind.String ? tp.GetString() : "";
+                    if (string.Equals(pt, "refusal", StringComparison.OrdinalIgnoreCase))
+                        return p.TryGetProperty("refusal", out var rf) && rf.ValueKind == JsonValueKind.String
+                            ? rf.GetString() ?? ""
+                            : (p.TryGetProperty("text", out var rtx) && rtx.ValueKind == JsonValueKind.String ? rtx.GetString() ?? "" : "");
+                    return p.TryGetProperty("text", out var tx) && tx.ValueKind == JsonValueKind.String ? tx.GetString() ?? "" : "";
+                }));
+        }
+
+        static string ExtractReasoningTextParts(JsonElement item)
+        {
+            var sb = new StringBuilder();
+            if (item.TryGetProperty("summary", out var sumEl) && sumEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var p in sumEl.EnumerateArray())
+                {
+                    if (p.ValueKind == JsonValueKind.Object && p.TryGetProperty("text", out var pt) && pt.ValueKind == JsonValueKind.String)
+                    {
+                        sb.Append(pt.GetString());
+                    }
+                }
+            }
+            if (sb.Length == 0 && item.TryGetProperty("content", out var contEl) && contEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var p in contEl.EnumerateArray())
+                {
+                    if (p.ValueKind == JsonValueKind.Object && p.TryGetProperty("text", out var pt) && pt.ValueKind == JsonValueKind.String)
+                    {
+                        sb.Append(pt.GetString());
+                    }
+                }
+            }
+            return sb.ToString();
+        }
+
+        bool ShouldDeferForActiveTool(string evName, JsonElement root)
+        {
+            if (!state.ActiveToolOutputIndex.HasValue)
+            {
+                return false;
+            }
+
+            if (string.Equals(evName, "response.failed", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(evName, "error", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(evName, "response.completed", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(evName, "response.incomplete", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            var activeIdx = state.ActiveToolOutputIndex.Value;
+            if (evName is "response.function_call_arguments.delta" or "response.function_call_arguments.done"
+                or "response.custom_tool_call_input.delta" or "response.custom_tool_call_input.done"
+                or "response.output_item.done")
+            {
+                var evIdx = root.TryGetProperty("output_index", out var oi) && oi.ValueKind == JsonValueKind.Number
+                    ? oi.GetInt32()
+                    : -1;
+                if (evIdx == activeIdx || (evIdx < 0 && evName != "response.output_item.done"))
+                {
+                    return false;
+                }
+                if (evName == "response.output_item.done"
+                    && root.TryGetProperty("item", out var itemEl) && itemEl.ValueKind == JsonValueKind.Object
+                    && itemEl.TryGetProperty("type", out var dt) && dt.ValueKind == JsonValueKind.String
+                    && dt.GetString() is "function_call" or "custom_tool_call"
+                    && evIdx < 0 && state.Items.ContainsKey(activeIdx))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        void ProcessSingleEvent(string evName, string evPayload, bool allowDefer)
+        {
+            if (state.Failed || core.ConversionFailed || state.Completed) return;
+
+            using var doc = JsonDocument.Parse(evPayload);
             var root = doc.RootElement;
+            evName = ResolveEventName(evName, root);
+
             var usage = root.TryGetProperty("usage", out var top) && top.ValueKind == JsonValueKind.Object ? top
                 : root.TryGetProperty("response", out var usageResponse) && usageResponse.ValueKind == JsonValueKind.Object
                     && usageResponse.TryGetProperty("usage", out var nested) && nested.ValueKind == JsonValueKind.Object ? nested : default;
@@ -798,8 +1149,23 @@ public static partial class ProxyProtocolBridge
                 if (state.Output.HasValue) core.OutputTokens = state.Output.Value;
             }
 
-            if (string.Equals(eventName, "response.created", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(eventName, "response.in_progress", StringComparison.OrdinalIgnoreCase))
+            if (allowDefer && ShouldDeferForActiveTool(evName, root))
+            {
+                state.DeferredEvents.Enqueue((evName, evPayload));
+                return;
+            }
+
+            if (string.Equals(evName, "response.failed", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(evName, "error", StringComparison.OrdinalIgnoreCase))
+            {
+                state.Failed = true;
+                state.ActiveToolOutputIndex = null;
+                state.DeferredEvents.Clear();
+                return;
+            }
+
+            if (string.Equals(evName, "response.created", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(evName, "response.in_progress", StringComparison.OrdinalIgnoreCase))
             {
                 if (root.TryGetProperty("response", out var responseEl) && responseEl.ValueKind == JsonValueKind.Object)
                 {
@@ -809,14 +1175,14 @@ public static partial class ProxyProtocolBridge
                     }
                 }
 
-                return string.Empty;
+                return;
             }
 
-            if (string.Equals(eventName, "response.output_item.added", StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(evName, "response.output_item.added", StringComparison.OrdinalIgnoreCase))
             {
                 if (!root.TryGetProperty("item", out var item) || item.ValueKind != JsonValueKind.Object)
                 {
-                    return string.Empty;
+                    return;
                 }
 
                 var outputIndex = root.TryGetProperty("output_index", out var oi) && oi.ValueKind == JsonValueKind.Number ? oi.GetInt32() : -1;
@@ -829,41 +1195,50 @@ public static partial class ProxyProtocolBridge
                     var blockIndex = EnsureTextBlockOpen(builder, core);
                     if (outputIndex >= 0)
                     {
-                        state.Items[outputIndex] = new ResponsesOutputItemState { Kind = "message", BlockIndex = blockIndex };
+                        state.Items[outputIndex] = new ResponsesOutputItemState { Kind = "message", BlockIndex = blockIndex, HasTextDelta = false };
+                        state.EmittedOutputIndices.Add(outputIndex);
                     }
                 }
                 else if (string.Equals(itemType, "reasoning", StringComparison.OrdinalIgnoreCase))
                 {
                     core.HadAnyContent = true;
+                    CloseTextBlockIfNeeded(builder, core);
                     var blockIndex = EnsureThinkingBlockOpen(builder, core);
                     if (outputIndex >= 0)
                     {
-                        state.Items[outputIndex] = new ResponsesOutputItemState { Kind = "reasoning", BlockIndex = blockIndex };
+                        state.Items[outputIndex] = new ResponsesOutputItemState { Kind = "reasoning", BlockIndex = blockIndex, HasReasoningDelta = false };
+                        state.EmittedOutputIndices.Add(outputIndex);
                     }
                 }
-                else if (string.Equals(itemType, "function_call", StringComparison.OrdinalIgnoreCase))
+                else if (string.Equals(itemType, "function_call", StringComparison.OrdinalIgnoreCase)
+                         || string.Equals(itemType, "custom_tool_call", StringComparison.OrdinalIgnoreCase))
                 {
                     core.HadAnyContent = true;
                     CloseThinkingBlockIfNeeded(builder, core);
                     CloseTextBlockIfNeeded(builder, core);
 
+                    var isCustom = string.Equals(itemType, "custom_tool_call", StringComparison.OrdinalIgnoreCase);
                     var callId = item.TryGetProperty("call_id", out var cid) && cid.ValueKind == JsonValueKind.String ? cid.GetString() ?? "" : "";
-                    var name = item.TryGetProperty("name", out var n) && n.ValueKind == JsonValueKind.String ? n.GetString() ?? "" : "";
+                    var rawName = item.TryGetProperty("name", out var n) && n.ValueKind == JsonValueKind.String ? n.GetString() ?? "" : "";
+                    var name = state.ReverseToolNames.TryGetValue(rawName, out var origName) ? origName : rawName;
                     if (outputIndex < 0)
                     {
                         outputIndex = core.ToolCalls.Count;
                     }
 
                     var blockIndex = core.NextContentIndex++;
+                    var sanitizedId = SanitizeAnthropicToolUseId(callId);
                     core.ToolCalls[outputIndex] = new AnthropicToolCallBlockState
                     {
                         ContentIndex = blockIndex,
-                        ToolUseId = string.IsNullOrWhiteSpace(callId) ? $"toolu_{Guid.NewGuid():N}" : callId,
+                        ToolUseId = sanitizedId,
                         Name = name,
                         Started = true,
                         Closed = false
                     };
-                    state.Items[outputIndex] = new ResponsesOutputItemState { Kind = "function_call", BlockIndex = blockIndex };
+                    state.Items[outputIndex] = new ResponsesOutputItemState { Kind = isCustom ? "custom_tool_call" : "function_call", BlockIndex = blockIndex };
+                    state.EmittedOutputIndices.Add(outputIndex);
+                    state.ActiveToolOutputIndex = outputIndex;
 
                     AppendSseEvent(builder, "content_block_start", new JsonObject
                     {
@@ -872,68 +1247,130 @@ public static partial class ProxyProtocolBridge
                         ["content_block"] = new JsonObject
                         {
                             ["type"] = "tool_use",
-                            ["id"] = core.ToolCalls[outputIndex].ToolUseId,
+                            ["id"] = sanitizedId,
                             ["name"] = name,
                             ["input"] = new JsonObject()
                         }
                     });
                 }
 
-                return builder.ToString();
+                return;
             }
 
-            if (string.Equals(eventName, "response.output_text.delta", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(eventName, "response.refusal.delta", StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(evName, "response.output_text.delta", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(evName, "response.refusal.delta", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(evName, "response.output_text.done", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(evName, "response.refusal.done", StringComparison.OrdinalIgnoreCase))
             {
-                var deltaText = root.TryGetProperty("delta", out var d) && d.ValueKind == JsonValueKind.String ? d.GetString() ?? "" : "";
+                var isDone = evName.EndsWith(".done", StringComparison.OrdinalIgnoreCase);
+                var outputIndex = root.TryGetProperty("output_index", out var oi) && oi.ValueKind == JsonValueKind.Number ? oi.GetInt32() : -1;
+                var itemHasDelta = outputIndex >= 0 && state.Items.TryGetValue(outputIndex, out var existingMsgState)
+                    ? existingMsgState.HasTextDelta
+                    : state.HasTextDelta;
+                if (isDone && itemHasDelta)
+                {
+                    return;
+                }
+
+                var deltaText = isDone
+                    ? (root.TryGetProperty("text", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString()
+                        : root.TryGetProperty("refusal", out var rf) && rf.ValueKind == JsonValueKind.String ? rf.GetString() : "") ?? ""
+                    : (root.TryGetProperty("delta", out var d) && d.ValueKind == JsonValueKind.String ? d.GetString() ?? "" : "");
                 if (string.IsNullOrEmpty(deltaText))
                 {
-                    return string.Empty;
+                    return;
                 }
 
                 core.HadAnyContent = true;
                 CloseThinkingBlockIfNeeded(builder, core);
                 var textIndex = EnsureTextBlockOpen(builder, core);
+                if (outputIndex >= 0)
+                {
+                    if (!state.Items.TryGetValue(outputIndex, out var msgState))
+                    {
+                        msgState = new ResponsesOutputItemState { Kind = "message", BlockIndex = textIndex };
+                        state.Items[outputIndex] = msgState;
+                    }
+                    msgState.HasTextDelta = true;
+                    state.EmittedOutputIndices.Add(outputIndex);
+                }
+                else
+                {
+                    state.HasTextDelta = true;
+                }
+
                 AppendSseEvent(builder, "content_block_delta", new JsonObject
                 {
                     ["type"] = "content_block_delta",
                     ["index"] = textIndex,
                     ["delta"] = new JsonObject { ["type"] = "text_delta", ["text"] = deltaText }
                 });
-                return builder.ToString();
+                return;
             }
 
-            if (string.Equals(eventName, "response.reasoning_summary_text.delta", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(eventName, "response.reasoning_text.delta", StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(evName, "response.reasoning_summary_text.delta", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(evName, "response.reasoning_text.delta", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(evName, "response.reasoning_summary_text.done", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(evName, "response.reasoning_text.done", StringComparison.OrdinalIgnoreCase))
             {
-                var deltaText = root.TryGetProperty("delta", out var d) && d.ValueKind == JsonValueKind.String ? d.GetString() ?? "" : "";
+                var isDone = evName.EndsWith(".done", StringComparison.OrdinalIgnoreCase);
+                var outputIndex = root.TryGetProperty("output_index", out var oi) && oi.ValueKind == JsonValueKind.Number ? oi.GetInt32() : -1;
+                var itemHasDelta = outputIndex >= 0 && state.Items.TryGetValue(outputIndex, out var existingReasonState)
+                    ? existingReasonState.HasReasoningDelta
+                    : state.HasReasoningDelta;
+                if (isDone && itemHasDelta)
+                {
+                    return;
+                }
+
+                var deltaText = isDone
+                    ? (root.TryGetProperty("text", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString() ?? "" : "")
+                    : (root.TryGetProperty("delta", out var d) && d.ValueKind == JsonValueKind.String ? d.GetString() ?? "" : "");
                 if (string.IsNullOrEmpty(deltaText))
                 {
-                    return string.Empty;
+                    return;
                 }
 
                 core.HadAnyContent = true;
+                CloseTextBlockIfNeeded(builder, core);
                 var thinkingIndex = EnsureThinkingBlockOpen(builder, core);
+                if (outputIndex >= 0)
+                {
+                    if (!state.Items.TryGetValue(outputIndex, out var reasonState))
+                    {
+                        reasonState = new ResponsesOutputItemState { Kind = "reasoning", BlockIndex = thinkingIndex };
+                        state.Items[outputIndex] = reasonState;
+                    }
+                    reasonState.HasReasoningDelta = true;
+                    state.EmittedOutputIndices.Add(outputIndex);
+                }
+                else
+                {
+                    state.HasReasoningDelta = true;
+                }
+
                 AppendSseEvent(builder, "content_block_delta", new JsonObject
                 {
                     ["type"] = "content_block_delta",
                     ["index"] = thinkingIndex,
                     ["delta"] = new JsonObject { ["type"] = "thinking_delta", ["thinking"] = deltaText }
                 });
-                return builder.ToString();
+                return;
             }
 
-            if (string.Equals(eventName, "response.function_call_arguments.delta", StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(evName, "response.function_call_arguments.delta", StringComparison.OrdinalIgnoreCase))
             {
                 var outputIndex = root.TryGetProperty("output_index", out var oi) && oi.ValueKind == JsonValueKind.Number ? oi.GetInt32() : -1;
+                if (outputIndex < 0 && state.ActiveToolOutputIndex.HasValue) outputIndex = state.ActiveToolOutputIndex.Value;
                 var deltaText = root.TryGetProperty("delta", out var d) && d.ValueKind == JsonValueKind.String ? d.GetString() ?? "" : "";
                 if (outputIndex < 0 || string.IsNullOrEmpty(deltaText))
                 {
-                    return string.Empty;
+                    return;
                 }
 
                 if (core.ToolCalls.TryGetValue(outputIndex, out var toolCall) && toolCall.Started && !toolCall.Closed)
                 {
+                    state.ToolCallsWithDelta.Add(outputIndex);
                     AppendSseEvent(builder, "content_block_delta", new JsonObject
                     {
                         ["type"] = "content_block_delta",
@@ -942,19 +1379,222 @@ public static partial class ProxyProtocolBridge
                     });
                 }
 
-                return builder.ToString();
+                return;
             }
 
-            if (string.Equals(eventName, "response.output_item.done", StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(evName, "response.function_call_arguments.done", StringComparison.OrdinalIgnoreCase))
             {
                 var outputIndex = root.TryGetProperty("output_index", out var oi) && oi.ValueKind == JsonValueKind.Number ? oi.GetInt32() : -1;
-                if (outputIndex < 0 || !state.Items.TryGetValue(outputIndex, out var itemState) || itemState.BlockClosed)
+                if (outputIndex < 0 && state.ActiveToolOutputIndex.HasValue) outputIndex = state.ActiveToolOutputIndex.Value;
+                var argsText = root.TryGetProperty("arguments", out var a) && a.ValueKind == JsonValueKind.String ? a.GetString() ?? "" : "";
+                if (outputIndex >= 0 && !state.ToolCallsWithDelta.Contains(outputIndex)
+                    && core.ToolCalls.TryGetValue(outputIndex, out var toolCall) && toolCall.Started && !toolCall.Closed
+                    && !string.IsNullOrEmpty(argsText))
                 {
-                    return string.Empty;
+                    state.ToolCallsWithDelta.Add(outputIndex);
+                    AppendSseEvent(builder, "content_block_delta", new JsonObject
+                    {
+                        ["type"] = "content_block_delta",
+                        ["index"] = toolCall.ContentIndex,
+                        ["delta"] = new JsonObject { ["type"] = "input_json_delta", ["partial_json"] = argsText }
+                    });
+                }
+
+                return;
+            }
+
+            if (string.Equals(evName, "response.custom_tool_call_input.delta", StringComparison.OrdinalIgnoreCase))
+            {
+                var outputIndex = root.TryGetProperty("output_index", out var oi) && oi.ValueKind == JsonValueKind.Number ? oi.GetInt32() : -1;
+                if (outputIndex < 0 && state.ActiveToolOutputIndex.HasValue) outputIndex = state.ActiveToolOutputIndex.Value;
+                var deltaText = root.TryGetProperty("delta", out var d) && d.ValueKind == JsonValueKind.String ? d.GetString() ?? "" : "";
+                if (outputIndex >= 0 && !string.IsNullOrEmpty(deltaText))
+                {
+                    if (!state.CustomToolInputs.TryGetValue(outputIndex, out var buf))
+                    {
+                        buf = new StringBuilder();
+                        state.CustomToolInputs[outputIndex] = buf;
+                    }
+                    buf.Append(deltaText);
+                }
+
+                return;
+            }
+
+            if (string.Equals(evName, "response.custom_tool_call_input.done", StringComparison.OrdinalIgnoreCase))
+            {
+                var outputIndex = root.TryGetProperty("output_index", out var oi) && oi.ValueKind == JsonValueKind.Number ? oi.GetInt32() : -1;
+                if (outputIndex < 0 && state.ActiveToolOutputIndex.HasValue) outputIndex = state.ActiveToolOutputIndex.Value;
+                if (outputIndex >= 0 && !state.ToolCallsWithDelta.Contains(outputIndex)
+                    && core.ToolCalls.TryGetValue(outputIndex, out var toolCall) && toolCall.Started && !toolCall.Closed)
+                {
+                    var inputText = root.TryGetProperty("input", out var inputEl) && inputEl.ValueKind == JsonValueKind.String
+                        ? inputEl.GetString() ?? string.Empty
+                        : (state.CustomToolInputs.TryGetValue(outputIndex, out var buf) ? buf.ToString() : string.Empty);
+                    var partialJson = new JsonObject { ["input"] = inputText }.ToJsonString();
+                    state.ToolCallsWithDelta.Add(outputIndex);
+                    AppendSseEvent(builder, "content_block_delta", new JsonObject
+                    {
+                        ["type"] = "content_block_delta",
+                        ["index"] = toolCall.ContentIndex,
+                        ["delta"] = new JsonObject { ["type"] = "input_json_delta", ["partial_json"] = partialJson }
+                    });
+                }
+
+                return;
+            }
+
+            if (string.Equals(evName, "response.output_item.done", StringComparison.OrdinalIgnoreCase))
+            {
+                var outputIndex = root.TryGetProperty("output_index", out var oi) && oi.ValueKind == JsonValueKind.Number ? oi.GetInt32() : -1;
+                var hasItem = root.TryGetProperty("item", out var doneItem) && doneItem.ValueKind == JsonValueKind.Object;
+                var doneItemType = hasItem && doneItem.TryGetProperty("type", out var dt) && dt.ValueKind == JsonValueKind.String ? dt.GetString() : null;
+                if (outputIndex < 0 && hasItem)
+                {
+                    if (doneItemType is "function_call" or "custom_tool_call")
+                    {
+                        outputIndex = state.ActiveToolOutputIndex ?? core.ToolCalls.Count;
+                    }
+                    else if (!string.IsNullOrEmpty(doneItemType))
+                    {
+                        var openMatch = state.Items.LastOrDefault(kv =>
+                            string.Equals(kv.Value.Kind, doneItemType, StringComparison.OrdinalIgnoreCase) && !kv.Value.BlockClosed);
+                        if (openMatch.Value is not null)
+                        {
+                            outputIndex = openMatch.Key;
+                        }
+                    }
+                }
+
+                // 若上游跳过 output_item.added 直接发 output_item.done（或未带 output_index 的独立消息项），在此补建状态。
+                if (hasItem && (outputIndex < 0 || !state.Items.TryGetValue(outputIndex, out var itemState)))
+                {
+                    if (doneItemType is "function_call" or "custom_tool_call")
+                    {
+                        if (outputIndex < 0) outputIndex = core.ToolCalls.Count;
+                        core.HadAnyContent = true;
+                        CloseThinkingBlockIfNeeded(builder, core);
+                        CloseTextBlockIfNeeded(builder, core);
+
+                        var callId = doneItem.TryGetProperty("call_id", out var cid) && cid.ValueKind == JsonValueKind.String ? cid.GetString() ?? "" : "";
+                        var rawName = doneItem.TryGetProperty("name", out var n) && n.ValueKind == JsonValueKind.String ? n.GetString() ?? "" : "";
+                        var name = state.ReverseToolNames.TryGetValue(rawName, out var origName) ? origName : rawName;
+                        var blockIndex = core.NextContentIndex++;
+                        var sanitizedId = SanitizeAnthropicToolUseId(callId);
+                        core.ToolCalls[outputIndex] = new AnthropicToolCallBlockState
+                        {
+                            ContentIndex = blockIndex,
+                            ToolUseId = sanitizedId,
+                            Name = name,
+                            Started = true,
+                            Closed = false
+                        };
+                        itemState = new ResponsesOutputItemState
+                        {
+                            Kind = string.Equals(doneItemType, "custom_tool_call", StringComparison.OrdinalIgnoreCase) ? "custom_tool_call" : "function_call",
+                            BlockIndex = blockIndex
+                        };
+                        state.Items[outputIndex] = itemState;
+                        state.EmittedOutputIndices.Add(outputIndex);
+
+                        AppendSseEvent(builder, "content_block_start", new JsonObject
+                        {
+                            ["type"] = "content_block_start",
+                            ["index"] = blockIndex,
+                            ["content_block"] = new JsonObject
+                            {
+                                ["type"] = "tool_use",
+                                ["id"] = sanitizedId,
+                                ["name"] = name,
+                                ["input"] = new JsonObject()
+                            }
+                        });
+                    }
+                    else if (string.Equals(doneItemType, "message", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var fallbackText = ExtractItemTextParts(doneItem);
+                        if (!string.IsNullOrEmpty(fallbackText))
+                        {
+                            core.HadAnyContent = true;
+                            CloseThinkingBlockIfNeeded(builder, core);
+                            var textIndex = EnsureTextBlockOpen(builder, core);
+                            AppendSseEvent(builder, "content_block_delta", new JsonObject
+                            {
+                                ["type"] = "content_block_delta",
+                                ["index"] = textIndex,
+                                ["delta"] = new JsonObject { ["type"] = "text_delta", ["text"] = fallbackText }
+                            });
+                            CloseTextBlockIfNeeded(builder, core);
+                        }
+                        if (outputIndex >= 0)
+                        {
+                            state.Items[outputIndex] = new ResponsesOutputItemState { Kind = "message", BlockClosed = true, HasTextDelta = true };
+                            state.EmittedOutputIndices.Add(outputIndex);
+                        }
+                        else
+                        {
+                            state.HasTextDelta = true;
+                        }
+                        return;
+                    }
+                    else if (string.Equals(doneItemType, "reasoning", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var fallbackReasoning = ExtractReasoningTextParts(doneItem);
+                        if (!string.IsNullOrEmpty(fallbackReasoning))
+                        {
+                            core.HadAnyContent = true;
+                            CloseTextBlockIfNeeded(builder, core);
+                            var thinkingIndex = EnsureThinkingBlockOpen(builder, core);
+                            AppendSseEvent(builder, "content_block_delta", new JsonObject
+                            {
+                                ["type"] = "content_block_delta",
+                                ["index"] = thinkingIndex,
+                                ["delta"] = new JsonObject { ["type"] = "thinking_delta", ["thinking"] = fallbackReasoning }
+                            });
+                            CloseThinkingBlockIfNeeded(builder, core);
+                        }
+                        if (outputIndex >= 0)
+                        {
+                            state.Items[outputIndex] = new ResponsesOutputItemState { Kind = "reasoning", BlockClosed = true, HasReasoningDelta = true };
+                            state.EmittedOutputIndices.Add(outputIndex);
+                        }
+                        else
+                        {
+                            state.HasReasoningDelta = true;
+                        }
+                        return;
+                    }
+                    else
+                    {
+                        return;
+                    }
+                }
+                else if (outputIndex < 0 || !state.Items.TryGetValue(outputIndex, out itemState) || itemState.BlockClosed)
+                {
+                    return;
                 }
 
                 if (itemState.Kind == "message")
                 {
+                    if (!itemState.HasTextDelta && !state.HasTextDelta && hasItem)
+                    {
+                        var fallbackText = ExtractItemTextParts(doneItem);
+                        if (!string.IsNullOrEmpty(fallbackText))
+                        {
+                            core.HadAnyContent = true;
+                            CloseThinkingBlockIfNeeded(builder, core);
+                            var textIndex = EnsureTextBlockOpen(builder, core);
+                            itemState.BlockIndex = textIndex;
+                            itemState.HasTextDelta = true;
+                            AppendSseEvent(builder, "content_block_delta", new JsonObject
+                            {
+                                ["type"] = "content_block_delta",
+                                ["index"] = textIndex,
+                                ["delta"] = new JsonObject { ["type"] = "text_delta", ["text"] = fallbackText }
+                            });
+                        }
+                    }
+
                     if (core.TextIndex == itemState.BlockIndex && !core.TextClosed)
                     {
                         CloseTextBlockIfNeeded(builder, core);
@@ -963,16 +1603,63 @@ public static partial class ProxyProtocolBridge
                 }
                 else if (itemState.Kind == "reasoning")
                 {
+                    if (!itemState.HasReasoningDelta && !state.HasReasoningDelta && hasItem)
+                    {
+                        var fallbackReasoning = ExtractReasoningTextParts(doneItem);
+                        if (!string.IsNullOrEmpty(fallbackReasoning))
+                        {
+                            core.HadAnyContent = true;
+                            CloseTextBlockIfNeeded(builder, core);
+                            var thinkingIndex = EnsureThinkingBlockOpen(builder, core);
+                            itemState.BlockIndex = thinkingIndex;
+                            itemState.HasReasoningDelta = true;
+                            AppendSseEvent(builder, "content_block_delta", new JsonObject
+                            {
+                                ["type"] = "content_block_delta",
+                                ["index"] = thinkingIndex,
+                                ["delta"] = new JsonObject { ["type"] = "thinking_delta", ["thinking"] = fallbackReasoning }
+                            });
+                        }
+                    }
+
                     if (core.ThinkingIndex == itemState.BlockIndex && !core.ThinkingClosed)
                     {
                         CloseThinkingBlockIfNeeded(builder, core);
                         itemState.BlockClosed = true;
                     }
                 }
-                else if (itemState.Kind == "function_call")
+                else if (itemState.Kind is "function_call" or "custom_tool_call")
                 {
                     if (core.ToolCalls.TryGetValue(outputIndex, out var toolCall) && toolCall.Started && !toolCall.Closed)
                     {
+                        if (!state.ToolCallsWithDelta.Contains(outputIndex))
+                        {
+                            string? fallbackJson = null;
+                            if (itemState.Kind == "custom_tool_call")
+                            {
+                                var customInput = hasItem && doneItem.TryGetProperty("input", out var inputEl) && inputEl.ValueKind == JsonValueKind.String
+                                    ? inputEl.GetString() ?? string.Empty
+                                    : (state.CustomToolInputs.TryGetValue(outputIndex, out var buf) ? buf.ToString() : string.Empty);
+                                fallbackJson = new JsonObject { ["input"] = customInput }.ToJsonString();
+                            }
+                            else if (hasItem && doneItem.TryGetProperty("arguments", out var argsEl) && argsEl.ValueKind == JsonValueKind.String)
+                            {
+                                var argsStr = argsEl.GetString();
+                                if (!string.IsNullOrEmpty(argsStr)) fallbackJson = argsStr;
+                            }
+
+                            if (!string.IsNullOrEmpty(fallbackJson))
+                            {
+                                state.ToolCallsWithDelta.Add(outputIndex);
+                                AppendSseEvent(builder, "content_block_delta", new JsonObject
+                                {
+                                    ["type"] = "content_block_delta",
+                                    ["index"] = toolCall.ContentIndex,
+                                    ["delta"] = new JsonObject { ["type"] = "input_json_delta", ["partial_json"] = fallbackJson }
+                                });
+                            }
+                        }
+
                         AppendSseEvent(builder, "content_block_stop", new JsonObject
                         {
                             ["type"] = "content_block_stop",
@@ -980,15 +1667,79 @@ public static partial class ProxyProtocolBridge
                         });
                         toolCall.Closed = true;
                         itemState.BlockClosed = true;
+                        if (state.ActiveToolOutputIndex == outputIndex)
+                        {
+                            state.ActiveToolOutputIndex = null;
+                        }
                     }
                 }
 
-                return builder.ToString();
+                return;
             }
 
-            if (string.Equals(eventName, "response.completed", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(eventName, "response.incomplete", StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(evName, "response.completed", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(evName, "response.incomplete", StringComparison.OrdinalIgnoreCase))
             {
+                void ForceCloseActiveTool()
+                {
+                    if (state.ActiveToolOutputIndex.HasValue
+                        && core.ToolCalls.TryGetValue(state.ActiveToolOutputIndex.Value, out var openTool)
+                        && openTool.Started && !openTool.Closed)
+                    {
+                        AppendSseEvent(builder, "content_block_stop", new JsonObject
+                        {
+                            ["type"] = "content_block_stop",
+                            ["index"] = openTool.ContentIndex
+                        });
+                        openTool.Closed = true;
+                        if (state.Items.TryGetValue(state.ActiveToolOutputIndex.Value, out var itemEntry)) itemEntry.BlockClosed = true;
+                    }
+                    state.ActiveToolOutputIndex = null;
+                }
+
+                static int ExtractQueuedOutputIndex(string queuedName, string queuedPayload)
+                {
+                    try
+                    {
+                        using var qDoc = JsonDocument.Parse(queuedPayload);
+                        if (qDoc.RootElement.TryGetProperty("output_index", out var qOi) && qOi.ValueKind == JsonValueKind.Number)
+                            return qOi.GetInt32();
+                    }
+                    catch { }
+                    return -1;
+                }
+
+                ForceCloseActiveTool();
+
+                while (state.DeferredEvents.Count > 0 && !state.Failed && !core.ConversionFailed)
+                {
+                    var (defName, defPayload) = state.DeferredEvents.Dequeue();
+                    ProcessSingleEvent(defName, defPayload, allowDefer: false);
+                    if (state.ActiveToolOutputIndex.HasValue && !state.Failed && !core.ConversionFailed)
+                    {
+                        var targetIdx = state.ActiveToolOutputIndex.Value;
+                        var remaining = new Queue<(string EventName, string PayloadJson)>();
+                        while (state.DeferredEvents.Count > 0)
+                        {
+                            var nextEv = state.DeferredEvents.Dequeue();
+                            if (state.ActiveToolOutputIndex.HasValue
+                                && ExtractQueuedOutputIndex(nextEv.EventName, nextEv.PayloadJson) == targetIdx)
+                            {
+                                ProcessSingleEvent(nextEv.EventName, nextEv.PayloadJson, allowDefer: false);
+                            }
+                            else
+                            {
+                                remaining.Enqueue(nextEv);
+                            }
+                        }
+                        while (remaining.Count > 0)
+                        {
+                            state.DeferredEvents.Enqueue(remaining.Dequeue());
+                        }
+                        ForceCloseActiveTool();
+                    }
+                }
+
                 state.Completed = true;
                 core.ReceivedDoneEvent = true;
 
@@ -1003,31 +1754,157 @@ public static partial class ProxyProtocolBridge
                         && inc.TryGetProperty("reason", out var r) && r.ValueKind == JsonValueKind.String
                         ? r.GetString()
                         : null;
-                    if (string.Equals(eventName, "response.incomplete", StringComparison.OrdinalIgnoreCase))
+                    if (string.Equals(evName, "response.incomplete", StringComparison.OrdinalIgnoreCase))
                     {
                         if (string.Equals(incompleteReason, "max_output_tokens", StringComparison.OrdinalIgnoreCase))
                             core.StopReason = "max_tokens";
                         else
                             state.Failed = true; // unknown/content-filter incomplete is not a normal end_turn
                     }
+
+                    // 兼容仅在 response.completed.output 返回完整项而不发 output_item.added/.done 的上游（按 output_index 补漏，不依赖全局 HadAnyContent）。
+                    if (!state.Failed
+                        && responseEl.TryGetProperty("output", out var completedOutput)
+                        && completedOutput.ValueKind == JsonValueKind.Array)
+                    {
+                        var fallbackOrder = 0;
+                        foreach (var item in completedOutput.EnumerateArray())
+                        {
+                            if (item.ValueKind != JsonValueKind.Object
+                                || !item.TryGetProperty("type", out var typeProp) || typeProp.ValueKind != JsonValueKind.String)
+                            {
+                                fallbackOrder++;
+                                continue;
+                            }
+
+                            if (state.EmittedOutputIndices.Contains(fallbackOrder))
+                            {
+                                fallbackOrder++;
+                                continue;
+                            }
+
+                            var itemType = typeProp.GetString();
+                            if (string.Equals(itemType, "reasoning", StringComparison.OrdinalIgnoreCase) && !state.HasReasoningDelta)
+                            {
+                                var reasoning = ExtractReasoningTextParts(item);
+                                if (!string.IsNullOrEmpty(reasoning))
+                                {
+                                    core.HadAnyContent = true;
+                                    CloseTextBlockIfNeeded(builder, core);
+                                    var tIdx = EnsureThinkingBlockOpen(builder, core);
+                                    AppendSseEvent(builder, "content_block_delta", new JsonObject
+                                    {
+                                        ["type"] = "content_block_delta",
+                                        ["index"] = tIdx,
+                                        ["delta"] = new JsonObject { ["type"] = "thinking_delta", ["thinking"] = reasoning }
+                                    });
+                                    CloseThinkingBlockIfNeeded(builder, core);
+                                }
+                            }
+                            else if (string.Equals(itemType, "message", StringComparison.OrdinalIgnoreCase)
+                                     && !state.HasTextDelta
+                                     && item.TryGetProperty("content", out var msgContent) && msgContent.ValueKind == JsonValueKind.Array)
+                            {
+                                var msgText = ExtractItemTextParts(item);
+                                if (!string.IsNullOrEmpty(msgText))
+                                {
+                                    core.HadAnyContent = true;
+                                    CloseThinkingBlockIfNeeded(builder, core);
+                                    var textIdx = EnsureTextBlockOpen(builder, core);
+                                    AppendSseEvent(builder, "content_block_delta", new JsonObject
+                                    {
+                                        ["type"] = "content_block_delta",
+                                        ["index"] = textIdx,
+                                        ["delta"] = new JsonObject { ["type"] = "text_delta", ["text"] = msgText }
+                                    });
+                                    CloseTextBlockIfNeeded(builder, core);
+                                }
+                            }
+                            else if ((string.Equals(itemType, "function_call", StringComparison.OrdinalIgnoreCase)
+                                      || string.Equals(itemType, "custom_tool_call", StringComparison.OrdinalIgnoreCase))
+                                     && !core.ToolCalls.ContainsKey(fallbackOrder))
+                            {
+                                core.HadAnyContent = true;
+                                CloseThinkingBlockIfNeeded(builder, core);
+                                CloseTextBlockIfNeeded(builder, core);
+                                var callId = item.TryGetProperty("call_id", out var cid) && cid.ValueKind == JsonValueKind.String ? cid.GetString() ?? "" : "";
+                                var rawName = item.TryGetProperty("name", out var n) && n.ValueKind == JsonValueKind.String ? n.GetString() ?? "" : "";
+                                var name = state.ReverseToolNames.TryGetValue(rawName, out var origName) ? origName : rawName;
+                                var blockIndex = core.NextContentIndex++;
+                                var sanitizedId = SanitizeAnthropicToolUseId(callId);
+                                core.ToolCalls[fallbackOrder] = new AnthropicToolCallBlockState
+                                {
+                                    ContentIndex = blockIndex,
+                                    ToolUseId = sanitizedId,
+                                    Name = name,
+                                    Started = true,
+                                    Closed = true
+                                };
+                                AppendSseEvent(builder, "content_block_start", new JsonObject
+                                {
+                                    ["type"] = "content_block_start",
+                                    ["index"] = blockIndex,
+                                    ["content_block"] = new JsonObject
+                                    {
+                                        ["type"] = "tool_use",
+                                        ["id"] = sanitizedId,
+                                        ["name"] = name,
+                                        ["input"] = new JsonObject()
+                                    }
+                                });
+                                var argJson = string.Equals(itemType, "custom_tool_call", StringComparison.OrdinalIgnoreCase)
+                                    ? new JsonObject
+                                    {
+                                        ["input"] = item.TryGetProperty("input", out var ci) && ci.ValueKind == JsonValueKind.String ? ci.GetString() ?? "" : ""
+                                    }.ToJsonString()
+                                    : (item.TryGetProperty("arguments", out var ca) && ca.ValueKind == JsonValueKind.String ? ca.GetString() : null);
+                                if (!string.IsNullOrEmpty(argJson))
+                                {
+                                    AppendSseEvent(builder, "content_block_delta", new JsonObject
+                                    {
+                                        ["type"] = "content_block_delta",
+                                        ["index"] = blockIndex,
+                                        ["delta"] = new JsonObject { ["type"] = "input_json_delta", ["partial_json"] = argJson }
+                                    });
+                                }
+                                AppendSseEvent(builder, "content_block_stop", new JsonObject
+                                {
+                                    ["type"] = "content_block_stop",
+                                    ["index"] = blockIndex
+                                });
+                            }
+
+                            fallbackOrder++;
+                        }
+                    }
                 }
 
-                if (string.Equals(eventName, "response.incomplete", StringComparison.OrdinalIgnoreCase)
+                if (string.Equals(evName, "response.incomplete", StringComparison.OrdinalIgnoreCase)
                     && !string.Equals(core.StopReason, "max_tokens", StringComparison.Ordinal))
                     state.Failed = true;
                 if (core.ToolCalls.Values.Any(t => t.Started)
-                    && !string.Equals(eventName, "response.incomplete", StringComparison.OrdinalIgnoreCase))
+                    && !string.Equals(evName, "response.incomplete", StringComparison.OrdinalIgnoreCase))
                 {
                     core.StopReason = "tool_use";
                 }
+            }
+        }
 
-                return string.Empty;
+        try
+        {
+            ProcessSingleEvent(eventName, payloadJson, allowDefer: true);
+            while (!state.ActiveToolOutputIndex.HasValue
+                   && state.DeferredEvents.Count > 0
+                   && !state.Failed
+                   && !core.ConversionFailed
+                   && !state.Completed)
+            {
+                var (defName, defPayload) = state.DeferredEvents.Dequeue();
+                ProcessSingleEvent(defName, defPayload, allowDefer: true);
             }
 
-            if (string.Equals(eventName, "response.failed", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(eventName, "error", StringComparison.OrdinalIgnoreCase))
+            if (state.Failed)
             {
-                state.Failed = true;
                 return string.Empty;
             }
         }
@@ -1500,7 +2377,151 @@ public static partial class ProxyProtocolBridge
     /// <summary>
     /// 将 Anthropic tools 转换为 Responses tools（function 直转，web_search 服务端工具做类型级映射）。
     /// </summary>
-    private static void ConvertAnthropicToolsToResponses(JsonObject rootNode, JsonObject payload)
+    internal static IEnumerable<string?> ExtractAnthropicToolNames(JsonObject rootNode)
+    {
+        if (rootNode["tools"] is not JsonArray tools) yield break;
+        foreach (var tool in tools)
+        {
+            if (tool is JsonObject toolObj && toolObj["name"]?.GetValue<string>() is { Length: > 0 } name)
+            {
+                yield return name;
+            }
+        }
+    }
+
+    internal static IReadOnlyDictionary<string, string>? BuildAnthropicReverseToolNames(string? originalAnthropicRequestBody)
+    {
+        if (string.IsNullOrWhiteSpace(originalAnthropicRequestBody)) return null;
+        try
+        {
+            if (JsonNode.Parse(originalAnthropicRequestBody) is not JsonObject root) return null;
+            var (_, reverse) = BuildResponsesToolNameMaps(ExtractAnthropicToolNames(root));
+            return reverse.Count > 0 ? reverse : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public static void ConfigureAnthropicReverseToolNames(ResponsesToAnthropicStreamState state, string? originalAnthropicRequestBody)
+    {
+        var reverse = BuildAnthropicReverseToolNames(originalAnthropicRequestBody);
+        if (reverse is null) return;
+        foreach (var (shortName, originalName) in reverse)
+        {
+            state.ReverseToolNames[shortName] = originalName;
+        }
+    }
+
+    private static JsonNode BuildResponsesToolResultOutput(JsonNode? content, bool isError)
+    {
+        if (content is JsonArray blocks)
+        {
+            var hasMultimodal = blocks.OfType<JsonObject>().Any(b =>
+            {
+                var t = b["type"]?.GetValue<string>();
+                return string.Equals(t, "image", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(t, "document", StringComparison.OrdinalIgnoreCase);
+            });
+
+            if (hasMultimodal)
+            {
+                var items = new JsonArray();
+                if (isError)
+                {
+                    items.Add(new JsonObject { ["type"] = "input_text", ["text"] = "[Tool execution error]" });
+                }
+
+                foreach (var block in blocks)
+                {
+                    if (block is not JsonObject blockObj)
+                    {
+                        items.Add(new JsonObject { ["type"] = "input_text", ["text"] = block?.ToJsonString() ?? string.Empty });
+                        continue;
+                    }
+
+                    var blockType = blockObj["type"]?.GetValue<string>() ?? "";
+                    if (string.Equals(blockType, "text", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var text = blockObj["text"]?.GetValue<string>();
+                        if (!string.IsNullOrEmpty(text))
+                        {
+                            items.Add(new JsonObject { ["type"] = "input_text", ["text"] = text });
+                        }
+                    }
+                    else if (string.Equals(blockType, "tool_reference", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var toolName = blockObj["tool_name"]?.GetValue<string>() ?? blockObj["name"]?.GetValue<string>();
+                        items.Add(new JsonObject
+                        {
+                            ["type"] = "input_text",
+                            ["text"] = string.IsNullOrWhiteSpace(toolName) ? blockObj.ToJsonString() : $"[tool_reference: {toolName}]"
+                        });
+                    }
+                    else if (string.Equals(blockType, "image", StringComparison.OrdinalIgnoreCase) && blockObj["source"] is JsonObject imgSrc)
+                    {
+                        var sourceType = imgSrc["type"]?.ToString();
+                        var mediaType = imgSrc["media_type"]?.GetValue<string>() ?? "image/png";
+                        var data = imgSrc["data"]?.GetValue<string>() ?? imgSrc["base64"]?.GetValue<string>() ?? string.Empty;
+                        var url = string.Equals(sourceType, "url", StringComparison.OrdinalIgnoreCase)
+                            ? imgSrc["url"]?.GetValue<string>()
+                            : (string.Equals(sourceType, "base64", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(data)
+                                ? $"data:{mediaType};base64,{data}"
+                                : null);
+                        if (!string.IsNullOrWhiteSpace(url))
+                        {
+                            items.Add(new JsonObject { ["type"] = "input_image", ["image_url"] = url });
+                        }
+                        else
+                        {
+                            items.Add(new JsonObject { ["type"] = "input_text", ["text"] = blockObj.ToJsonString() });
+                        }
+                    }
+                    else if (string.Equals(blockType, "document", StringComparison.OrdinalIgnoreCase) && blockObj["source"] is JsonObject docSrc)
+                    {
+                        var docType = docSrc["type"]?.ToString();
+                        if (string.Equals(docType, "base64", StringComparison.OrdinalIgnoreCase)
+                            && (docSrc["data"]?.GetValue<string>() ?? docSrc["base64"]?.GetValue<string>()) is { Length: > 0 } docData)
+                        {
+                            var mediaType = docSrc["media_type"]?.GetValue<string>() ?? "application/pdf";
+                            items.Add(new JsonObject { ["type"] = "input_file", ["file_data"] = $"data:{mediaType};base64,{docData}" });
+                        }
+                        else if (string.Equals(docType, "url", StringComparison.OrdinalIgnoreCase)
+                                 && docSrc["url"]?.GetValue<string>() is { Length: > 0 } docUrl)
+                        {
+                            items.Add(new JsonObject { ["type"] = "input_file", ["file_url"] = docUrl });
+                        }
+                        else
+                        {
+                            items.Add(new JsonObject { ["type"] = "input_text", ["text"] = blockObj.ToJsonString() });
+                        }
+                    }
+                    else
+                    {
+                        items.Add(new JsonObject { ["type"] = "input_text", ["text"] = blockObj.ToJsonString() });
+                    }
+                }
+
+                if (items.Count > 0)
+                {
+                    return items;
+                }
+            }
+        }
+
+        var toolOutput = SerializeAnthropicToolResultContent(content);
+        if (isError)
+        {
+            toolOutput = "[Tool execution error]\n" + toolOutput;
+        }
+        return toolOutput;
+    }
+
+    private static void ConvertAnthropicToolsToResponses(
+        JsonObject rootNode,
+        JsonObject payload,
+        IReadOnlyDictionary<string, string>? toolNameForwardMap = null)
     {
         if (rootNode["tools"] is not JsonArray tools)
         {
@@ -1518,10 +2539,19 @@ public static partial class ProxyProtocolBridge
             var type = toolObj["type"]?.GetValue<string>() ?? "";
             var name = toolObj["name"]?.GetValue<string>();
 
-            if (type.StartsWith("web_search", StringComparison.OrdinalIgnoreCase) && string.Equals(name, "web_search", StringComparison.OrdinalIgnoreCase))
+            if (type is "web_search_20250305" or "web_search_20260209"
+                || (type.StartsWith("web_search", StringComparison.OrdinalIgnoreCase) && string.Equals(name, "web_search", StringComparison.OrdinalIgnoreCase)))
             {
-                // Anthropic server tool → Responses 内置 web_search 工具（类型级映射，可选参数无可对应物时丢弃）。
-                responsesTools.Add(new JsonObject { ["type"] = "web_search" });
+                var webSearch = new JsonObject { ["type"] = "web_search" };
+                if (toolObj["allowed_domains"] is JsonArray allowedDomains)
+                {
+                    webSearch["filters"] = new JsonObject { ["allowed_domains"] = allowedDomains.DeepClone() };
+                }
+                if (toolObj["user_location"] is JsonObject userLocation)
+                {
+                    webSearch["user_location"] = userLocation.DeepClone();
+                }
+                responsesTools.Add(webSearch);
                 continue;
             }
 
@@ -1533,9 +2563,12 @@ public static partial class ProxyProtocolBridge
             responsesTools.Add(new JsonObject
             {
                 ["type"] = "function",
-                ["name"] = name,
+                ["name"] = MapShortToolName(name, toolNameForwardMap),
                 ["description"] = toolObj["description"]?.DeepClone(),
-                ["parameters"] = toolObj["input_schema"]?.DeepClone() ?? new JsonObject { ["type"] = "object" }
+                ["parameters"] = SanitizeResponsesParametersSchema(toolObj["input_schema"]),
+                ["strict"] = toolObj["strict"] is JsonValue strictVal && strictVal.TryGetValue<bool>(out var strictBool)
+                    ? strictBool
+                    : false
             });
         }
 
@@ -1546,13 +2579,88 @@ public static partial class ProxyProtocolBridge
     }
 
     /// <summary>
+    /// 按 preceding assistant tool_use 顺序对齐 user 中的 tool_result 块，保留非 tool_result 块的原有位置。
+    /// </summary>
+    private static JsonArray AlignAnthropicToolResults(JsonArray blocks, List<string> pendingToolUseIds)
+    {
+        var toolResults = new List<JsonObject>();
+        var resultSlots = new List<int>();
+        for (var i = 0; i < blocks.Count; i++)
+        {
+            if (blocks[i] is JsonObject obj && obj["type"]?.GetValue<string>() is "tool_result" or "mcp_tool_result")
+            {
+                toolResults.Add(obj);
+                resultSlots.Add(i);
+            }
+        }
+
+        if (toolResults.Count != pendingToolUseIds.Count)
+        {
+            return blocks;
+        }
+
+        var reordered = new List<JsonObject>(pendingToolUseIds.Count);
+        var used = new bool[toolResults.Count];
+        foreach (var useId in pendingToolUseIds)
+        {
+            var matched = -1;
+            for (var r = 0; r < toolResults.Count; r++)
+            {
+                if (!used[r] && string.Equals(toolResults[r]["tool_use_id"]?.GetValue<string>(), useId, StringComparison.Ordinal))
+                {
+                    matched = r;
+                    break;
+                }
+            }
+
+            if (matched < 0)
+            {
+                return blocks;
+            }
+
+            used[matched] = true;
+            reordered.Add(toolResults[matched]);
+        }
+
+        var aligned = new JsonArray();
+        for (var i = 0; i < blocks.Count; i++)
+        {
+            aligned.Add(blocks[i]?.DeepClone());
+        }
+
+        for (var i = 0; i < resultSlots.Count; i++)
+        {
+            aligned[resultSlots[i]] = reordered[i].DeepClone();
+        }
+
+        return aligned;
+    }
+
+    /// <summary>
     /// 将 Anthropic tool_choice 转换为 Responses tool_choice，并透传 disable_parallel_tool_use。
     /// </summary>
-    private static void ConvertAnthropicToolChoiceToResponses(JsonObject rootNode, JsonObject payload)
+    private static void ConvertAnthropicToolChoiceToResponses(
+        JsonObject rootNode,
+        JsonObject payload,
+        IReadOnlyDictionary<string, string>? toolNameForwardMap = null)
     {
         if (rootNode["tool_choice"] is not JsonNode tc)
         {
             return;
+        }
+
+        var webSearchNames = new HashSet<string>(StringComparer.Ordinal);
+        if (rootNode["tools"] is JsonArray srcTools)
+        {
+            foreach (var tool in srcTools.OfType<JsonObject>())
+            {
+                var tt = tool["type"]?.GetValue<string>() ?? string.Empty;
+                var tn = tool["name"]?.GetValue<string>();
+                if (!string.IsNullOrWhiteSpace(tn) && tt is "web_search_20250305" or "web_search_20260209")
+                {
+                    webSearchNames.Add(tn);
+                }
+            }
         }
 
         if (tc is JsonValue tcValue)
@@ -1571,11 +2679,19 @@ public static partial class ProxyProtocolBridge
             var type = tcObj["type"]?.GetValue<string>();
             if (string.Equals(type, "tool", StringComparison.OrdinalIgnoreCase) && tcObj["name"] is not null)
             {
-                payload["tool_choice"] = new JsonObject
+                var choiceName = tcObj["name"]?.GetValue<string>() ?? string.Empty;
+                if (webSearchNames.Contains(choiceName))
                 {
-                    ["type"] = "function",
-                    ["name"] = tcObj["name"]!.DeepClone()
-                };
+                    payload["tool_choice"] = new JsonObject { ["type"] = "web_search" };
+                }
+                else
+                {
+                    payload["tool_choice"] = new JsonObject
+                    {
+                        ["type"] = "function",
+                        ["name"] = string.IsNullOrEmpty(choiceName) ? tcObj["name"]!.DeepClone() : MapShortToolName(choiceName, toolNameForwardMap)
+                    };
+                }
             }
             else
             {

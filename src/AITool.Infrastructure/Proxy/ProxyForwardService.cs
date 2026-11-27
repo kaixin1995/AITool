@@ -927,6 +927,58 @@ public sealed class ProxyForwardService : IProxyForwardService
         using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
         using var reader = new StreamReader(stream, Encoding.UTF8);
 
+        void FlushResponsesFrame()
+        {
+            if (!string.Equals(request.ProtocolType, "Responses", StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            if (frameData.Length > 0)
+            {
+                var payload = frameData.ToString();
+                try
+                {
+                    using var frameDoc = JsonDocument.Parse(payload);
+                    var frameRoot = frameDoc.RootElement;
+                    // Usage can be nested in a multi-line SSE event. Parse the
+                    // assembled frame before returning on a terminal event.
+                    if (frameRoot.ValueKind == JsonValueKind.Object)
+                    {
+                        var frameUsage = frameRoot.TryGetProperty("usage", out var topUsage) && topUsage.ValueKind == JsonValueKind.Object
+                            ? topUsage : frameRoot.TryGetProperty("response", out var usageResponse)
+                                && usageResponse.ValueKind == JsonValueKind.Object
+                                && usageResponse.TryGetProperty("usage", out var nestedUsage)
+                                && nestedUsage.ValueKind == JsonValueKind.Object ? nestedUsage : default;
+                        if (frameUsage.ValueKind == JsonValueKind.Object)
+                        {
+                            MergeResponsesUsage(frameUsage);
+                        }
+                    }
+                    var kind = frameEvent;
+                    if (string.IsNullOrEmpty(kind) && frameRoot.ValueKind == JsonValueKind.Object
+                        && frameRoot.TryGetProperty("type", out var k) && k.ValueKind == JsonValueKind.String)
+                        kind = k.GetString() ?? string.Empty;
+                    if (string.Equals(kind, "response.completed", StringComparison.OrdinalIgnoreCase)) receivedDoneEvent = true;
+                    else if (string.Equals(kind, "response.failed", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(kind, "error", StringComparison.OrdinalIgnoreCase)) receivedResponsesFailure = true;
+                    else if (string.Equals(kind, "response.incomplete", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var accepted = frameRoot.ValueKind == JsonValueKind.Object
+                            && frameRoot.TryGetProperty("response", out var responseObj) && responseObj.ValueKind == JsonValueKind.Object
+                            && responseObj.TryGetProperty("incomplete_details", out var details) && details.ValueKind == JsonValueKind.Object
+                            && details.TryGetProperty("reason", out var reason) && reason.ValueKind == JsonValueKind.String
+                            && string.Equals(reason.GetString(), "max_output_tokens", StringComparison.OrdinalIgnoreCase);
+                        if (accepted) receivedDoneEvent = true;
+                        else receivedResponsesFailure = true;
+                    }
+                }
+                catch (JsonException) { }
+            }
+            frameEvent = string.Empty;
+            frameData.Clear();
+        }
+
         // 流式空闲超时：每次成功读取后重新计时，防止上游发完响应头后挂起
         // 永久占用连接与并发槽。用单个 linked CTS 复用计时器，避免逐行分配。
         var idleSeconds = request.StreamIdleTimeoutSeconds > 0 ? request.StreamIdleTimeoutSeconds
@@ -952,6 +1004,7 @@ public sealed class ProxyForwardService : IProxyForwardService
                     }
                     catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
                     {
+                        FlushResponsesFrame();
                         stopwatch.Stop();
                         totalDurationMs = (int)Math.Max(0, stopwatch.ElapsedMilliseconds);
                         var idleMessage = $"上游流式响应空闲超过 {idleSeconds} 秒，已判定挂起并终止";
@@ -983,7 +1036,12 @@ public sealed class ProxyForwardService : IProxyForwardService
                     line = await reader.ReadLineAsync(cancellationToken);
                 }
 
-                if (line == null) break;
+                if (line == null)
+                {
+                    // 若上游在 EOF 前未补末尾空行（例如代理分块边界收尾），刷新最后一个已完整的 Responses 事件帧。
+                    FlushResponsesFrame();
+                    break;
+                }
 
                 // 仅累积诊断副本，达到上限后停止追加（转发本身不受影响）。
                 var remainingCapture = captureLimit - sb.Length;
@@ -1007,49 +1065,7 @@ public sealed class ProxyForwardService : IProxyForwardService
                 {
                     if (line.Length == 0)
                     {
-                        if (frameData.Length > 0)
-                        {
-                            var payload = frameData.ToString();
-                            try
-                            {
-                                using var frameDoc = JsonDocument.Parse(payload);
-                                var frameRoot = frameDoc.RootElement;
-                                // Usage can be nested in a multi-line SSE event. Parse the
-                                // assembled frame before returning on a terminal event.
-                                if (frameRoot.ValueKind == JsonValueKind.Object)
-                                {
-                                    var frameUsage = frameRoot.TryGetProperty("usage", out var topUsage) && topUsage.ValueKind == JsonValueKind.Object
-                                        ? topUsage : frameRoot.TryGetProperty("response", out var usageResponse)
-                                            && usageResponse.ValueKind == JsonValueKind.Object
-                                            && usageResponse.TryGetProperty("usage", out var nestedUsage)
-                                            && nestedUsage.ValueKind == JsonValueKind.Object ? nestedUsage : default;
-                                    if (frameUsage.ValueKind == JsonValueKind.Object)
-                                    {
-                                        MergeResponsesUsage(frameUsage);
-                                    }
-                                }
-                                var kind = frameEvent;
-                                if (string.IsNullOrEmpty(kind) && frameRoot.ValueKind == JsonValueKind.Object
-                                    && frameRoot.TryGetProperty("type", out var k) && k.ValueKind == JsonValueKind.String)
-                                    kind = k.GetString() ?? string.Empty;
-                                if (string.Equals(kind, "response.completed", StringComparison.OrdinalIgnoreCase)) receivedDoneEvent = true;
-                                else if (string.Equals(kind, "response.failed", StringComparison.OrdinalIgnoreCase)
-                                    || string.Equals(kind, "error", StringComparison.OrdinalIgnoreCase)) receivedResponsesFailure = true;
-                                else if (string.Equals(kind, "response.incomplete", StringComparison.OrdinalIgnoreCase))
-                                {
-                                    var accepted = frameRoot.ValueKind == JsonValueKind.Object
-                                        && frameRoot.TryGetProperty("response", out var responseObj) && responseObj.ValueKind == JsonValueKind.Object
-                                        && responseObj.TryGetProperty("incomplete_details", out var details) && details.ValueKind == JsonValueKind.Object
-                                        && details.TryGetProperty("reason", out var reason) && reason.ValueKind == JsonValueKind.String
-                                        && string.Equals(reason.GetString(), "max_output_tokens", StringComparison.OrdinalIgnoreCase);
-                                    if (accepted) receivedDoneEvent = true;
-                                    else receivedResponsesFailure = true;
-                                }
-                            }
-                            catch (JsonException) { }
-                        }
-                        frameEvent = string.Empty;
-                        frameData.Clear();
+                        FlushResponsesFrame();
                         if (receivedDoneEvent || receivedResponsesFailure) break;
                     }
                     else if (ProxyProtocolBridge.TryExtractSseFieldPayload(line, "event", out var eventValue)) frameEvent = eventValue;
@@ -2039,14 +2055,25 @@ public sealed class ProxyForwardService : IProxyForwardService
                 || !item.TryGetProperty("type", out var kind) || kind.ValueKind != JsonValueKind.String) return;
             var type = kind.GetString();
             // Only restore complete, forwardable items. A partial tool invocation must never be fabricated.
-            var valid = type == "message" && item.TryGetProperty("content", out var content)
-                && content.ValueKind == JsonValueKind.Array && content.EnumerateArray().Any(part =>
-                    part.ValueKind == JsonValueKind.Object && part.TryGetProperty("type", out var contentType)
-                    && contentType.ValueKind == JsonValueKind.String && contentType.GetString() is "output_text" or "text" or "refusal");
-            if (type == "function_call")
-                valid = item.TryGetProperty("call_id", out var callId) && callId.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(callId.GetString())
+            var valid = type switch
+            {
+                "message" => item.TryGetProperty("content", out var content)
+                    && content.ValueKind == JsonValueKind.Array && content.EnumerateArray().Any(part =>
+                        part.ValueKind == JsonValueKind.Object && part.TryGetProperty("type", out var contentType)
+                        && contentType.ValueKind == JsonValueKind.String && contentType.GetString() is "output_text" or "text" or "refusal"),
+                "function_call" => item.TryGetProperty("call_id", out var callId) && callId.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(callId.GetString())
                     && item.TryGetProperty("name", out var name) && name.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(name.GetString())
-                    && item.TryGetProperty("arguments", out var arguments) && arguments.ValueKind == JsonValueKind.String;
+                    && item.TryGetProperty("arguments", out var arguments) && arguments.ValueKind == JsonValueKind.String,
+                "custom_tool_call" => item.TryGetProperty("call_id", out var ctcCallId) && ctcCallId.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(ctcCallId.GetString())
+                    && item.TryGetProperty("name", out var ctcName) && ctcName.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(ctcName.GetString())
+                    && item.TryGetProperty("input", out var ctcInput) && ctcInput.ValueKind == JsonValueKind.String,
+                "compaction" or "compaction_summary" => item.TryGetProperty("encrypted_content", out var encrypted)
+                    && encrypted.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(encrypted.GetString()),
+                "reasoning" => (item.TryGetProperty("summary", out var summary) && summary.ValueKind == JsonValueKind.Array)
+                    || (item.TryGetProperty("encrypted_content", out var rsEnc) && rsEnc.ValueKind == JsonValueKind.String),
+                "web_search_call" => item.TryGetProperty("action", out var action) && action.ValueKind == JsonValueKind.Object,
+                _ => false
+            };
             if (valid && JsonNode.Parse(item.GetRawText()) is JsonObject completed) completedItems[order] = completed;
         }
 

@@ -181,7 +181,9 @@ public sealed class ResponsesProxyTests
         isolatedBody.RootElement.GetProperty("prompt_cache_key").GetString().Should().Be(forwarded["Session-Id"]);
         forwarded["X-Openai-Internal-Codex-Responses-Lite"].Should().Be("1");
         forwarded.Should().NotContainKey("Authorization");
-        forwarded.Should().NotContainKey("Originator");
+        forwarded["Originator"].Should().Be("Codex Desktop");
+        forwarded["User-Agent"].Should().StartWith("Codex Desktop/");
+        forwarded.Should().ContainKey("X-Oai-Attestation");
         forwarded.Should().NotContainKey("X-Not-A-Codex-Header");
     }
 

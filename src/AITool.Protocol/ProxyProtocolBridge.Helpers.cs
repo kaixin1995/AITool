@@ -336,16 +336,34 @@ public static partial class ProxyProtocolBridge
             var textParts = new List<string>();
             foreach (var block in blocks)
             {
-                if (block is not JsonObject blockObj || blockObj["type"]?.GetValue<string>() != "text")
-                    throw new ProtocolConversionException("Non-text tool result cannot be converted safely.");
-                var text = blockObj["text"]?.GetValue<string>();
-                if (text is not null) textParts.Add(text);
+                if (block is not JsonObject blockObj)
+                {
+                    textParts.Add(block?.ToJsonString() ?? string.Empty);
+                    continue;
+                }
+
+                var blockType = blockObj["type"]?.GetValue<string>();
+                if (string.Equals(blockType, "text", StringComparison.OrdinalIgnoreCase))
+                {
+                    var text = blockObj["text"]?.GetValue<string>();
+                    if (text is not null) textParts.Add(text);
+                }
+                else if (string.Equals(blockType, "tool_reference", StringComparison.OrdinalIgnoreCase))
+                {
+                    var toolName = blockObj["tool_name"]?.GetValue<string>() ?? blockObj["name"]?.GetValue<string>();
+                    textParts.Add(string.IsNullOrWhiteSpace(toolName) ? blockObj.ToJsonString() : $"[tool_reference: {toolName}]");
+                }
+                else
+                {
+                    textParts.Add(blockObj.ToJsonString());
+                }
             }
 
             if (textParts.Count > 0)
             {
                 return string.Join("\n", textParts);
             }
+            return string.Empty;
         }
 
         return content.ToJsonString();
@@ -886,7 +904,11 @@ public static partial class ProxyProtocolBridge
         var text = systemNode switch
         {
             JsonValue value => value.ToJsonString().Trim('"'),
-            JsonArray array => string.Join("\n", array.Select(ExtractTextFromNode).Where(x => !string.IsNullOrWhiteSpace(x))),
+            JsonArray array => string.Join("\n", array
+                .Select(ExtractTextFromNode)
+                .Where(x => !string.IsNullOrWhiteSpace(x))
+                .Select(x => StripLeadingAnthropicBillingHeader(x!))
+                .Where(x => !string.IsNullOrWhiteSpace(x))),
             JsonObject obj => ExtractTextFromNode(obj),
             _ => systemNode.ToJsonString()
         };

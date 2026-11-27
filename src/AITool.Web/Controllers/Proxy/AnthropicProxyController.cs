@@ -263,7 +263,11 @@ public sealed class AnthropicProxyController : ControllerBase
         }
 
         // 优先读取显式来源标记，其次退回到 User-Agent 识别常见客户端工具。
-        var isolationContext = AccountSessionIsolationService.Capture(accessKey.Id.ToString("D"), Request.Headers, requestBody);
+        var isolationContext = AccountSessionIsolationService.Capture(
+            accessKey.Id.ToString("D"),
+            Request.Headers,
+            requestBody,
+            SessionAffinityService.TryResolveConversationKey(Request, modelName, requestBody));
         var requestSource = ResolveRequestSource(Request);
         var forwardHeaders = CollectAnthropicForwardHeaders(Request);
 
@@ -373,11 +377,8 @@ public sealed class AnthropicProxyController : ControllerBase
             };
             var effectiveForwardHeaders = forwardHeaders;
             var isAntigravity = ProxyProtocolBridge.IsAntigravityTarget(route.BaseUrl);
-            var effectiveEmulation = !string.IsNullOrWhiteSpace(route.ClientEmulation) && !string.Equals(route.ClientEmulation, Domain.Sites.ClientEmulationConstants.None, StringComparison.OrdinalIgnoreCase)
-                ? route.ClientEmulation
-                : (string.Equals(actualProtocolType, "Gemini", StringComparison.OrdinalIgnoreCase)
-                    ? Domain.Sites.ClientEmulationConstants.Antigravity
-                    : Domain.Sites.ClientEmulationConstants.None);
+            var effectiveEmulation = ClientEmulationEngine.ResolveEffectivePreset(
+                route.ClientEmulation, actualProtocolType, route.ManagedSource);
 
             if (!string.Equals(effectiveEmulation, Domain.Sites.ClientEmulationConstants.None, StringComparison.OrdinalIgnoreCase) ||
                 (route.ExtraHeaders != null && route.ExtraHeaders.Count > 0) ||
@@ -390,7 +391,8 @@ public sealed class AnthropicProxyController : ControllerBase
                     route.GoogleProjectId,
                     isAntigravity);
 
-                if (string.Equals(actualProtocolType, "Gemini", StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(actualProtocolType, "Gemini", StringComparison.OrdinalIgnoreCase)
+                    || ProxyRequestMetadataCache.UseLiveCodexHeaders(route.ManagedSource))
                 {
                     effectiveForwardHeaders = resolvedHeaders;
                 }
@@ -648,7 +650,8 @@ public sealed class AnthropicProxyController : ControllerBase
                     modelName,
                     result.InputTokens,
                     result.CachedTokens,
-                    result.OutputTokens);
+                    result.OutputTokens,
+                    requestBody);
 
                 if (string.IsNullOrEmpty(responseBody))
                 {
@@ -996,6 +999,7 @@ public sealed class AnthropicProxyController : ControllerBase
         {
             Model = modelName
         };
+        ProxyProtocolBridge.ConfigureAnthropicReverseToolNames(responsesToAnthropicState, forwardRequest.RequestBody);
         var state = responsesToAnthropicState.Core;
         var responseBuilder = new StringBuilder();
         var clientCaptureTruncated = false;
@@ -1434,6 +1438,26 @@ public sealed class AnthropicProxyController : ControllerBase
         }
 
         payload = string.Join("\n", dataLines);
+        if (string.IsNullOrEmpty(eventName))
+        {
+            var trimmed = payload.AsSpan().TrimStart();
+            if (!trimmed.IsEmpty && trimmed[0] == '{')
+            {
+                try
+                {
+                    using var doc = JsonDocument.Parse(payload);
+                    if (doc.RootElement.ValueKind == JsonValueKind.Object
+                        && doc.RootElement.TryGetProperty("type", out var typeEl)
+                        && typeEl.ValueKind == JsonValueKind.String)
+                    {
+                        eventName = typeEl.GetString()?.Trim() ?? string.Empty;
+                    }
+                }
+                catch
+                {
+                }
+            }
+        }
         return true;
     }
 

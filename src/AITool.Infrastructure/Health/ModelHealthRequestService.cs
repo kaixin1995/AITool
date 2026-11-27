@@ -118,7 +118,10 @@ public sealed class ModelHealthRequestService
                 var isGoogleManaged = string.Equals(site.ManagedSource, "Google", StringComparison.OrdinalIgnoreCase);
                 var effectiveEmulation = isGoogleManaged
                     ? Domain.Sites.ClientEmulationConstants.AntigravityDesktop
-                    : ResolveClientEmulation(mapping.ClientEmulation, model.ClientEmulation, site.ClientEmulation, protocolType, isAntigravity);
+                    : ClientEmulationEngine.ResolveEffectivePreset(
+                        ResolveClientEmulation(mapping.ClientEmulation, model.ClientEmulation, site.ClientEmulation, protocolType, isAntigravity),
+                        protocolType,
+                        site.ManagedSource);
 
                 // 命中请求头模板方案（内置预设被编辑 / 自定义 Key）时作为最底层注入，显式 Site/Model/Mapping 头仍可覆盖。
                 if (!isGoogleManaged && !string.IsNullOrWhiteSpace(effectiveEmulation) && _headerProfileCatalogService != null)

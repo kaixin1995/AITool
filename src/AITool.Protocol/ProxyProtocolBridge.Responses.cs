@@ -31,6 +31,19 @@ public sealed class ResponsesToChatStreamState
     public StringBuilder ContentText { get; } = new();
     public StringBuilder ReasoningText { get; } = new();
     /// <summary>
+    /// 按 output_item 维度跟踪正文增量是否已下发，避免多段 message（commentary/final_answer）互相抑制。
+    /// </summary>
+    internal Dictionary<string, bool> MessageItemDeltaById { get; } = new(StringComparer.Ordinal);
+    internal Dictionary<int, bool> MessageItemDeltaByIndex { get; } = [];
+    internal HashSet<string> MessageItemDoneById { get; } = new(StringComparer.Ordinal);
+    internal HashSet<int> MessageItemDoneByIndex { get; } = [];
+    internal bool SawUnkeyedTextDelta { get; set; }
+    internal Dictionary<string, bool> ReasoningItemDeltaById { get; } = new(StringComparer.Ordinal);
+    internal Dictionary<int, bool> ReasoningItemDeltaByIndex { get; } = [];
+    internal HashSet<string> ReasoningItemDoneById { get; } = new(StringComparer.Ordinal);
+    internal HashSet<int> ReasoningItemDoneByIndex { get; } = [];
+    internal bool SawUnkeyedReasoningDelta { get; set; }
+    /// <summary>
     /// 按 Responses output_index 保存工具调用状态。
     /// </summary>
     public Dictionary<int, ResponsesToolCallState> ToolCalls { get; } = [];
@@ -54,16 +67,21 @@ public sealed class ResponsesToChatStreamState
     public int CachedTokens { get; set; }
     public int CacheWriteTokens { get; set; }
     public int OutputTokens { get; set; }
+    /// <summary>缩短工具名（<=64 字符）→ 客户端原始工具名映射。</summary>
+    public Dictionary<string, string> ReverseToolNames { get; } = new(StringComparer.Ordinal);
 }
 
 /// <summary>
-/// 保存 Responses 流式 function_call 的增量状态。
+/// 保存 Responses 流式 function_call / custom_tool_call 的增量状态。
 /// </summary>
 public sealed class ResponsesToolCallState
 {
     public string Id { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
+    public bool IsCustom { get; set; }
+    public bool ArgumentsEmitted { get; set; }
     public StringBuilder Arguments { get; } = new();
+    public StringBuilder CustomInput { get; } = new();
 }
 
 public sealed class ChatToResponsesStreamState
@@ -390,14 +408,38 @@ public static partial class ProxyProtocolBridge
             ["stream"] = enableStreaming
         };
 
+        var (toolNameForwardMap, _) = BuildResponsesToolNameMaps(ExtractChatToolNames(root));
+        var customToolNames = new HashSet<string>(StringComparer.Ordinal);
+        var functionToolNames = new HashSet<string>(StringComparer.Ordinal);
+        if (root["tools"] is JsonArray declaredToolList)
+        {
+            foreach (var declared in declaredToolList.OfType<JsonObject>())
+            {
+                var t = declared["type"]?.ToString();
+                if (string.Equals(t, "function", StringComparison.OrdinalIgnoreCase))
+                {
+                    var fn = declared["function"]?["name"]?.ToString();
+                    if (!string.IsNullOrEmpty(fn)) functionToolNames.Add(fn);
+                }
+                else if (string.Equals(t, "custom", StringComparison.OrdinalIgnoreCase))
+                {
+                    var cn = (declared["custom"] as JsonObject ?? declared)["name"]?.ToString();
+                    if (!string.IsNullOrEmpty(cn)) customToolNames.Add(cn);
+                }
+            }
+
+            customToolNames.ExceptWith(functionToolNames);
+        }
+
         var input = new JsonArray();
         string? instructions = null;
+        var pendingCalls = new List<(string CallId, string SourceId, bool IsCustom, bool Consumed)>();
 
         if (root.TryGetPropertyValue("messages", out var messagesNode) && messagesNode is JsonArray messages)
         {
-            foreach (var messageNode in messages)
+            for (var msgIndex = 0; msgIndex < messages.Count; msgIndex++)
             {
-                if (messageNode is not JsonObject messageObj)
+                if (messages[msgIndex] is not JsonObject messageObj)
                 {
                     continue;
                 }
@@ -423,15 +465,62 @@ public static partial class ProxyProtocolBridge
 
                 if (string.Equals(role, "tool", StringComparison.OrdinalIgnoreCase))
                 {
-                    input.Add(new JsonObject
+                    var rawToolCallId = messageObj["tool_call_id"]?.ToString() ?? string.Empty;
+                    var matchedIdx = -1;
+                    for (var p = 0; p < pendingCalls.Count; p++)
                     {
-                        ["type"] = "function_call_output",
-                        ["call_id"] = messageObj["tool_call_id"]?.DeepClone() ?? string.Empty,
-                        ["output"] = messageObj["content"]?.DeepClone() ?? string.Empty
-                    });
+                        var pending = pendingCalls[p];
+                        if (pending.Consumed) continue;
+                        if (string.IsNullOrWhiteSpace(rawToolCallId)
+                            || string.Equals(pending.SourceId, rawToolCallId, StringComparison.Ordinal)
+                            || string.Equals(pending.CallId, rawToolCallId, StringComparison.Ordinal))
+                        {
+                            matchedIdx = p;
+                            break;
+                        }
+                    }
+
+                    var outputContent = ConvertChatToolContentToResponsesOutput(messageObj["content"]);
+                    if (matchedIdx >= 0)
+                    {
+                        var matched = pendingCalls[matchedIdx];
+                        pendingCalls[matchedIdx] = matched with { Consumed = true };
+                        input.Add(new JsonObject
+                        {
+                            ["type"] = matched.IsCustom ? "custom_tool_call_output" : "function_call_output",
+                            ["call_id"] = matched.CallId,
+                            ["output"] = outputContent
+                        });
+                    }
+                    else if (string.IsNullOrWhiteSpace(rawToolCallId))
+                    {
+                        // 无 call_id 的孤立 tool 消息降级为 user 文本，防止 Codex 返回 400 "call_id is required"。
+                        var fallbackText = outputContent is JsonValue jv && jv.TryGetValue<string>(out var ts)
+                            ? ts
+                            : outputContent.ToJsonString();
+                        input.Add(new JsonObject
+                        {
+                            ["type"] = "message",
+                            ["role"] = "user",
+                            ["content"] = new JsonArray
+                            {
+                                new JsonObject { ["type"] = "input_text", ["text"] = $"Tool output:\n{(string.IsNullOrWhiteSpace(fallbackText) ? "(empty)" : fallbackText)}" }
+                            }
+                        });
+                    }
+                    else
+                    {
+                        input.Add(new JsonObject
+                        {
+                            ["type"] = "function_call_output",
+                            ["call_id"] = ShortenCodexCallId(rawToolCallId),
+                            ["output"] = outputContent
+                        });
+                    }
                     continue;
                 }
 
+                pendingCalls.Clear();
                 var content = ConvertChatContentToResponses(messageObj["content"], role);
                 var hasVisibleMessageContent = content is JsonArray contentArray && contentArray.Count > 0;
 
@@ -452,27 +541,63 @@ public static partial class ProxyProtocolBridge
                 if (string.Equals(role, "assistant", StringComparison.OrdinalIgnoreCase)
                     && messageObj["tool_calls"] is JsonArray toolCalls)
                 {
-                    foreach (var toolCall in toolCalls)
+                    for (var callIdx = 0; callIdx < toolCalls.Count; callIdx++)
                     {
-                        if (toolCall is not JsonObject toolCallObj)
+                        if (toolCalls[callIdx] is not JsonObject toolCallObj)
                         {
                             continue;
                         }
 
-                        var callId = toolCallObj["id"]?.ToString();
-                        var responseCallId = string.IsNullOrWhiteSpace(callId)
-                            ? $"call_{Guid.NewGuid():N}"
-                            : callId;
+                        var sourceCallId = toolCallObj["id"]?.ToString() ?? string.Empty;
+                        var responseCallId = string.IsNullOrWhiteSpace(sourceCallId)
+                            ? $"call_missing_{msgIndex}_{callIdx}"
+                            : ShortenCodexCallId(sourceCallId);
+
+                        var callType = toolCallObj["type"]?.ToString();
+                        var isCustomCall = string.Equals(callType, "custom", StringComparison.OrdinalIgnoreCase);
+                        var rawToolName = isCustomCall
+                            ? toolCallObj["custom"]?["name"]?.ToString() ?? string.Empty
+                            : toolCallObj["function"]?["name"]?.ToString() ?? string.Empty;
+                        if (!isCustomCall && customToolNames.Contains(rawToolName))
+                        {
+                            isCustomCall = true;
+                        }
+
+                        pendingCalls.Add((responseCallId, sourceCallId, isCustomCall, false));
+                        var shortName = string.IsNullOrEmpty(rawToolName) ? string.Empty : MapShortToolName(rawToolName, toolNameForwardMap);
+
+                        if (isCustomCall)
+                        {
+                            var customInputNode = toolCallObj["custom"]?["input"] ?? toolCallObj["function"]?["arguments"];
+                            var customInput = customInputNode is JsonValue cv && cv.TryGetValue<string>(out var rawCustomInput)
+                                ? rawCustomInput
+                                : customInputNode?.ToJsonString() ?? string.Empty;
+                            input.Add(new JsonObject
+                            {
+                                ["type"] = "custom_tool_call",
+                                ["id"] = $"ctc_{Guid.NewGuid():N}",
+                                ["call_id"] = responseCallId,
+                                ["name"] = shortName,
+                                ["input"] = customInput
+                            });
+                            continue;
+                        }
 
                         // Responses 要求 function_call 的资源 id 使用 fc_ 前缀；
                         // Chat Completions 的 tool call id 通常是 call_，只能作为 call_id 保留。
+                        var argsNode = toolCallObj["function"]?["arguments"];
+                        var argsStr = argsNode is null
+                            ? "{}"
+                            : argsNode is JsonValue av && av.TryGetValue<string>(out var rawArgs)
+                                ? (string.IsNullOrWhiteSpace(rawArgs) ? "{}" : rawArgs)
+                                : argsNode.ToJsonString();
                         input.Add(new JsonObject
                         {
                             ["type"] = "function_call",
                             ["id"] = $"fc_{Guid.NewGuid():N}",
                             ["call_id"] = responseCallId,
-                            ["name"] = toolCallObj["function"]?["name"]?.DeepClone() ?? string.Empty,
-                            ["arguments"] = toolCallObj["function"]?["arguments"]?.DeepClone() ?? "{}"
+                            ["name"] = shortName,
+                            ["arguments"] = argsStr
                         });
                     }
                 }
@@ -493,6 +618,7 @@ public static partial class ProxyProtocolBridge
         CopyIfPresent(root, payload, "user");
         CopyIfPresent(root, payload, "metadata");
         CopyIfPresent(root, payload, "store");
+        CopyIfPresent(root, payload, "service_tier");
 
         // Codex 上游要求 store 必须为 false；原始 Chat 请求不携带此字段时强制设置
         if (payload["store"] is null)
@@ -512,11 +638,15 @@ public static partial class ProxyProtocolBridge
             payload["max_output_tokens"] = maxTokens.DeepClone();
         }
 
-        if (root.TryGetPropertyValue("reasoning_effort", out var reasoningEffortNode) && reasoningEffortNode is not null)
+        // null / 空白 / 非字符串 reasoning_effort 一律视为未设置，避免把 "" 或数字透传导致上游 400（对照 CPA 6065b82d）。
+        if (root.TryGetPropertyValue("reasoning_effort", out var reasoningEffortNode)
+            && reasoningEffortNode is JsonValue effortVal
+            && effortVal.TryGetValue<string>(out var effortStr)
+            && !string.IsNullOrWhiteSpace(effortStr))
         {
             payload["reasoning"] = new JsonObject
             {
-                ["effort"] = reasoningEffortNode.DeepClone()
+                ["effort"] = effortStr.Trim()
             };
         }
 
@@ -547,17 +677,29 @@ public static partial class ProxyProtocolBridge
                 }
 
                 var toolType = toolObj["type"]?.ToString() ?? "function";
-                if (string.Equals(toolType, "function", StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(toolType, "custom", StringComparison.OrdinalIgnoreCase))
                 {
+                    var defObj = toolObj["custom"] as JsonObject ?? toolObj;
+                    var customCopy = (JsonObject)defObj.DeepClone();
+                    customCopy["type"] = "custom";
+                    if (customCopy["name"]?.ToString() is { Length: > 0 } cn)
+                    {
+                        customCopy["name"] = MapShortToolName(cn, toolNameForwardMap);
+                    }
+                    responsesTools.Add(customCopy);
+                }
+                else if (string.Equals(toolType, "function", StringComparison.OrdinalIgnoreCase))
+                {
+                    var fnName = toolObj["function"]?["name"]?.ToString() ?? string.Empty;
                     var convertedTool = new JsonObject
                     {
                         ["type"] = "function",
-                        ["name"] = toolObj["function"]?["name"]?.DeepClone() ?? string.Empty,
+                        ["name"] = string.IsNullOrEmpty(fnName) ? string.Empty : MapShortToolName(fnName, toolNameForwardMap),
                         ["description"] = toolObj["function"]?["description"]?.DeepClone(),
-                        ["parameters"] = toolObj["function"]?["parameters"]?.DeepClone() ?? new JsonObject()
+                        ["parameters"] = SanitizeResponsesParametersSchema(toolObj["function"]?["parameters"]),
+                        // Chat Completions 默认 strict=false，Responses API 省略时默认 strict=true；未显式开启时明确传 false（对照 CPA codex_openai_request.go）。
+                        ["strict"] = toolObj["function"]?["strict"]?.DeepClone() ?? JsonValue.Create(false)
                     };
-                    if (toolObj["function"]?["strict"] is JsonNode strict)
-                        convertedTool["strict"] = strict.DeepClone();
                     responsesTools.Add(convertedTool);
                 }
                 else
@@ -571,7 +713,7 @@ public static partial class ProxyProtocolBridge
 
         if (root.TryGetPropertyValue("tool_choice", out var toolChoiceNode) && toolChoiceNode is not null)
         {
-            payload["tool_choice"] = ConvertChatToolChoiceToResponses(toolChoiceNode);
+            payload["tool_choice"] = ConvertChatToolChoiceToResponses(toolChoiceNode, toolNameForwardMap);
         }
 
         if (root.TryGetPropertyValue("parallel_tool_calls", out var parallelToolCallsNode)
@@ -1591,6 +1733,15 @@ public static partial class ProxyProtocolBridge
     /// 将 Responses API 非流式响应转换为 Chat Completions 非流式响应。
     /// </summary>
     public static string ConvertResponsesResponseToChat(string responseBody, string modelName, int inputTokens, int cachedTokens, int outputTokens)
+        => ConvertResponsesResponseToChat(responseBody, modelName, inputTokens, cachedTokens, outputTokens, reverseToolNames: null);
+
+    internal static string ConvertResponsesResponseToChat(
+        string responseBody,
+        string modelName,
+        int inputTokens,
+        int cachedTokens,
+        int outputTokens,
+        IReadOnlyDictionary<string, string>? reverseToolNames)
     {
         try
         {
@@ -1605,6 +1756,7 @@ public static partial class ProxyProtocolBridge
 
             // 终态校验：status=failed/cancelled 或携带 error 对象的 2xx 响应不能当成功空回答转换，
             // 返回空串交由调用层触发 fallback（部分上游失败响应仍会带非空 output）。
+            var isIncompleteLength = false;
             if (root.TryGetProperty("status", out var statusEl) && statusEl.ValueKind == JsonValueKind.String)
             {
                 var statusValue = statusEl.GetString();
@@ -1612,6 +1764,25 @@ public static partial class ProxyProtocolBridge
                     || string.Equals(statusValue, "cancelled", StringComparison.OrdinalIgnoreCase))
                 {
                     return string.Empty;
+                }
+
+                if (string.Equals(statusValue, "incomplete", StringComparison.OrdinalIgnoreCase))
+                {
+                    var incReason = root.TryGetProperty("incomplete_details", out var incEl)
+                        && incEl.ValueKind == JsonValueKind.Object
+                        && incEl.TryGetProperty("reason", out var incReasonEl)
+                        && incReasonEl.ValueKind == JsonValueKind.String
+                        ? incReasonEl.GetString()
+                        : null;
+                    if (string.Equals(incReason, "max_output_tokens", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(incReason, "max_tokens", StringComparison.OrdinalIgnoreCase))
+                    {
+                        isIncompleteLength = true;
+                    }
+                    else
+                    {
+                        return string.Empty;
+                    }
                 }
             }
 
@@ -1692,17 +1863,68 @@ public static partial class ProxyProtocolBridge
                         }
                     }
                 }
-                else if (string.Equals(itemType, "function_call", StringComparison.OrdinalIgnoreCase))
+                else if (string.Equals(itemType, "reasoning", StringComparison.OrdinalIgnoreCase))
                 {
+                    if (item.TryGetProperty("summary", out var summaryEl) && summaryEl.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var summaryItem in summaryEl.EnumerateArray())
+                        {
+                            if (summaryItem.ValueKind == JsonValueKind.Object
+                                && summaryItem.TryGetProperty("text", out var sumTextEl)
+                                && sumTextEl.ValueKind == JsonValueKind.String)
+                            {
+                                var text = sumTextEl.GetString();
+                                if (!string.IsNullOrEmpty(text))
+                                {
+                                    reasoningText = string.Concat(reasoningText, text);
+                                }
+                            }
+                        }
+                    }
+
+                    if (item.TryGetProperty("content", out var reasonContentEl) && reasonContentEl.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var reasonPart in reasonContentEl.EnumerateArray())
+                        {
+                            if (reasonPart.ValueKind == JsonValueKind.Object
+                                && reasonPart.TryGetProperty("text", out var reasonTextEl)
+                                && reasonTextEl.ValueKind == JsonValueKind.String)
+                            {
+                                var text = reasonTextEl.GetString();
+                                if (!string.IsNullOrEmpty(text))
+                                {
+                                    reasoningText = string.Concat(reasoningText, text);
+                                }
+                            }
+                        }
+                    }
+                }
+                else if (string.Equals(itemType, "function_call", StringComparison.OrdinalIgnoreCase)
+                         || string.Equals(itemType, "custom_tool_call", StringComparison.OrdinalIgnoreCase))
+                {
+                    var isCustom = string.Equals(itemType, "custom_tool_call", StringComparison.OrdinalIgnoreCase);
                     var callId = item.TryGetProperty("call_id", out var callIdEl) && callIdEl.ValueKind == JsonValueKind.String
                         ? callIdEl.GetString() ?? string.Empty
                         : string.Empty;
-                    var toolName = item.TryGetProperty("name", out var nameEl) && nameEl.ValueKind == JsonValueKind.String
+                    var rawToolName = item.TryGetProperty("name", out var nameEl) && nameEl.ValueKind == JsonValueKind.String
                         ? nameEl.GetString() ?? string.Empty
                         : string.Empty;
-                    var arguments = item.TryGetProperty("arguments", out var argsEl)
-                        ? argsEl.ValueKind == JsonValueKind.String ? argsEl.GetString() ?? "{}" : argsEl.GetRawText()
-                        : "{}";
+                    var toolName = RestoreToolName(rawToolName, reverseToolNames);
+                    string arguments;
+                    if (isCustom)
+                    {
+                        var customInput = item.TryGetProperty("input", out var inputEl)
+                            ? (inputEl.ValueKind == JsonValueKind.String ? inputEl.GetString() ?? string.Empty : inputEl.GetRawText())
+                            : string.Empty;
+                        arguments = new JsonObject { ["input"] = customInput }.ToJsonString();
+                    }
+                    else
+                    {
+                        arguments = item.TryGetProperty("arguments", out var argsEl)
+                            ? argsEl.ValueKind == JsonValueKind.String ? argsEl.GetString() ?? "{}" : argsEl.GetRawText()
+                            : "{}";
+                        if (string.IsNullOrWhiteSpace(arguments)) arguments = "{}";
+                    }
 
                     toolCalls.Add(new JsonObject
                     {
@@ -1714,8 +1936,16 @@ public static partial class ProxyProtocolBridge
                             ["arguments"] = arguments
                         }
                     });
-                    finishReason = "tool_calls";
+                    if (!isIncompleteLength)
+                    {
+                        finishReason = "tool_calls";
+                    }
                 }
+            }
+
+            if (isIncompleteLength)
+            {
+                finishReason = "length";
             }
 
             var promptTokens = inputTokens;
@@ -1809,16 +2039,28 @@ public static partial class ProxyProtocolBridge
     /// 将 Responses SSE 事件流整体转换为 Chat Completions SSE。
     /// </summary>
     public static string ConvertResponsesStreamingToChat(string responseBody, string modelName, int inputTokens, int cachedTokens, int outputTokens)
+        => ConvertResponsesStreamingToChat(responseBody, modelName, inputTokens, cachedTokens, outputTokens, reverseToolNames: null);
+
+    internal static string ConvertResponsesStreamingToChat(
+        string responseBody,
+        string modelName,
+        int inputTokens,
+        int cachedTokens,
+        int outputTokens,
+        IReadOnlyDictionary<string, string>? reverseToolNames)
     {
-        return ConvertResponsesStreamingToChat(
-            responseBody,
-            new ResponsesToChatStreamState
-            {
-                Model = modelName,
-                InputTokens = inputTokens,
-                CachedTokens = cachedTokens,
-                OutputTokens = outputTokens
-            });
+        var state = new ResponsesToChatStreamState
+        {
+            Model = modelName,
+            InputTokens = inputTokens,
+            CachedTokens = cachedTokens,
+            OutputTokens = outputTokens
+        };
+        if (reverseToolNames is not null)
+        {
+            foreach (var (k, v) in reverseToolNames) state.ReverseToolNames[k] = v;
+        }
+        return ConvertResponsesStreamingToChat(responseBody, state);
     }
 
     /// <summary>
@@ -1837,6 +2079,122 @@ public static partial class ProxyProtocolBridge
             if (state.Completed || state.ConversionFailed)
             {
                 return string.Empty;
+            }
+
+            static bool TryGetMessageItemKey(JsonElement root, JsonElement itemEl, out string itemId, out int outputIndex)
+            {
+                itemId = string.Empty;
+                if (itemEl.ValueKind == JsonValueKind.Object
+                    && itemEl.TryGetProperty("id", out var idEl) && idEl.ValueKind == JsonValueKind.String)
+                {
+                    itemId = idEl.GetString() ?? string.Empty;
+                }
+                else if (root.TryGetProperty("item_id", out var itemIdEl) && itemIdEl.ValueKind == JsonValueKind.String)
+                {
+                    itemId = itemIdEl.GetString() ?? string.Empty;
+                }
+
+                outputIndex = root.TryGetProperty("output_index", out var oiEl) && oiEl.ValueKind == JsonValueKind.Number
+                    && oiEl.TryGetInt32(out var oi)
+                    ? oi
+                    : -1;
+                return !string.IsNullOrEmpty(itemId) || outputIndex >= 0;
+            }
+
+            void MarkMessageItemDelta(string itemId, int outputIndex)
+            {
+                if (!string.IsNullOrEmpty(itemId)) state.MessageItemDeltaById[itemId] = true;
+                if (outputIndex >= 0) state.MessageItemDeltaByIndex[outputIndex] = true;
+                if (string.IsNullOrEmpty(itemId) && outputIndex < 0) state.SawUnkeyedTextDelta = true;
+            }
+
+            bool HasMessageItemDelta(string itemId, int outputIndex)
+            {
+                if (!string.IsNullOrEmpty(itemId) && state.MessageItemDeltaById.GetValueOrDefault(itemId)) return true;
+                if (outputIndex >= 0 && state.MessageItemDeltaByIndex.GetValueOrDefault(outputIndex)) return true;
+                return state.SawUnkeyedTextDelta;
+            }
+
+            void MarkMessageItemDone(string itemId, int outputIndex)
+            {
+                if (!string.IsNullOrEmpty(itemId)) state.MessageItemDoneById.Add(itemId);
+                if (outputIndex >= 0) state.MessageItemDoneByIndex.Add(outputIndex);
+            }
+
+            bool WasMessageItemHandled(string itemId, int outputIndex)
+            {
+                if (state.SawUnkeyedTextDelta) return true;
+                if (!string.IsNullOrEmpty(itemId) && (state.MessageItemDoneById.Contains(itemId) || state.MessageItemDeltaById.GetValueOrDefault(itemId))) return true;
+                if (outputIndex >= 0 && (state.MessageItemDoneByIndex.Contains(outputIndex) || state.MessageItemDeltaByIndex.GetValueOrDefault(outputIndex))) return true;
+                return false;
+            }
+
+            void MarkReasoningItemDelta(string itemId, int outputIndex)
+            {
+                if (!string.IsNullOrEmpty(itemId)) state.ReasoningItemDeltaById[itemId] = true;
+                if (outputIndex >= 0) state.ReasoningItemDeltaByIndex[outputIndex] = true;
+                if (string.IsNullOrEmpty(itemId) && outputIndex < 0) state.SawUnkeyedReasoningDelta = true;
+            }
+
+            bool HasReasoningItemDelta(string itemId, int outputIndex)
+            {
+                if (!string.IsNullOrEmpty(itemId) && state.ReasoningItemDeltaById.GetValueOrDefault(itemId)) return true;
+                if (outputIndex >= 0 && state.ReasoningItemDeltaByIndex.GetValueOrDefault(outputIndex)) return true;
+                return state.SawUnkeyedReasoningDelta;
+            }
+
+            void MarkReasoningItemDone(string itemId, int outputIndex)
+            {
+                if (!string.IsNullOrEmpty(itemId)) state.ReasoningItemDoneById.Add(itemId);
+                if (outputIndex >= 0) state.ReasoningItemDoneByIndex.Add(outputIndex);
+            }
+
+            bool WasReasoningItemHandled(string itemId, int outputIndex)
+            {
+                if (state.SawUnkeyedReasoningDelta) return true;
+                if (!string.IsNullOrEmpty(itemId) && (state.ReasoningItemDoneById.Contains(itemId) || state.ReasoningItemDeltaById.GetValueOrDefault(itemId))) return true;
+                if (outputIndex >= 0 && (state.ReasoningItemDoneByIndex.Contains(outputIndex) || state.ReasoningItemDeltaByIndex.GetValueOrDefault(outputIndex))) return true;
+                return false;
+            }
+
+            void EmitAssistantText(string deltaText)
+            {
+                if (string.IsNullOrEmpty(deltaText)) return;
+                if (!state.RoleChunkSent)
+                {
+                    builder.Append(BuildChatCompletionChunk(state.Model, new JsonObject
+                    {
+                        ["role"] = "assistant",
+                        ["content"] = string.Empty
+                    }, null, null));
+                    state.RoleChunkSent = true;
+                }
+
+                contentText.Append(deltaText);
+                builder.Append(BuildChatCompletionChunk(state.Model, new JsonObject
+                {
+                    ["content"] = deltaText
+                }, null, null));
+            }
+
+            void EmitAssistantReasoning(string deltaText)
+            {
+                if (string.IsNullOrEmpty(deltaText)) return;
+                if (!state.RoleChunkSent)
+                {
+                    builder.Append(BuildChatCompletionChunk(state.Model, new JsonObject
+                    {
+                        ["role"] = "assistant",
+                        ["content"] = string.Empty
+                    }, null, null));
+                    state.RoleChunkSent = true;
+                }
+
+                reasoningText.Append(deltaText);
+                builder.Append(BuildChatCompletionChunk(state.Model, new JsonObject
+                {
+                    ["reasoning_content"] = deltaText
+                }, null, null));
             }
 
             using var reader = new StringReader(responseBody);
@@ -1898,28 +2256,21 @@ public static partial class ProxyProtocolBridge
                     return;
                 }
 
-                if (string.Equals(eventType, "response.output_text.delta", StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(eventType, "response.output_text.delta", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(eventType, "response.output_text.done", StringComparison.OrdinalIgnoreCase))
                 {
-                    var deltaText = root.TryGetProperty("delta", out var deltaEl) && deltaEl.ValueKind == JsonValueKind.String
-                        ? deltaEl.GetString() ?? string.Empty
-                        : string.Empty;
-                    if (!string.IsNullOrEmpty(deltaText))
+                    TryGetMessageItemKey(root, default, out var msgItemId, out var msgOutIdx);
+                    var isDone = string.Equals(eventType, "response.output_text.done", StringComparison.OrdinalIgnoreCase);
+                    if (!isDone || !HasMessageItemDelta(msgItemId, msgOutIdx))
                     {
-                        if (!state.RoleChunkSent)
+                        var deltaText = root.TryGetProperty(isDone ? "text" : "delta", out var deltaEl) && deltaEl.ValueKind == JsonValueKind.String
+                            ? deltaEl.GetString() ?? string.Empty
+                            : string.Empty;
+                        if (!string.IsNullOrEmpty(deltaText))
                         {
-                            builder.Append(BuildChatCompletionChunk(state.Model, new JsonObject
-                            {
-                                ["role"] = "assistant",
-                                ["content"] = string.Empty
-                            }, null, null));
-                            state.RoleChunkSent = true;
+                            EmitAssistantText(deltaText);
+                            MarkMessageItemDelta(msgItemId, msgOutIdx);
                         }
-
-                        contentText.Append(deltaText);
-                        builder.Append(BuildChatCompletionChunk(state.Model, new JsonObject
-                        {
-                            ["content"] = deltaText
-                        }, null, null));
                     }
 
                     currentEvent = string.Empty;
@@ -1929,28 +2280,20 @@ public static partial class ProxyProtocolBridge
                 if (string.Equals(eventType, "response.refusal.delta", StringComparison.OrdinalIgnoreCase)
                     || string.Equals(eventType, "response.refusal.done", StringComparison.OrdinalIgnoreCase))
                 {
-                    var deltaText = root.TryGetProperty("delta", out var deltaEl) && deltaEl.ValueKind == JsonValueKind.String
-                        ? deltaEl.GetString() ?? string.Empty
-                        : root.TryGetProperty("refusal", out var refusalEl) && refusalEl.ValueKind == JsonValueKind.String
-                            ? refusalEl.GetString() ?? string.Empty
-                            : string.Empty;
-                    if (!string.IsNullOrEmpty(deltaText))
+                    TryGetMessageItemKey(root, default, out var msgItemId, out var msgOutIdx);
+                    var isDone = string.Equals(eventType, "response.refusal.done", StringComparison.OrdinalIgnoreCase);
+                    if (!isDone || !HasMessageItemDelta(msgItemId, msgOutIdx))
                     {
-                        if (!state.RoleChunkSent)
+                        var deltaText = root.TryGetProperty("delta", out var deltaEl) && deltaEl.ValueKind == JsonValueKind.String
+                            ? deltaEl.GetString() ?? string.Empty
+                            : root.TryGetProperty("refusal", out var refusalEl) && refusalEl.ValueKind == JsonValueKind.String
+                                ? refusalEl.GetString() ?? string.Empty
+                                : string.Empty;
+                        if (!string.IsNullOrEmpty(deltaText))
                         {
-                            builder.Append(BuildChatCompletionChunk(state.Model, new JsonObject
-                            {
-                                ["role"] = "assistant",
-                                ["content"] = string.Empty
-                            }, null, null));
-                            state.RoleChunkSent = true;
+                            EmitAssistantText(deltaText);
+                            MarkMessageItemDelta(msgItemId, msgOutIdx);
                         }
-
-                        contentText.Append(deltaText);
-                        builder.Append(BuildChatCompletionChunk(state.Model, new JsonObject
-                        {
-                            ["content"] = deltaText
-                        }, null, null));
                     }
 
                     currentEvent = string.Empty;
@@ -1962,75 +2305,148 @@ public static partial class ProxyProtocolBridge
                     && messageItemEl.ValueKind == JsonValueKind.Object
                     && messageItemEl.TryGetProperty("type", out var messageItemTypeEl)
                     && messageItemTypeEl.ValueKind == JsonValueKind.String
-                    && string.Equals(messageItemTypeEl.GetString(), "message", StringComparison.OrdinalIgnoreCase)
-                    && messageItemEl.TryGetProperty("content", out var messageContentEl)
-                    && messageContentEl.ValueKind == JsonValueKind.Array)
+                    && string.Equals(messageItemTypeEl.GetString(), "message", StringComparison.OrdinalIgnoreCase))
                 {
-                    var extractedTexts = new List<string>();
-                    foreach (var contentPart in messageContentEl.EnumerateArray())
-                    {
-                        if (!contentPart.TryGetProperty("type", out var contentPartTypeEl)
-                            || contentPartTypeEl.ValueKind != JsonValueKind.String)
-                        {
-                            continue;
-                        }
+                    TryGetMessageItemKey(root, messageItemEl, out var addedMsgId, out var addedMsgIdx);
+                    if (!string.IsNullOrEmpty(addedMsgId)) state.MessageItemDeltaById[addedMsgId] = false;
+                    if (addedMsgIdx >= 0) state.MessageItemDeltaByIndex[addedMsgIdx] = false;
 
-                        var contentPartType = contentPartTypeEl.GetString();
-                        if ((string.Equals(contentPartType, "output_text", StringComparison.OrdinalIgnoreCase)
-                                || string.Equals(contentPartType, "text", StringComparison.OrdinalIgnoreCase))
-                            && contentPart.TryGetProperty("text", out var contentPartTextEl)
-                            && contentPartTextEl.ValueKind == JsonValueKind.String)
-                        {
-                            extractedTexts.Add(contentPartTextEl.GetString() ?? string.Empty);
-                        }
-                    }
-
-                    if (extractedTexts.Count > 0)
+                    if (messageItemEl.TryGetProperty("content", out var messageContentEl)
+                        && messageContentEl.ValueKind == JsonValueKind.Array)
                     {
-                        var deltaText = string.Concat(extractedTexts);
-                        if (!state.RoleChunkSent)
+                        var extractedTexts = new List<string>();
+                        foreach (var contentPart in messageContentEl.EnumerateArray())
                         {
-                            builder.Append(BuildChatCompletionChunk(state.Model, new JsonObject
+                            if (!contentPart.TryGetProperty("type", out var contentPartTypeEl)
+                                || contentPartTypeEl.ValueKind != JsonValueKind.String)
                             {
-                                ["role"] = "assistant",
-                                ["content"] = string.Empty
-                            }, null, null));
-                            state.RoleChunkSent = true;
+                                continue;
+                            }
+
+                            var contentPartType = contentPartTypeEl.GetString();
+                            if ((string.Equals(contentPartType, "output_text", StringComparison.OrdinalIgnoreCase)
+                                    || string.Equals(contentPartType, "text", StringComparison.OrdinalIgnoreCase))
+                                && contentPart.TryGetProperty("text", out var contentPartTextEl)
+                                && contentPartTextEl.ValueKind == JsonValueKind.String)
+                            {
+                                extractedTexts.Add(contentPartTextEl.GetString() ?? string.Empty);
+                            }
                         }
 
-                        contentText.Append(deltaText);
-                        builder.Append(BuildChatCompletionChunk(state.Model, new JsonObject
+                        var inlineText = string.Concat(extractedTexts);
+                        if (!string.IsNullOrEmpty(inlineText))
                         {
-                            ["content"] = deltaText
-                        }, null, null));
+                            EmitAssistantText(inlineText);
+                            MarkMessageItemDelta(addedMsgId, addedMsgIdx);
+                        }
                     }
 
                     currentEvent = string.Empty;
                     return;
                 }
 
-                if (string.Equals(eventType, "response.reasoning_summary_text.delta", StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(eventType, "response.output_item.done", StringComparison.OrdinalIgnoreCase)
+                    && root.TryGetProperty("item", out var doneMsgOrReasoningEl)
+                    && doneMsgOrReasoningEl.ValueKind == JsonValueKind.Object
+                    && doneMsgOrReasoningEl.TryGetProperty("type", out var doneMsgTypeEl)
+                    && doneMsgTypeEl.ValueKind == JsonValueKind.String
+                    && string.Equals(doneMsgTypeEl.GetString(), "message", StringComparison.OrdinalIgnoreCase))
                 {
-                    var deltaText = root.TryGetProperty("delta", out var deltaEl) && deltaEl.ValueKind == JsonValueKind.String
-                        ? deltaEl.GetString() ?? string.Empty
-                        : string.Empty;
-                    if (!string.IsNullOrEmpty(deltaText))
+                    TryGetMessageItemKey(root, doneMsgOrReasoningEl, out var doneMsgId, out var doneMsgIdx);
+                    if (!HasMessageItemDelta(doneMsgId, doneMsgIdx)
+                        && doneMsgOrReasoningEl.TryGetProperty("content", out var doneContentEl)
+                        && doneContentEl.ValueKind == JsonValueKind.Array)
                     {
-                        if (!state.RoleChunkSent)
+                        var fallbackParts = new List<string>();
+                        foreach (var part in doneContentEl.EnumerateArray())
                         {
-                            builder.Append(BuildChatCompletionChunk(state.Model, new JsonObject
+                            if (part.ValueKind != JsonValueKind.Object || !part.TryGetProperty("type", out var ptEl) || ptEl.ValueKind != JsonValueKind.String)
+                                continue;
+                            var pt = ptEl.GetString();
+                            if ((string.Equals(pt, "output_text", StringComparison.OrdinalIgnoreCase) || string.Equals(pt, "text", StringComparison.OrdinalIgnoreCase))
+                                && part.TryGetProperty("text", out var txEl) && txEl.ValueKind == JsonValueKind.String)
                             {
-                                ["role"] = "assistant",
-                                ["content"] = string.Empty
-                            }, null, null));
-                            state.RoleChunkSent = true;
+                                fallbackParts.Add(txEl.GetString() ?? string.Empty);
+                            }
+                            else if (string.Equals(pt, "refusal", StringComparison.OrdinalIgnoreCase))
+                            {
+                                var rf = part.TryGetProperty("refusal", out var rfEl) && rfEl.ValueKind == JsonValueKind.String
+                                    ? rfEl.GetString() ?? string.Empty
+                                    : (part.TryGetProperty("text", out var rtxEl) && rtxEl.ValueKind == JsonValueKind.String ? rtxEl.GetString() ?? string.Empty : string.Empty);
+                                if (!string.IsNullOrEmpty(rf)) fallbackParts.Add(rf);
+                            }
                         }
 
-                        reasoningText.Append(deltaText);
-                        builder.Append(BuildChatCompletionChunk(state.Model, new JsonObject
+                        var fallbackText = string.Concat(fallbackParts);
+                        if (!string.IsNullOrEmpty(fallbackText))
                         {
-                            ["reasoning_content"] = deltaText
-                        }, null, null));
+                            EmitAssistantText(fallbackText);
+                            MarkMessageItemDelta(doneMsgId, doneMsgIdx);
+                        }
+                    }
+
+                    MarkMessageItemDone(doneMsgId, doneMsgIdx);
+                    currentEvent = string.Empty;
+                    return;
+                }
+
+                if (string.Equals(eventType, "response.output_item.done", StringComparison.OrdinalIgnoreCase)
+                    && root.TryGetProperty("item", out var doneReasoningEl)
+                    && doneReasoningEl.ValueKind == JsonValueKind.Object
+                    && doneReasoningEl.TryGetProperty("type", out var doneReasonTypeEl)
+                    && doneReasonTypeEl.ValueKind == JsonValueKind.String
+                    && string.Equals(doneReasonTypeEl.GetString(), "reasoning", StringComparison.OrdinalIgnoreCase))
+                {
+                    TryGetMessageItemKey(root, doneReasoningEl, out var doneReasonId, out var doneReasonIdx);
+                    if (!HasReasoningItemDelta(doneReasonId, doneReasonIdx))
+                    {
+                        var reasonSb = new StringBuilder();
+                        if (doneReasoningEl.TryGetProperty("summary", out var sumArr) && sumArr.ValueKind == JsonValueKind.Array)
+                        {
+                            foreach (var sp in sumArr.EnumerateArray())
+                            {
+                                if (sp.ValueKind == JsonValueKind.Object && sp.TryGetProperty("text", out var st) && st.ValueKind == JsonValueKind.String)
+                                    reasonSb.Append(st.GetString());
+                            }
+                        }
+                        if (doneReasoningEl.TryGetProperty("content", out var contArr) && contArr.ValueKind == JsonValueKind.Array)
+                        {
+                            foreach (var cp in contArr.EnumerateArray())
+                            {
+                                if (cp.ValueKind == JsonValueKind.Object && cp.TryGetProperty("text", out var ct) && ct.ValueKind == JsonValueKind.String)
+                                    reasonSb.Append(ct.GetString());
+                            }
+                        }
+
+                        if (reasonSb.Length > 0)
+                        {
+                            EmitAssistantReasoning(reasonSb.ToString());
+                            MarkReasoningItemDelta(doneReasonId, doneReasonIdx);
+                        }
+                    }
+
+                    MarkReasoningItemDone(doneReasonId, doneReasonIdx);
+                    currentEvent = string.Empty;
+                    return;
+                }
+
+                if (string.Equals(eventType, "response.reasoning_summary_text.delta", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(eventType, "response.reasoning_text.delta", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(eventType, "response.reasoning_summary_text.done", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(eventType, "response.reasoning_text.done", StringComparison.OrdinalIgnoreCase))
+                {
+                    TryGetMessageItemKey(root, default, out var rItemId, out var rOutIdx);
+                    var isDone = eventType.EndsWith(".done", StringComparison.OrdinalIgnoreCase);
+                    if (!isDone || !HasReasoningItemDelta(rItemId, rOutIdx))
+                    {
+                        var deltaText = root.TryGetProperty(isDone ? "text" : "delta", out var deltaEl) && deltaEl.ValueKind == JsonValueKind.String
+                            ? deltaEl.GetString() ?? string.Empty
+                            : string.Empty;
+                        if (!string.IsNullOrEmpty(deltaText))
+                        {
+                            EmitAssistantReasoning(deltaText);
+                            MarkReasoningItemDelta(rItemId, rOutIdx);
+                        }
                     }
 
                     currentEvent = string.Empty;
@@ -2042,17 +2458,20 @@ public static partial class ProxyProtocolBridge
                     && itemEl.ValueKind == JsonValueKind.Object
                     && itemEl.TryGetProperty("type", out var itemTypeEl)
                     && itemTypeEl.ValueKind == JsonValueKind.String
-                    && string.Equals(itemTypeEl.GetString(), "function_call", StringComparison.OrdinalIgnoreCase))
+                    && (string.Equals(itemTypeEl.GetString(), "function_call", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(itemTypeEl.GetString(), "custom_tool_call", StringComparison.OrdinalIgnoreCase)))
                 {
+                    var isCustom = string.Equals(itemTypeEl.GetString(), "custom_tool_call", StringComparison.OrdinalIgnoreCase);
                     var index = root.TryGetProperty("output_index", out var indexEl) && indexEl.ValueKind == JsonValueKind.Number
                         ? indexEl.GetInt32()
                         : toolCalls.Count;
                     var callId = itemEl.TryGetProperty("call_id", out var callIdEl) && callIdEl.ValueKind == JsonValueKind.String
                         ? callIdEl.GetString() ?? string.Empty
                         : string.Empty;
-                    var name = itemEl.TryGetProperty("name", out var nameEl) && nameEl.ValueKind == JsonValueKind.String
+                    var rawName = itemEl.TryGetProperty("name", out var nameEl) && nameEl.ValueKind == JsonValueKind.String
                         ? nameEl.GetString() ?? string.Empty
                         : string.Empty;
+                    var name = RestoreToolName(rawName, state.ReverseToolNames);
 
                     if (!state.ToolCallChatIndices.TryGetValue(index, out var chatIndex))
                     {
@@ -2062,8 +2481,12 @@ public static partial class ProxyProtocolBridge
 
                     if (!toolCalls.TryGetValue(index, out var toolCall))
                     {
-                        toolCall = new ResponsesToolCallState();
+                        toolCall = new ResponsesToolCallState { IsCustom = isCustom };
                         toolCalls[index] = toolCall;
+                    }
+                    else if (isCustom)
+                    {
+                        toolCall.IsCustom = true;
                     }
 
                     if (!string.IsNullOrWhiteSpace(callId))
@@ -2132,6 +2555,7 @@ public static partial class ProxyProtocolBridge
                         }
 
                         toolCall.Arguments.Append(deltaText);
+                        toolCall.ArgumentsEmitted = true;
 
                         if (!state.ToolCallChatIndices.TryGetValue(outputIndex, out var chatIndex))
                         {
@@ -2169,6 +2593,242 @@ public static partial class ProxyProtocolBridge
                     return;
                 }
 
+                if (string.Equals(eventType, "response.function_call_arguments.done", StringComparison.OrdinalIgnoreCase))
+                {
+                    var outputIndex = root.TryGetProperty("output_index", out var indexEl) && indexEl.ValueKind == JsonValueKind.Number
+                        ? indexEl.GetInt32()
+                        : -1;
+                    var fullArgs = root.TryGetProperty("arguments", out var argsEl) && argsEl.ValueKind == JsonValueKind.String
+                        ? argsEl.GetString() ?? string.Empty
+                        : string.Empty;
+                    if (outputIndex >= 0
+                        && toolCalls.TryGetValue(outputIndex, out var toolCall) && !toolCall.ArgumentsEmitted)
+                    {
+                        var normalizedArgs = string.IsNullOrWhiteSpace(fullArgs) ? "{}" : fullArgs;
+                        toolCall.Arguments.Append(normalizedArgs);
+                        toolCall.ArgumentsEmitted = true;
+
+                        if (!state.ToolCallChatIndices.TryGetValue(outputIndex, out var chatIndex))
+                        {
+                            chatIndex = state.ToolCallChatIndices.Count;
+                            state.ToolCallChatIndices[outputIndex] = chatIndex;
+                        }
+
+                        if (!state.RoleChunkSent)
+                        {
+                            builder.Append(BuildChatCompletionChunk(state.Model, new JsonObject
+                            {
+                                ["role"] = "assistant",
+                                ["content"] = string.Empty
+                            }, null, null));
+                            state.RoleChunkSent = true;
+                        }
+
+                        builder.Append(BuildChatCompletionChunk(state.Model, new JsonObject
+                        {
+                            ["tool_calls"] = new JsonArray
+                            {
+                                new JsonObject
+                                {
+                                    ["index"] = chatIndex,
+                                    ["function"] = new JsonObject
+                                    {
+                                        ["arguments"] = normalizedArgs
+                                    }
+                                }
+                            }
+                        }, null, null));
+                    }
+
+                    currentEvent = string.Empty;
+                    return;
+                }
+
+                if (string.Equals(eventType, "response.custom_tool_call_input.delta", StringComparison.OrdinalIgnoreCase))
+                {
+                    var outputIndex = root.TryGetProperty("output_index", out var indexEl) && indexEl.ValueKind == JsonValueKind.Number
+                        ? indexEl.GetInt32()
+                        : -1;
+                    var deltaText = root.TryGetProperty("delta", out var deltaEl) && deltaEl.ValueKind == JsonValueKind.String
+                        ? deltaEl.GetString() ?? string.Empty
+                        : string.Empty;
+                    if (outputIndex >= 0 && !string.IsNullOrEmpty(deltaText))
+                    {
+                        if (!toolCalls.TryGetValue(outputIndex, out var toolCall))
+                        {
+                            toolCall = new ResponsesToolCallState { Id = $"call_{Guid.NewGuid():N}", IsCustom = true };
+                            toolCalls[outputIndex] = toolCall;
+                        }
+                        toolCall.IsCustom = true;
+                        toolCall.CustomInput.Append(deltaText);
+                    }
+
+                    currentEvent = string.Empty;
+                    return;
+                }
+
+                if (string.Equals(eventType, "response.custom_tool_call_input.done", StringComparison.OrdinalIgnoreCase))
+                {
+                    var outputIndex = root.TryGetProperty("output_index", out var indexEl) && indexEl.ValueKind == JsonValueKind.Number
+                        ? indexEl.GetInt32()
+                        : -1;
+                    if (outputIndex >= 0 && toolCalls.TryGetValue(outputIndex, out var toolCall) && !toolCall.ArgumentsEmitted)
+                    {
+                        var customInput = root.TryGetProperty("input", out var inputEl) && inputEl.ValueKind == JsonValueKind.String
+                            ? inputEl.GetString() ?? string.Empty
+                            : toolCall.CustomInput.ToString();
+                        var jsonArgs = new JsonObject { ["input"] = customInput }.ToJsonString();
+                        toolCall.Arguments.Append(jsonArgs);
+                        toolCall.ArgumentsEmitted = true;
+
+                        if (!state.ToolCallChatIndices.TryGetValue(outputIndex, out var chatIndex))
+                        {
+                            chatIndex = state.ToolCallChatIndices.Count;
+                            state.ToolCallChatIndices[outputIndex] = chatIndex;
+                        }
+
+                        if (!state.RoleChunkSent)
+                        {
+                            builder.Append(BuildChatCompletionChunk(state.Model, new JsonObject
+                            {
+                                ["role"] = "assistant",
+                                ["content"] = string.Empty
+                            }, null, null));
+                            state.RoleChunkSent = true;
+                        }
+
+                        builder.Append(BuildChatCompletionChunk(state.Model, new JsonObject
+                        {
+                            ["tool_calls"] = new JsonArray
+                            {
+                                new JsonObject
+                                {
+                                    ["index"] = chatIndex,
+                                    ["function"] = new JsonObject
+                                    {
+                                        ["arguments"] = jsonArgs
+                                    }
+                                }
+                            }
+                        }, null, null));
+                    }
+
+                    currentEvent = string.Empty;
+                    return;
+                }
+
+                if (string.Equals(eventType, "response.output_item.done", StringComparison.OrdinalIgnoreCase)
+                    && root.TryGetProperty("item", out var doneItemEl)
+                    && doneItemEl.ValueKind == JsonValueKind.Object
+                    && doneItemEl.TryGetProperty("type", out var doneTypeEl)
+                    && doneTypeEl.ValueKind == JsonValueKind.String
+                    && (string.Equals(doneTypeEl.GetString(), "function_call", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(doneTypeEl.GetString(), "custom_tool_call", StringComparison.OrdinalIgnoreCase)))
+                {
+                    var isCustom = string.Equals(doneTypeEl.GetString(), "custom_tool_call", StringComparison.OrdinalIgnoreCase);
+                    var outputIndex = root.TryGetProperty("output_index", out var indexEl) && indexEl.ValueKind == JsonValueKind.Number
+                        ? indexEl.GetInt32()
+                        : toolCalls.Count;
+                    var callId = doneItemEl.TryGetProperty("call_id", out var callIdEl) && callIdEl.ValueKind == JsonValueKind.String
+                        ? callIdEl.GetString() ?? string.Empty
+                        : string.Empty;
+                    var rawName = doneItemEl.TryGetProperty("name", out var nameEl) && nameEl.ValueKind == JsonValueKind.String
+                        ? nameEl.GetString() ?? string.Empty
+                        : string.Empty;
+                    var name = RestoreToolName(rawName, state.ReverseToolNames);
+
+                    if (!state.ToolCallChatIndices.TryGetValue(outputIndex, out var chatIndex))
+                    {
+                        chatIndex = state.ToolCallChatIndices.Count;
+                        state.ToolCallChatIndices[outputIndex] = chatIndex;
+                    }
+
+                    if (!toolCalls.TryGetValue(outputIndex, out var toolCall))
+                    {
+                        toolCall = new ResponsesToolCallState
+                        {
+                            Id = string.IsNullOrWhiteSpace(callId) ? $"call_{Guid.NewGuid():N}" : callId,
+                            Name = name,
+                            IsCustom = isCustom
+                        };
+                        toolCalls[outputIndex] = toolCall;
+
+                        if (!state.RoleChunkSent)
+                        {
+                            builder.Append(BuildChatCompletionChunk(state.Model, new JsonObject
+                            {
+                                ["role"] = "assistant",
+                                ["content"] = string.Empty
+                            }, null, null));
+                            state.RoleChunkSent = true;
+                        }
+
+                        builder.Append(BuildChatCompletionChunk(state.Model, new JsonObject
+                        {
+                            ["tool_calls"] = new JsonArray
+                            {
+                                new JsonObject
+                                {
+                                    ["index"] = chatIndex,
+                                    ["id"] = toolCall.Id,
+                                    ["type"] = "function",
+                                    ["function"] = new JsonObject
+                                    {
+                                        ["name"] = toolCall.Name,
+                                        ["arguments"] = string.Empty
+                                    }
+                                }
+                            }
+                        }, null, null));
+                    }
+
+                    if (!toolCall.ArgumentsEmitted)
+                    {
+                        string? fallbackArgs = null;
+                        if (isCustom)
+                        {
+                            var customInput = doneItemEl.TryGetProperty("input", out var inputEl) && inputEl.ValueKind == JsonValueKind.String
+                                ? inputEl.GetString() ?? string.Empty
+                                : toolCall.CustomInput.ToString();
+                            fallbackArgs = new JsonObject { ["input"] = customInput }.ToJsonString();
+                        }
+                        else if (doneItemEl.TryGetProperty("arguments", out var argsEl))
+                        {
+                            fallbackArgs = argsEl.ValueKind == JsonValueKind.String
+                                ? argsEl.GetString() ?? "{}"
+                                : argsEl.GetRawText();
+                            if (string.IsNullOrWhiteSpace(fallbackArgs)) fallbackArgs = "{}";
+                        }
+                        else
+                        {
+                            fallbackArgs = "{}";
+                        }
+
+                        if (!string.IsNullOrEmpty(fallbackArgs))
+                        {
+                            toolCall.Arguments.Append(fallbackArgs);
+                            toolCall.ArgumentsEmitted = true;
+                            builder.Append(BuildChatCompletionChunk(state.Model, new JsonObject
+                            {
+                                ["tool_calls"] = new JsonArray
+                                {
+                                    new JsonObject
+                                    {
+                                        ["index"] = chatIndex,
+                                        ["function"] = new JsonObject
+                                        {
+                                            ["arguments"] = fallbackArgs
+                                        }
+                                    }
+                                }
+                            }, null, null));
+                        }
+                    }
+
+                    currentEvent = string.Empty;
+                    return;
+                }
+
                 if ((string.Equals(eventType, "response.completed", StringComparison.OrdinalIgnoreCase)
                     || string.Equals(eventType, "response.incomplete", StringComparison.OrdinalIgnoreCase))
                     && root.TryGetProperty("response", out var completedResponse)
@@ -2193,16 +2853,22 @@ public static partial class ProxyProtocolBridge
                         && completedOutputEl.ValueKind == JsonValueKind.Array)
                     {
                         var extractedTexts = new List<string>();
+                        var completedIdx = -1;
                         foreach (var outputItem in completedOutputEl.EnumerateArray())
                         {
+                            completedIdx++;
                             if (!outputItem.TryGetProperty("type", out var outputItemTypeEl)
                                 || outputItemTypeEl.ValueKind != JsonValueKind.String)
                             {
                                 continue;
                             }
 
+                            var completedItemId = outputItem.TryGetProperty("id", out var cidEl) && cidEl.ValueKind == JsonValueKind.String
+                                ? cidEl.GetString() ?? string.Empty
+                                : string.Empty;
                             var outputItemType = outputItemTypeEl.GetString();
                             if (string.Equals(outputItemType, "message", StringComparison.OrdinalIgnoreCase)
+                                && !WasMessageItemHandled(completedItemId, completedIdx)
                                 && outputItem.TryGetProperty("content", out var outputContentEl)
                                 && outputContentEl.ValueKind == JsonValueKind.Array)
                             {
@@ -2222,64 +2888,59 @@ public static partial class ProxyProtocolBridge
                                     {
                                         extractedTexts.Add(outputContentTextEl.GetString() ?? string.Empty);
                                     }
+                                    else if (string.Equals(outputContentType, "refusal", StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        var rfText = outputContentPart.TryGetProperty("refusal", out var rfEl) && rfEl.ValueKind == JsonValueKind.String
+                                            ? rfEl.GetString() ?? string.Empty
+                                            : (outputContentPart.TryGetProperty("text", out var rtxEl) && rtxEl.ValueKind == JsonValueKind.String ? rtxEl.GetString() ?? string.Empty : string.Empty);
+                                        if (!string.IsNullOrEmpty(rfText)) extractedTexts.Add(rfText);
+                                    }
                                     else if ((string.Equals(outputContentType, "reasoning", StringComparison.OrdinalIgnoreCase)
                                               || string.Equals(outputContentType, "reasoning_summary", StringComparison.OrdinalIgnoreCase))
                                              && outputContentPart.TryGetProperty("text", out var outputReasoningTextEl)
-                                             && outputReasoningTextEl.ValueKind == JsonValueKind.String)
+                                             && outputReasoningTextEl.ValueKind == JsonValueKind.String
+                                             && !WasReasoningItemHandled(completedItemId, completedIdx))
                                     {
                                         var completedReasoning = outputReasoningTextEl.GetString() ?? string.Empty;
-                                        if (!string.IsNullOrEmpty(completedReasoning)
-                                            && reasoningText.Length == 0)
-                                        {
-                                            if (!state.RoleChunkSent)
-                                            {
-                                                builder.Append(BuildChatCompletionChunk(state.Model, new JsonObject
-                                                {
-                                                    ["role"] = "assistant",
-                                                    ["content"] = string.Empty
-                                                }, null, null));
-                                                state.RoleChunkSent = true;
-                                            }
-
-                                            reasoningText.Append(completedReasoning);
-                                            builder.Append(BuildChatCompletionChunk(state.Model, new JsonObject
-                                            {
-                                                ["reasoning_content"] = completedReasoning
-                                            }, null, null));
-                                        }
+                                        EmitAssistantReasoning(completedReasoning);
                                     }
                                 }
                             }
                             else if (string.Equals(outputItemType, "reasoning", StringComparison.OrdinalIgnoreCase)
-                                     && outputItem.TryGetProperty("summary", out var summaryEl)
-                                     && summaryEl.ValueKind == JsonValueKind.Array
-                                     && reasoningText.Length == 0)
+                                     && !WasReasoningItemHandled(completedItemId, completedIdx))
                             {
-                                var completedReasoning = string.Concat(summaryEl.EnumerateArray()
-                                    .Where(summaryPart => summaryPart.TryGetProperty("text", out var summaryTextEl)
-                                        && summaryTextEl.ValueKind == JsonValueKind.String)
-                                    .Select(summaryPart => summaryPart.GetProperty("text").GetString() ?? string.Empty));
-                                if (!string.IsNullOrEmpty(completedReasoning))
+                                var completedReasoningSb = new StringBuilder();
+                                if (outputItem.TryGetProperty("summary", out var summaryEl)
+                                    && summaryEl.ValueKind == JsonValueKind.Array)
                                 {
-                                    if (!state.RoleChunkSent)
+                                    foreach (var summaryPart in summaryEl.EnumerateArray())
                                     {
-                                        builder.Append(BuildChatCompletionChunk(state.Model, new JsonObject
-                                        {
-                                            ["role"] = "assistant",
-                                            ["content"] = string.Empty
-                                        }, null, null));
-                                        state.RoleChunkSent = true;
+                                        if (summaryPart.ValueKind == JsonValueKind.Object
+                                            && summaryPart.TryGetProperty("text", out var summaryTextEl)
+                                            && summaryTextEl.ValueKind == JsonValueKind.String)
+                                            completedReasoningSb.Append(summaryTextEl.GetString());
                                     }
-
-                                    reasoningText.Append(completedReasoning);
-                                    builder.Append(BuildChatCompletionChunk(state.Model, new JsonObject
+                                }
+                                if (outputItem.TryGetProperty("content", out var reasonContEl)
+                                    && reasonContEl.ValueKind == JsonValueKind.Array)
+                                {
+                                    foreach (var reasonPart in reasonContEl.EnumerateArray())
                                     {
-                                        ["reasoning_content"] = completedReasoning
-                                    }, null, null));
+                                        if (reasonPart.ValueKind == JsonValueKind.Object
+                                            && reasonPart.TryGetProperty("text", out var reasonTextEl)
+                                            && reasonTextEl.ValueKind == JsonValueKind.String)
+                                            completedReasoningSb.Append(reasonTextEl.GetString());
+                                    }
+                                }
+                                if (completedReasoningSb.Length > 0)
+                                {
+                                    EmitAssistantReasoning(completedReasoningSb.ToString());
                                 }
                             }
-                            else if (string.Equals(outputItemType, "function_call", StringComparison.OrdinalIgnoreCase))
+                            else if (string.Equals(outputItemType, "function_call", StringComparison.OrdinalIgnoreCase)
+                                     || string.Equals(outputItemType, "custom_tool_call", StringComparison.OrdinalIgnoreCase))
                             {
+                                var isCustom = string.Equals(outputItemType, "custom_tool_call", StringComparison.OrdinalIgnoreCase);
                                 var index = outputItem.TryGetProperty("output_index", out var outputIndexEl)
                                     && outputIndexEl.ValueKind == JsonValueKind.Number
                                     ? outputIndexEl.GetInt32()
@@ -2288,22 +2949,42 @@ public static partial class ProxyProtocolBridge
                                     && callIdEl.ValueKind == JsonValueKind.String
                                     ? callIdEl.GetString() ?? string.Empty
                                     : string.Empty;
-                                var name = outputItem.TryGetProperty("name", out var nameEl)
+                                var rawName = outputItem.TryGetProperty("name", out var nameEl)
                                     && nameEl.ValueKind == JsonValueKind.String
                                     ? nameEl.GetString() ?? string.Empty
                                     : string.Empty;
-                                var arguments = outputItem.TryGetProperty("arguments", out var argumentsEl)
-                                    ? argumentsEl.ValueKind == JsonValueKind.String
-                                        ? argumentsEl.GetString() ?? string.Empty
-                                        : argumentsEl.GetRawText()
-                                    : string.Empty;
+                                var name = RestoreToolName(rawName, state.ReverseToolNames);
+                                string arguments;
+                                if (isCustom)
+                                {
+                                    var customInput = outputItem.TryGetProperty("input", out var inputEl)
+                                        ? (inputEl.ValueKind == JsonValueKind.String ? inputEl.GetString() ?? string.Empty : inputEl.GetRawText())
+                                        : string.Empty;
+                                    arguments = new JsonObject { ["input"] = customInput }.ToJsonString();
+                                }
+                                else
+                                {
+                                    arguments = outputItem.TryGetProperty("arguments", out var argumentsEl)
+                                        ? argumentsEl.ValueKind == JsonValueKind.String
+                                            ? argumentsEl.GetString() ?? "{}"
+                                            : argumentsEl.GetRawText()
+                                        : "{}";
+                                    if (string.IsNullOrWhiteSpace(arguments)) arguments = "{}";
+                                }
+
+                                if (!state.ToolCallChatIndices.TryGetValue(index, out var chatIndex))
+                                {
+                                    chatIndex = state.ToolCallChatIndices.Count;
+                                    state.ToolCallChatIndices[index] = chatIndex;
+                                }
 
                                 if (!toolCalls.TryGetValue(index, out var toolCall))
                                 {
                                     toolCall = new ResponsesToolCallState
                                     {
                                         Id = string.IsNullOrWhiteSpace(callId) ? $"call_{Guid.NewGuid():N}" : callId,
-                                        Name = name
+                                        Name = name,
+                                        IsCustom = isCustom
                                     };
                                     toolCalls[index] = toolCall;
 
@@ -2323,7 +3004,7 @@ public static partial class ProxyProtocolBridge
                                         {
                                             new JsonObject
                                             {
-                                                ["index"] = index,
+                                                ["index"] = chatIndex,
                                                 ["id"] = toolCall.Id,
                                                 ["type"] = "function",
                                                 ["function"] = new JsonObject
@@ -2336,16 +3017,17 @@ public static partial class ProxyProtocolBridge
                                     }, null, null));
                                 }
 
-                                if (!string.IsNullOrEmpty(arguments) && toolCall.Arguments.Length == 0)
+                                if (!string.IsNullOrEmpty(arguments) && !toolCall.ArgumentsEmitted && toolCall.Arguments.Length == 0)
                                 {
                                     toolCall.Arguments.Append(arguments);
+                                    toolCall.ArgumentsEmitted = true;
                                     builder.Append(BuildChatCompletionChunk(state.Model, new JsonObject
                                     {
                                         ["tool_calls"] = new JsonArray
                                         {
                                             new JsonObject
                                             {
-                                                ["index"] = index,
+                                                ["index"] = chatIndex,
                                                 ["function"] = new JsonObject
                                                 {
                                                     ["arguments"] = arguments
@@ -2357,24 +3039,9 @@ public static partial class ProxyProtocolBridge
                             }
                         }
 
-                        if (extractedTexts.Count > 0 && contentText.Length == 0)
+                        if (extractedTexts.Count > 0)
                         {
-                            var completedText = string.Concat(extractedTexts);
-                            if (!state.RoleChunkSent)
-                            {
-                                builder.Append(BuildChatCompletionChunk(state.Model, new JsonObject
-                                {
-                                    ["role"] = "assistant",
-                                    ["content"] = string.Empty
-                                }, null, null));
-                                state.RoleChunkSent = true;
-                            }
-
-                            contentText.Append(completedText);
-                            builder.Append(BuildChatCompletionChunk(state.Model, new JsonObject
-                            {
-                                ["content"] = completedText
-                            }, null, null));
+                            EmitAssistantText(string.Concat(extractedTexts));
                         }
                     }
 
@@ -2498,17 +3165,39 @@ public static partial class ProxyProtocolBridge
         var result = new JsonArray();
         foreach (var part in contentArray)
         {
-            if (part is not JsonObject partObj)
-                throw new ProtocolConversionException("Chat content block cannot be converted to Responses safely.");
+            if (part is JsonValue textScalar && textScalar.TryGetValue(out string? rawScalar) && rawScalar is not null)
+            {
+                result.Add(new JsonObject
+                {
+                    ["type"] = string.Equals(role, "assistant", StringComparison.OrdinalIgnoreCase) ? "output_text" : "input_text",
+                    ["text"] = rawScalar
+                });
+                continue;
+            }
+            if (part is not JsonObject partObj) continue;
 
             var type = partObj["type"]?.ToString() ?? string.Empty;
-            if (string.Equals(type, "text", StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(type, "text", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(type, "input_text", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(type, "output_text", StringComparison.OrdinalIgnoreCase))
             {
                 result.Add(new JsonObject
                 {
                     ["type"] = string.Equals(role, "assistant", StringComparison.OrdinalIgnoreCase) ? "output_text" : "input_text",
                     ["text"] = partObj["text"]?.DeepClone() ?? string.Empty
                 });
+                continue;
+            }
+
+            if (string.Equals(type, "refusal", StringComparison.OrdinalIgnoreCase))
+            {
+                var refusalText = partObj["refusal"]?.ToString() ?? partObj["text"]?.ToString() ?? string.Empty;
+                if (!string.IsNullOrEmpty(refusalText))
+                {
+                    result.Add(string.Equals(role, "assistant", StringComparison.OrdinalIgnoreCase)
+                        ? new JsonObject { ["type"] = "refusal", ["refusal"] = refusalText }
+                        : new JsonObject { ["type"] = "input_text", ["text"] = refusalText });
+                }
                 continue;
             }
 
@@ -2523,7 +3212,49 @@ public static partial class ProxyProtocolBridge
                 });
                 continue;
             }
-            throw new ProtocolConversionException("Chat content block cannot be converted to Responses safely.");
+
+            if (string.Equals(type, "input_image", StringComparison.OrdinalIgnoreCase)
+                && !string.IsNullOrWhiteSpace(partObj["image_url"]?.ToString()))
+            {
+                result.Add(new JsonObject
+                {
+                    ["type"] = "input_image",
+                    ["image_url"] = partObj["image_url"]!.DeepClone()
+                });
+                continue;
+            }
+
+            if (string.Equals(type, "file", StringComparison.OrdinalIgnoreCase) && partObj["file"] is JsonObject fileObj)
+            {
+                var inputFile = new JsonObject { ["type"] = "input_file" };
+                if (fileObj["file_data"]?.ToString() is { Length: > 0 } fd) inputFile["file_data"] = fd;
+                if (fileObj["file_url"]?.ToString() is { Length: > 0 } fu) inputFile["file_url"] = fu;
+                if (fileObj["file_id"]?.ToString() is { Length: > 0 } fi) inputFile["file_id"] = fi;
+                if (fileObj["filename"]?.ToString() is { Length: > 0 } fn) inputFile["filename"] = fn;
+                if (inputFile.Count > 1) result.Add(inputFile);
+                continue;
+            }
+
+            if (string.Equals(type, "input_file", StringComparison.OrdinalIgnoreCase))
+            {
+                result.Add(partObj.DeepClone());
+                continue;
+            }
+
+            if (string.Equals(type, "thinking", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(type, "reasoning", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (partObj["text"]?.ToString() is { Length: > 0 } fallbackText)
+            {
+                result.Add(new JsonObject
+                {
+                    ["type"] = string.Equals(role, "assistant", StringComparison.OrdinalIgnoreCase) ? "output_text" : "input_text",
+                    ["text"] = fallbackText
+                });
+            }
         }
 
         return result;
@@ -2532,7 +3263,7 @@ public static partial class ProxyProtocolBridge
     /// <summary>
     /// 转换 Chat tool_choice 为 Responses tool_choice。
     /// </summary>
-    private static JsonNode? ConvertChatToolChoiceToResponses(JsonNode toolChoice)
+    private static JsonNode? ConvertChatToolChoiceToResponses(JsonNode toolChoice, IReadOnlyDictionary<string, string>? toolNameForwardMap = null)
     {
         if (toolChoice is JsonValue value && value.TryGetValue(out string? stringValue))
         {
@@ -2550,13 +3281,132 @@ public static partial class ProxyProtocolBridge
                     return new JsonObject
                     {
                         ["type"] = "function",
-                        ["name"] = functionName
+                        ["name"] = MapShortToolName(functionName, toolNameForwardMap)
                     };
                 }
             }
         }
 
         return toolChoice.DeepClone();
+    }
+
+    internal static IEnumerable<string?> ExtractChatToolNames(JsonObject root)
+    {
+        if (root["tools"] is not JsonArray tools) yield break;
+        foreach (var toolNode in tools)
+        {
+            if (toolNode is JsonObject toolObj
+                && string.Equals(toolObj["type"]?.ToString() ?? "function", "function", StringComparison.OrdinalIgnoreCase)
+                && toolObj["function"]?["name"]?.ToString() is { Length: > 0 } name)
+            {
+                yield return name;
+            }
+        }
+    }
+
+    internal static IReadOnlyDictionary<string, string>? BuildChatReverseToolNames(string? originalChatRequestBody)
+    {
+        if (string.IsNullOrWhiteSpace(originalChatRequestBody)) return null;
+        try
+        {
+            if (JsonNode.Parse(originalChatRequestBody) is not JsonObject root) return null;
+            var (_, reverse) = BuildResponsesToolNameMaps(ExtractChatToolNames(root));
+            return reverse.Count > 0 ? reverse : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public static void ConfigureChatReverseToolNames(ResponsesToChatStreamState state, string? originalChatRequestBody)
+    {
+        var reverse = BuildChatReverseToolNames(originalChatRequestBody);
+        if (reverse is null) return;
+        foreach (var (shortName, originalName) in reverse)
+        {
+            state.ReverseToolNames[shortName] = originalName;
+        }
+    }
+
+    private static string RestoreToolName(string name, IReadOnlyDictionary<string, string>? reverseMap)
+        => reverseMap is not null && reverseMap.TryGetValue(name, out var original) ? original : name;
+
+    private static JsonNode ConvertChatToolContentToResponsesOutput(JsonNode? content)
+    {
+        if (content is null) return string.Empty;
+        if (content is JsonValue value)
+        {
+            return value.TryGetValue<string>(out var s) ? s : value.ToJsonString();
+        }
+        if (content is not JsonArray array)
+        {
+            return content.ToJsonString();
+        }
+
+        var hasMultimodal = array.OfType<JsonObject>().Any(p =>
+            p["type"]?.ToString() is "image_url" or "input_image" or "file" or "input_file");
+        if (!hasMultimodal)
+        {
+            var texts = new List<string>();
+            foreach (var part in array)
+            {
+                if (part is JsonObject obj && obj["type"]?.ToString() is "text" or "input_text")
+                {
+                    var text = obj["text"]?.ToString();
+                    if (text is not null) texts.Add(text);
+                }
+                else
+                {
+                    texts.Add(part?.ToJsonString() ?? string.Empty);
+                }
+            }
+            return string.Join("\n", texts);
+        }
+
+        var items = new JsonArray();
+        foreach (var part in array)
+        {
+            if (part is not JsonObject obj)
+            {
+                items.Add(new JsonObject { ["type"] = "input_text", ["text"] = part?.ToJsonString() ?? string.Empty });
+                continue;
+            }
+            var type = obj["type"]?.ToString() ?? string.Empty;
+            if (string.Equals(type, "text", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(type, "input_text", StringComparison.OrdinalIgnoreCase))
+            {
+                items.Add(new JsonObject { ["type"] = "input_text", ["text"] = obj["text"]?.ToString() ?? string.Empty });
+            }
+            else if (string.Equals(type, "image_url", StringComparison.OrdinalIgnoreCase)
+                     && obj["image_url"]?["url"]?.ToString() is { Length: > 0 } imageUrl)
+            {
+                items.Add(new JsonObject { ["type"] = "input_image", ["image_url"] = imageUrl });
+            }
+            else if (string.Equals(type, "input_image", StringComparison.OrdinalIgnoreCase)
+                     && obj["image_url"]?.ToString() is { Length: > 0 } directUrl)
+            {
+                items.Add(new JsonObject { ["type"] = "input_image", ["image_url"] = directUrl });
+            }
+            else if (string.Equals(type, "file", StringComparison.OrdinalIgnoreCase) && obj["file"] is JsonObject fileObj)
+            {
+                var inputFile = new JsonObject { ["type"] = "input_file" };
+                if (fileObj["file_data"]?.ToString() is { Length: > 0 } fd) inputFile["file_data"] = fd;
+                if (fileObj["file_url"]?.ToString() is { Length: > 0 } fu) inputFile["file_url"] = fu;
+                if (fileObj["file_id"]?.ToString() is { Length: > 0 } fi) inputFile["file_id"] = fi;
+                if (fileObj["filename"]?.ToString() is { Length: > 0 } fn) inputFile["filename"] = fn;
+                items.Add(inputFile.Count > 1 ? inputFile : new JsonObject { ["type"] = "input_text", ["text"] = obj.ToJsonString() });
+            }
+            else if (string.Equals(type, "input_file", StringComparison.OrdinalIgnoreCase))
+            {
+                items.Add(obj.DeepClone());
+            }
+            else
+            {
+                items.Add(new JsonObject { ["type"] = "input_text", ["text"] = obj.ToJsonString() });
+            }
+        }
+        return items.Count > 0 ? items : string.Empty;
     }
 
     /// <summary>

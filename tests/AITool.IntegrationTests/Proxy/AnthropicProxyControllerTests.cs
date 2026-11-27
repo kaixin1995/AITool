@@ -1158,6 +1158,146 @@ public sealed class AnthropicProxyControllerTests
         logs[0].OutputTokens.Should().Be(5);
     }
 
+    [Fact]
+    public async Task Post_messages_codex_managed_source_uses_codex_desktop_defaults_strips_anthropic_headers_and_bridges_multimodal_tool_result()
+    {
+        const string longToolName = "mcp__filesystem_workspace_tools__read_and_validate_project_file_contents_with_metadata";
+        const string expectedShortToolName = "mcp__read_and_validate_project_file_contents_with_metadata";
+        var fakeForwardService = new AnthropicFakeProxyForwardService
+        {
+            ResponsesStreamingLines =
+            [
+                // 故意省略 event: 行，验证对 data-only Responses SSE 及 custom_tool_call 的完整兼容。
+                "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_codex\",\"status\":\"in_progress\",\"model\":\"gpt-5.4\",\"output\":[]}}",
+                string.Empty,
+                "data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"custom_tool_call\",\"id\":\"ct_1\",\"call_id\":\"call_custom_1\",\"name\":\"" + expectedShortToolName + "\",\"input\":\"{\\\"path\\\":\\\"README.md\\\"}\"}}",
+                string.Empty,
+                "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_codex\",\"status\":\"completed\",\"model\":\"gpt-5.4\",\"output\":[],\"usage\":{\"input_tokens\":50,\"input_tokens_details\":{\"cached_tokens\":10},\"output_tokens\":8}}}",
+                string.Empty
+            ]
+        };
+        await using var factory = new AnthropicProxyWebApplicationFactory(
+            fakeForwardService,
+            siteProtocol: "Responses",
+            baseUrl: "https://chatgpt.com/backend-api/codex",
+            managedSource: "Codex");
+        using var client = factory.CreateClient();
+
+        var requestJson = JsonSerializer.Serialize(new
+        {
+            model = "claude-proxy",
+            max_tokens = 256,
+            stream = true,
+            tools = new object[]
+            {
+                new
+                {
+                    name = longToolName,
+                    description = "Read and validate a workspace file",
+                    input_schema = new { type = "object" }
+                }
+            },
+            messages = new object[]
+            {
+                new { role = "user", content = "check README" },
+                new
+                {
+                    role = "assistant",
+                    content = new object[]
+                    {
+                        new { type = "tool_use", id = "call_prev_1", name = longToolName, input = new { path = "README.md" } }
+                    }
+                },
+                new
+                {
+                    role = "user",
+                    content = new object[]
+                    {
+                        new
+                        {
+                            type = "tool_result",
+                            tool_use_id = "call_prev_1",
+                            content = new object[]
+                            {
+                                new { type = "text", text = "file preview ok" },
+                                new { type = "tool_reference", tool_name = longToolName },
+                                new
+                                {
+                                    type = "image",
+                                    source = new { type = "base64", media_type = "image/png", data = "iVBORw0KGgo=" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        });
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/v1/messages")
+        {
+            Content = new StringContent(requestJson, Encoding.UTF8, "application/json")
+        };
+        request.Headers.Add("x-api-key", "anthropic-test-key");
+        request.Headers.Add("anthropic-version", "2023-06-01");
+        request.Headers.Add("anthropic-beta", "claude-code-20250219,interleaved-thinking-2025-05-14");
+
+        var response = await client.SendAsync(request);
+        var body = await response.Content.ReadAsStringAsync();
+
+        response.StatusCode.Should().Be(HttpStatusCode.OK, body);
+        fakeForwardService.Requests.Should().ContainSingle();
+        var forwarded = fakeForwardService.Requests[0];
+
+        // 托管 Codex 默认使用 Codex Desktop 官方客户端指纹，且不把 Anthropic 专有头泄露到 Codex 上游。
+        forwarded.ForwardHeaders.Should().ContainKey("Originator").WhoseValue.Should().Be("Codex Desktop");
+        forwarded.ForwardHeaders.Should().ContainKey("User-Agent").WhoseValue.Should().StartWith("Codex Desktop/");
+        forwarded.ForwardHeaders.Should().ContainKey("X-Oai-Attestation");
+        forwarded.ForwardHeaders.Should().NotContainKey("anthropic-version");
+        forwarded.ForwardHeaders.Should().NotContainKey("anthropic-beta");
+
+        using (var preparedDoc = JsonDocument.Parse(forwarded.PreparedRequestBody!))
+        {
+            var outboundToolName = preparedDoc.RootElement.GetProperty("tools")[0].GetProperty("name").GetString()!;
+            outboundToolName.Should().Be(expectedShortToolName);
+            outboundToolName.Length.Should().BeLessThanOrEqualTo(64);
+        }
+
+        forwarded.PreparedRequestBody.Should().Contain("input_image");
+        forwarded.PreparedRequestBody.Should().Contain("file preview ok");
+        body.Should().Contain("\"type\":\"tool_use\"");
+        body.Should().Contain("\"id\":\"call_custom_1\"");
+        body.Should().Contain(longToolName, "response SSE should restore the original long tool name");
+        body.Should().Contain("\"stop_reason\":\"tool_use\"");
+    }
+
+    [Fact]
+    public async Task Post_messages_codex_managed_source_respects_manual_vscode_preset_override()
+    {
+        var fakeForwardService = new AnthropicFakeProxyForwardService();
+        await using var factory = new AnthropicProxyWebApplicationFactory(
+            fakeForwardService,
+            siteProtocol: "Responses",
+            baseUrl: "https://chatgpt.com/backend-api/codex",
+            managedSource: "Codex",
+            mappingClientEmulation: ClientEmulationConstants.CodexVsCode);
+        using var client = factory.CreateClient();
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/v1/messages")
+        {
+            Content = new StringContent("{\"model\":\"claude-proxy\",\"max_tokens\":64,\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}", Encoding.UTF8, "application/json")
+        };
+        request.Headers.Add("x-api-key", "anthropic-test-key");
+
+        var response = await client.SendAsync(request);
+        var body = await response.Content.ReadAsStringAsync();
+
+        response.StatusCode.Should().Be(HttpStatusCode.OK, body);
+        fakeForwardService.Requests.Should().ContainSingle();
+        var headers = fakeForwardService.Requests[0].ForwardHeaders;
+        headers.Should().ContainKey("Originator").WhoseValue.Should().Be("codex_vscode");
+        headers.Should().ContainKey("User-Agent").WhoseValue.Should().StartWith("codex_vscode/");
+    }
+
     /// <summary>
     /// 发送一条默认的 Anthropic Messages 请求，便于复用基础测试输入。
     /// </summary>
@@ -1190,15 +1330,24 @@ internal sealed class AnthropicProxyWebApplicationFactory : WebApplicationFactor
     /// 保存当前测试站点声明的协议类型。
     /// </summary>
     private readonly string _siteProtocol;
+    private readonly string? _managedSource;
+    private readonly string? _mappingClientEmulation;
 
     /// <summary>
     /// 初始化 Anthropic 代理测试宿主。
     /// </summary>
-    public AnthropicProxyWebApplicationFactory(IProxyForwardService fakeForwardService, string siteProtocol = "Anthropic", string baseUrl = "https://anthropic-proxy.example.com")
+    public AnthropicProxyWebApplicationFactory(
+        IProxyForwardService fakeForwardService,
+        string siteProtocol = "Anthropic",
+        string baseUrl = "https://anthropic-proxy.example.com",
+        string? managedSource = null,
+        string? mappingClientEmulation = null)
     {
         _fakeForwardService = fakeForwardService;
         _siteProtocol = siteProtocol;
         _baseUrl = baseUrl;
+        _managedSource = managedSource;
+        _mappingClientEmulation = mappingClientEmulation;
     }
 
     /// <summary>
@@ -1244,10 +1393,32 @@ internal sealed class AnthropicProxyWebApplicationFactory : WebApplicationFactor
             BaseUrl = _baseUrl,
             ApiKey = "site-anthropic-key",
             ProtocolType = _siteProtocol,
+            ManagedSource = _managedSource,
             SupportsOpenAi = string.Equals(_siteProtocol, "OpenAI", StringComparison.OrdinalIgnoreCase),
             SupportsAnthropic = string.Equals(_siteProtocol, "Anthropic", StringComparison.OrdinalIgnoreCase),
+            SupportsResponses = string.Equals(_siteProtocol, "Responses", StringComparison.OrdinalIgnoreCase),
             IsEnabled = true
         });
+
+        if (!string.IsNullOrWhiteSpace(_mappingClientEmulation))
+        {
+            var libraryId = Guid.Parse("76767676-7676-7676-7676-767676767676");
+            db.ModelLibraryItems.Add(new AITool.Domain.Models.ModelLibraryItem
+            {
+                Id = libraryId,
+                ModelName = "claude-3-7-sonnet",
+                DisplayName = "claude-3-7-sonnet",
+                IsEnabled = true
+            });
+            db.SiteModelMappings.Add(new AITool.Domain.SiteCatalog.SiteModelMapping
+            {
+                SiteId = siteId,
+                ModelLibraryItemId = libraryId,
+                RemoteModelName = "claude-3-7-sonnet-real",
+                ClientEmulation = _mappingClientEmulation,
+                IsEnabled = true
+            });
+        }
 
         db.ProxyAccessKeys.Add(new ProxyAccessKey
         {

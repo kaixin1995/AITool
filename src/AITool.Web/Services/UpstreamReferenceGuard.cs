@@ -64,7 +64,8 @@ public sealed class UpstreamReferenceGuard(IUpstreamReferenceOwnerStore store) :
                             if (hasId && (!hasType || type.ValueKind != JsonValueKind.String
                                 || !IsExplicitInlineItem(item, type.GetString()))) throw Invalid("inline item fields or payload invalid");
                             CollectCompaction(item, references);
-                            RejectNestedReferences(item);
+                            var itemType = hasType && type.ValueKind == JsonValueKind.String ? type.GetString() : null;
+                            RejectNestedReferences(item, allowToolSchemaKeys: itemType is "additional_tools" or "tool_search_output");
                         }
                     }
                     catch (UpstreamReferenceException ex) when (ex.Code == "invalid_reference_shape")
@@ -179,11 +180,13 @@ public sealed class UpstreamReferenceGuard(IUpstreamReferenceOwnerStore store) :
         if (!HasString(item, "id") || !ValidOptionalStatus(item)) return false;
         return type switch
         {
-            "message" => HasOnly(item, "type", "id", "role", "content", "status", "phase")
+            "message" => HasOnly(item, "type", "id", "role", "content", "status", "phase", "channel", "end_turn")
                 && HasString(item, "role")
                 && item.GetProperty("role").GetString() is "user" or "assistant" or "system" or "developer"
                 && HasTextOrContent(item, "content")
-                && OptionalString(item, "phase"),
+                && OptionalString(item, "phase")
+                && OptionalString(item, "channel")
+                && OptionalBoolean(item, "end_turn"),
             "function_call" => HasOnly(item, "type", "id", "call_id", "name", "namespace", "arguments", "status")
                 && OptionalString(item, "namespace") && HasString(item, "call_id") && HasString(item, "name") && HasString(item, "arguments", allowEmpty: true),
             "function_call_output" => HasOnly(item, "type", "id", "call_id", "output", "status")
@@ -192,16 +195,56 @@ public sealed class UpstreamReferenceGuard(IUpstreamReferenceOwnerStore store) :
                 && OptionalString(item, "namespace") && HasString(item, "call_id") && HasString(item, "name") && HasString(item, "input", allowEmpty: true),
             "custom_tool_call_output" => HasOnly(item, "type", "id", "call_id", "name", "output", "status")
                 && OptionalString(item, "name") && HasString(item, "call_id") && HasTextOrContent(item, "output"),
+            "local_shell_call" => HasOnly(item, "type", "id", "call_id", "action", "status")
+                && HasString(item, "call_id")
+                && item.TryGetProperty("action", out var localShellAction) && localShellAction.ValueKind == JsonValueKind.Object,
+            "local_shell_call_output" => HasOnly(item, "type", "id", "call_id", "output", "status")
+                && HasString(item, "call_id") && HasTextOrContent(item, "output"),
+            "shell_call" => HasOnly(item, "type", "id", "call_id", "action", "environment", "status")
+                && HasString(item, "call_id")
+                && item.TryGetProperty("action", out var shellAction) && shellAction.ValueKind == JsonValueKind.Object,
+            "shell_call_output" => HasOnly(item, "type", "id", "call_id", "output", "max_output_length", "status")
+                && HasString(item, "call_id") && HasShellOutput(item),
+            "apply_patch_call" => HasOnly(item, "type", "id", "call_id", "operation", "status")
+                && HasString(item, "call_id")
+                && item.TryGetProperty("operation", out var patchOperation) && patchOperation.ValueKind == JsonValueKind.Object,
+            "apply_patch_call_output" => HasOnly(item, "type", "id", "call_id", "output", "status")
+                && HasString(item, "call_id")
+                && (OptionalString(item, "output", nullable: true) || HasTextOrContent(item, "output")),
             "reasoning" => HasOnly(item, "type", "id", "summary", "content", "encrypted_content", "status")
-                && (item.TryGetProperty("summary", out _) || HasString(item, "encrypted_content"))
+                && ((item.TryGetProperty("summary", out var summaryNode) && summaryNode.ValueKind == JsonValueKind.Array) || HasString(item, "encrypted_content"))
                 && OptionalTypedTextArray(item, "summary", "summary_text")
-                && OptionalTypedTextArray(item, "content", "reasoning_text")
+                && OptionalTypedTextArray(item, "content", "reasoning_text", "text")
                 && OptionalString(item, "encrypted_content", nullable: true),
             "compaction" or "compaction_summary" => HasOnly(item, "type", "id", "encrypted_content", "status")
                 && HasString(item, "encrypted_content"),
             "web_search_call" => HasOnly(item, "type", "id", "status", "action")
                 && item.TryGetProperty("action", out var action) && action.ValueKind == JsonValueKind.Object
                 && HasString(action, "type"),
+            "file_search_call" => HasOnly(item, "type", "id", "queries", "results", "status")
+                && item.TryGetProperty("queries", out var queries) && queries.ValueKind == JsonValueKind.Array,
+            "code_interpreter_call" => HasOnly(item, "type", "id", "container_id", "code", "outputs", "status")
+                && OptionalString(item, "container_id", nullable: true) && OptionalString(item, "code", nullable: true)
+                && (HasString(item, "code", allowEmpty: true) || HasString(item, "container_id") || item.TryGetProperty("outputs", out _)),
+            "image_generation_call" => HasOnly(item, "type", "id", "result", "status")
+                && OptionalString(item, "result", nullable: true)
+                && (item.TryGetProperty("result", out _) || HasString(item, "status")),
+            "mcp_call" => HasOnly(item, "type", "id", "server_label", "name", "arguments", "output", "error", "status")
+                && HasString(item, "server_label") && HasString(item, "name") && HasString(item, "arguments", allowEmpty: true)
+                && OptionalString(item, "output", nullable: true),
+            "mcp_list_tools" => HasOnly(item, "type", "id", "server_label", "tools", "error", "status")
+                && HasString(item, "server_label") && item.TryGetProperty("tools", out var mcpTools) && mcpTools.ValueKind == JsonValueKind.Array,
+            "mcp_approval_request" => HasOnly(item, "type", "id", "server_label", "name", "arguments", "status")
+                && HasString(item, "server_label") && HasString(item, "name") && HasString(item, "arguments", allowEmpty: true),
+            "mcp_approval_response" => HasOnly(item, "type", "id", "approval_request_id", "approve", "reason", "status")
+                && HasString(item, "approval_request_id")
+                && item.TryGetProperty("approve", out var approve) && approve.ValueKind is JsonValueKind.True or JsonValueKind.False
+                && OptionalString(item, "reason", nullable: true),
+            "computer_call" => HasOnly(item, "type", "id", "call_id", "action", "pending_safety_checks", "status")
+                && HasString(item, "call_id") && item.TryGetProperty("action", out var ccAction) && ccAction.ValueKind == JsonValueKind.Object,
+            "computer_call_output" => HasOnly(item, "type", "id", "call_id", "output", "acknowledged_safety_checks", "status")
+                && HasString(item, "call_id") && item.TryGetProperty("output", out var cco)
+                && cco.ValueKind is JsonValueKind.Object or JsonValueKind.String or JsonValueKind.Array,
             "additional_tools" => HasOnly(item, "type", "id", "role", "tools")
                 && HasString(item, "role") && item.TryGetProperty("tools", out var tools)
                 && tools.ValueKind == JsonValueKind.Array,
@@ -213,6 +256,17 @@ public sealed class UpstreamReferenceGuard(IUpstreamReferenceOwnerStore store) :
                 && found.ValueKind == JsonValueKind.Array,
             _ => false
         };
+    }
+
+    private static bool OptionalBoolean(JsonElement item, string name) =>
+        !item.TryGetProperty(name, out var value) || value.ValueKind is JsonValueKind.True or JsonValueKind.False;
+
+    private static bool HasShellOutput(JsonElement item)
+    {
+        if (!item.TryGetProperty("output", out var output)) return false;
+        if (output.ValueKind == JsonValueKind.String) return true;
+        return output.ValueKind == JsonValueKind.Array && output.EnumerateArray().All(entry =>
+            entry.ValueKind == JsonValueKind.Object);
     }
 
     private static bool HasOnly(JsonElement item, params string[] fields) =>
@@ -242,7 +296,7 @@ public sealed class UpstreamReferenceGuard(IUpstreamReferenceOwnerStore store) :
         if (part.ValueKind != JsonValueKind.Object || !HasString(part, "type")) return false;
         return part.GetProperty("type").GetString() switch
         {
-            "input_text" or "output_text" => HasString(part, "text", allowEmpty: true),
+            "input_text" or "output_text" or "text" => HasString(part, "text", allowEmpty: true),
             "refusal" => HasString(part, "refusal", allowEmpty: true),
             "input_image" => HasString(part, "image_url") || HasString(part, "file_id"),
             "input_file" => HasString(part, "file_data") || HasString(part, "file_id") || HasString(part, "file_url"),
@@ -252,16 +306,16 @@ public sealed class UpstreamReferenceGuard(IUpstreamReferenceOwnerStore store) :
         };
     }
 
-    private static bool OptionalTypedTextArray(JsonElement item, string name, string expectedType)
+    private static bool OptionalTypedTextArray(JsonElement item, string name, params string[] expectedTypes)
     {
-        if (!item.TryGetProperty(name, out var values)) return true;
+        if (!item.TryGetProperty(name, out var values) || values.ValueKind == JsonValueKind.Null) return true;
         return values.ValueKind == JsonValueKind.Array && values.EnumerateArray().All(part =>
             part.ValueKind == JsonValueKind.Object && HasOnly(part, "type", "text")
-            && HasString(part, "type") && part.GetProperty("type").GetString() == expectedType
+            && HasString(part, "type") && expectedTypes.Contains(part.GetProperty("type").GetString(), StringComparer.Ordinal)
             && HasString(part, "text", allowEmpty: true));
     }
 
-    private static void RejectNestedReferences(JsonElement element)
+    private static void RejectNestedReferences(JsonElement element, bool allowToolSchemaKeys = false, int depth = 0)
     {
         if (element.ValueKind == JsonValueKind.Object)
         {
@@ -270,11 +324,13 @@ public sealed class UpstreamReferenceGuard(IUpstreamReferenceOwnerStore store) :
             foreach (var property in element.EnumerateObject())
             {
                 if (property.Name is "item_reference" or "previous_response_id" or "conversation") throw Invalid();
-                RejectNestedReferences(property.Value);
+                // Tool declaration schemas inside additional_tools / tool_search_output legitimately define parameter names like "conversation".
+                if (allowToolSchemaKeys && depth == 0 && property.Name == "tools") continue;
+                RejectNestedReferences(property.Value, allowToolSchemaKeys, depth + 1);
             }
         }
         else if (element.ValueKind == JsonValueKind.Array)
-            foreach (var item in element.EnumerateArray()) RejectNestedReferences(item);
+            foreach (var item in element.EnumerateArray()) RejectNestedReferences(item, allowToolSchemaKeys, depth + 1);
     }
 
     private static JsonDocument Parse(string json)
@@ -311,11 +367,17 @@ public sealed class UpstreamReferenceGuard(IUpstreamReferenceOwnerStore store) :
         // Names and values are client-controlled: report only fixed protocol field names and value kinds.
         var name = type.ValueKind == JsonValueKind.String ? type.GetString() : null;
         name = name is "message" or "function_call" or "function_call_output" or "custom_tool_call"
-            or "custom_tool_call_output" or "reasoning" or "compaction" or "compaction_summary"
-            or "web_search_call" or "additional_tools" or "tool_search_call" or "tool_search_output"
+            or "custom_tool_call_output" or "local_shell_call" or "local_shell_call_output"
+            or "shell_call" or "shell_call_output" or "apply_patch_call" or "apply_patch_call_output"
+            or "reasoning" or "compaction" or "compaction_summary"
+            or "web_search_call" or "file_search_call" or "code_interpreter_call" or "image_generation_call"
+            or "mcp_call" or "mcp_list_tools" or "mcp_approval_request" or "mcp_approval_response"
+            or "computer_call" or "computer_call_output" or "additional_tools" or "tool_search_call" or "tool_search_output"
             or "item_reference" ? name : "unknown";
-        string[] knownFields = ["type", "id", "role", "content", "status", "phase", "call_id", "name",
-            "namespace", "arguments", "input", "output", "summary", "encrypted_content", "action", "tools", "execution"];
+        string[] knownFields = ["type", "id", "role", "content", "status", "phase", "channel", "end_turn", "call_id", "name",
+            "namespace", "arguments", "input", "output", "summary", "encrypted_content", "action", "environment", "operation",
+            "tools", "execution", "max_output_length", "server_label", "error", "approval_request_id", "approve", "reason",
+            "queries", "results", "container_id", "code", "outputs", "result", "pending_safety_checks", "acknowledged_safety_checks"];
         var fields = new List<string>();
         var unknown = 0;
         foreach (var property in item.EnumerateObject())

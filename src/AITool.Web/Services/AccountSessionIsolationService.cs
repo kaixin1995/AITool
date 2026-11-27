@@ -72,16 +72,27 @@ public sealed class AccountSessionIsolationService(SessionIsolationDeriver deriv
         var root = ParseObject(originalRequestBody);
         var inner = root?["request"] as JsonObject ?? root;
         var codexMetadata = ParseObject(Header(captured, "X-Codex-Turn-Metadata") ?? "{}");
-        var anthropicUser = ParseObject(Text((root?["metadata"] as JsonObject)?["user_id"]) ?? "{}");
+        var rawAnthropicUserId = Text((root?["metadata"] as JsonObject)?["user_id"]);
+        var anthropicUser = ParseObject(rawAnthropicUserId ?? "{}");
         var session = Text(root?["prompt_cache_key"]) ?? Header(captured, "Session-Id")
             ?? Header(captured, "X-Session-Id") ?? Header(captured, "X-Session-Affinity")
             ?? Header(captured, "X-Conversation-Id") ?? Header(captured, "Conversation_id")
             ?? Header(captured, "Thread-Id") ?? Header(captured, "X-Claude-Code-Session-Id")
             ?? Text(codexMetadata?["session_id"]) ?? Text(codexMetadata?["sessionId"])
-            ?? Text(anthropicUser?["session_id"]) ?? Text(inner?["sessionId"])
+            ?? Text(anthropicUser?["session_id"]) ?? ExtractLegacyClaudeSessionId(rawAnthropicUserId)
+            ?? Text(inner?["sessionId"])
             ?? Text((inner?["labels"] as JsonObject)?["trajectory_id"])
             ?? fallbackSeed ?? Guid.NewGuid().ToString("N");
         return new(clientScope, captured, session, Header(captured, "Conversation_id") ?? Header(captured, "X-Conversation-Id"), Header(captured, "Thread-Id"));
+    }
+
+    private static string? ExtractLegacyClaudeSessionId(string? rawUserId)
+    {
+        if (string.IsNullOrWhiteSpace(rawUserId)) return null;
+        var marker = rawUserId.LastIndexOf("_session_", StringComparison.Ordinal);
+        if (marker < 0) return null;
+        var suffix = rawUserId[(marker + "_session_".Length)..].Trim();
+        return string.IsNullOrWhiteSpace(suffix) ? null : suffix;
     }
 
     /// <summary>Ordinary API credentials are mutable in place, unlike managed account identities.

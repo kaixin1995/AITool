@@ -98,7 +98,8 @@ public sealed partial class OpenAiProxyController
         "X-Claude-Code-Session-Id", "X-Stainless-Arch", "X-Stainless-Lang", "X-Stainless-OS", "X-Stainless-Package-Version",
         "X-Stainless-Retry-Count", "X-Stainless-Runtime", "X-Stainless-Runtime-Version", "X-Stainless-Timeout",
         "anthropic-beta", "anthropic-dangerous-direct-browser-access", "anthropic-version", "anthropic-client-platform", "anthropic-client-version", "x-app", "Originator",
-        "Session-Id", "Thread-Id", "X-Codex-Beta-Features", "X-Codex-Turn-Metadata",
+        "Session-Id", "Thread-Id", "X-Client-Request-Id", "X-Codex-Beta-Features", "X-Codex-Turn-Metadata",
+        "X-Codex-Window-Id", "X-Oai-Attestation",
         "http-referer", "x-client-language", "x-client-timezone",
         "x-os-category", "x-os-version", "x-platform", "x-release-channel", "x-title",
         "x-zcode-agent", "x-zcode-app-version", "x-zcode-session-type", "Version",
@@ -251,20 +252,12 @@ public sealed partial class OpenAiProxyController
     }
 
     private static string EffectiveEmulation(CachedProxyRouteTarget route, string protocol)
-        => !string.IsNullOrWhiteSpace(route.ClientEmulation) && !string.Equals(route.ClientEmulation, Domain.Sites.ClientEmulationConstants.None, StringComparison.OrdinalIgnoreCase)
-            ? route.ClientEmulation
-            : string.Equals(protocol, "Gemini", StringComparison.OrdinalIgnoreCase)
-                ? Domain.Sites.ClientEmulationConstants.Antigravity
-                : Domain.Sites.ClientEmulationConstants.None;
+        => ClientEmulationEngine.ResolveEffectivePreset(route.ClientEmulation, protocol, route.ManagedSource);
 
     private static Dictionary<string, string> BuildReferenceHeaderTemplates(CachedProxyRouteTarget route, string protocol)
     {
-        // Codex's managed Responses path bypasses ResolveHeaders entirely.
-        var result = string.Equals(route.ManagedSource, "Codex", StringComparison.OrdinalIgnoreCase)
-                     && string.Equals(protocol, "Responses", StringComparison.OrdinalIgnoreCase)
-            ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-            : ClientEmulationEngine.GetPresetHeaderTemplates(EffectiveEmulation(route, protocol), route.SiteModelName,
-                route.GoogleProjectId, ProxyProtocolBridge.IsAntigravityTarget(route.BaseUrl));
+        var result = ClientEmulationEngine.GetPresetHeaderTemplates(EffectiveEmulation(route, protocol), route.SiteModelName,
+            route.GoogleProjectId, ProxyProtocolBridge.IsAntigravityTarget(route.BaseUrl));
         if (route.ExtraHeaders is not null)
             foreach (var pair in route.ExtraHeaders)
                 if (!string.IsNullOrWhiteSpace(pair.Key)) result[pair.Key] = pair.Value ?? string.Empty;
@@ -276,19 +269,21 @@ public sealed partial class OpenAiProxyController
         string actualProtocolType,
         string? preparedRequestBody)
     {
-        if (string.Equals(route.ManagedSource, "Codex", StringComparison.OrdinalIgnoreCase)
-            && string.Equals(actualProtocolType, "Responses", StringComparison.OrdinalIgnoreCase))
-        {
-            return MergeCodexResponsesHeaders(route.ExtraHeaders, Request.Headers, preparedRequestBody, route.SiteModelName, route.GoogleProjectId);
-        }
-
         var isAntigravity = ProxyProtocolBridge.IsAntigravityTarget(route.BaseUrl);
-        return ClientEmulationEngine.ResolveHeaders(
+        var resolvedHeaders = ClientEmulationEngine.ResolveHeaders(
             EffectiveEmulation(route, actualProtocolType),
             route.ExtraHeaders,
             route.SiteModelName,
             route.GoogleProjectId,
             isAntigravity);
+
+        if (string.Equals(route.ManagedSource, "Codex", StringComparison.OrdinalIgnoreCase)
+            && string.Equals(actualProtocolType, "Responses", StringComparison.OrdinalIgnoreCase))
+        {
+            return MergeCodexResponsesHeaders(resolvedHeaders, Request.Headers, preparedRequestBody, route.SiteModelName, route.GoogleProjectId);
+        }
+
+        return resolvedHeaders;
     }
 
     /// <summary>
@@ -569,6 +564,160 @@ public sealed partial class OpenAiProxyController
         }
 
         return false;
+    }
+
+    /// <summary>
+    /// 收集 WebSocket Responses 流中各输出项及完成数组：当上游（如 Codex）在
+    /// response.completed 中返回空 output: [] 时，回退使用 response.output_item.done 与文本增量重建上下文。
+    /// </summary>
+    private sealed class ResponsesWsOutputCollector
+    {
+        private readonly SortedDictionary<int, JsonObject> _completedItems = new();
+        private readonly StringBuilder _deltaText = new();
+
+        public bool Observe(string payload, out string outputJson)
+        {
+            outputJson = "[]";
+            try
+            {
+                using var doc = JsonDocument.Parse(payload);
+                var root = doc.RootElement;
+                if (!root.TryGetProperty("type", out var typeElement) || typeElement.ValueKind != JsonValueKind.String)
+                {
+                    return false;
+                }
+
+                var eventType = typeElement.GetString();
+                if (string.Equals(eventType, "response.output_text.delta", StringComparison.OrdinalIgnoreCase)
+                    && root.TryGetProperty("delta", out var deltaElement)
+                    && deltaElement.ValueKind == JsonValueKind.String)
+                {
+                    _deltaText.Append(deltaElement.GetString());
+                    return false;
+                }
+
+                if (string.Equals(eventType, "response.output_item.done", StringComparison.OrdinalIgnoreCase))
+                {
+                    CaptureCompletedItem(root);
+                    return false;
+                }
+
+                if (eventType is not ("response.completed" or "response.incomplete"))
+                {
+                    return false;
+                }
+
+                if (root.TryGetProperty("response", out var responseElement)
+                    && responseElement.TryGetProperty("output", out var outputElement)
+                    && outputElement.ValueKind == JsonValueKind.Array)
+                {
+                    if (outputElement.GetArrayLength() > 0)
+                    {
+                        if (_completedItems.Count > 0
+                            && JsonNode.Parse(outputElement.GetRawText()) is JsonArray completedOutputArray)
+                        {
+                            var hydrated = false;
+                            for (var i = 0; i < completedOutputArray.Count; i++)
+                            {
+                                if (completedOutputArray[i] is JsonObject outItem
+                                    && string.IsNullOrWhiteSpace(outItem["id"]?.ToString())
+                                    && _completedItems.TryGetValue(i, out var cachedItem)
+                                    && cachedItem["id"]?.ToString() is { Length: > 0 } cachedId)
+                                {
+                                    outItem["id"] = cachedId;
+                                    hydrated = true;
+                                }
+                            }
+
+                            if (hydrated)
+                            {
+                                outputJson = completedOutputArray.ToJsonString();
+                                return true;
+                            }
+                        }
+
+                        outputJson = outputElement.GetRawText();
+                        return true;
+                    }
+
+                    if (_completedItems.Count > 0)
+                    {
+                        var items = new JsonArray();
+                        foreach (var item in _completedItems.Values)
+                        {
+                            items.Add(item.DeepClone());
+                        }
+
+                        outputJson = items.ToJsonString();
+                        return true;
+                    }
+
+                    if (_deltaText.Length > 0)
+                    {
+                        var synthetic = new JsonArray(new JsonObject
+                        {
+                            ["type"] = "message",
+                            ["role"] = "assistant",
+                            ["content"] = new JsonArray(new JsonObject
+                            {
+                                ["type"] = "output_text",
+                                ["text"] = _deltaText.ToString()
+                            })
+                        });
+                        outputJson = synthetic.ToJsonString();
+                        return true;
+                    }
+
+                    outputJson = "[]";
+                    return true;
+                }
+            }
+            catch
+            {
+            }
+
+            return false;
+        }
+
+        private void CaptureCompletedItem(JsonElement root)
+        {
+            if (!root.TryGetProperty("item", out var item) || item.ValueKind != JsonValueKind.Object
+                || !root.TryGetProperty("output_index", out var index) || index.ValueKind != JsonValueKind.Number
+                || !index.TryGetInt32(out var order) || order < 0
+                || !item.TryGetProperty("type", out var kind) || kind.ValueKind != JsonValueKind.String)
+            {
+                return;
+            }
+
+            var type = kind.GetString();
+            var valid = type switch
+            {
+                "message" => item.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.Array
+                    && content.EnumerateArray().Any(part => part.ValueKind == JsonValueKind.Object
+                        && part.TryGetProperty("type", out var contentType) && contentType.ValueKind == JsonValueKind.String
+                        && contentType.GetString() is "output_text" or "text" or "refusal"),
+                "function_call" => HasNonEmpty(item, "call_id") && HasNonEmpty(item, "name") && HasStringProp(item, "arguments"),
+                "custom_tool_call" => HasNonEmpty(item, "call_id") && HasNonEmpty(item, "name") && HasStringProp(item, "input"),
+                "compaction" or "compaction_summary" => HasNonEmpty(item, "encrypted_content"),
+                "reasoning" => (item.TryGetProperty("summary", out var s) && s.ValueKind == JsonValueKind.Array) || HasNonEmpty(item, "encrypted_content"),
+                "web_search_call" => item.TryGetProperty("action", out var action) && action.ValueKind == JsonValueKind.Object,
+                "tool_search_call" => HasNonEmpty(item, "call_id") && item.TryGetProperty("arguments", out _),
+                "tool_search_output" => HasNonEmpty(item, "call_id") && item.TryGetProperty("tools", out var tools) && tools.ValueKind == JsonValueKind.Array,
+                "local_shell_call" or "shell_call" => HasNonEmpty(item, "call_id") && item.TryGetProperty("action", out var act) && act.ValueKind == JsonValueKind.Object,
+                "apply_patch_call" => HasNonEmpty(item, "call_id") && item.TryGetProperty("operation", out var op) && op.ValueKind == JsonValueKind.Object,
+                _ => false
+            };
+            if (valid && JsonNode.Parse(item.GetRawText()) is JsonObject completed)
+            {
+                _completedItems[order] = completed;
+            }
+        }
+
+        private static bool HasNonEmpty(JsonElement obj, string prop)
+            => obj.TryGetProperty(prop, out var value) && value.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(value.GetString());
+
+        private static bool HasStringProp(JsonElement obj, string prop)
+            => obj.TryGetProperty(prop, out var value) && value.ValueKind == JsonValueKind.String;
     }
 
     /// <summary>

@@ -1974,8 +1974,12 @@ public sealed class ProxyRequestMetadataCache
     private static bool UseLiveGoogleHeaders(string? managedSource) =>
         string.Equals(managedSource, "Google", StringComparison.OrdinalIgnoreCase);
 
+    internal static bool UseLiveCodexHeaders(string? managedSource) =>
+        string.Equals(managedSource, "Codex", StringComparison.OrdinalIgnoreCase);
+
     /// <summary>
     /// Google OAuth accounts always select the live CLI profile (official persona default), including legacy mappings.
+    /// Codex OAuth accounts default to Codex Desktop (CodexCli) when no explicit preset is configured, while respecting manual overrides.
     /// Ordinary sites retain Mapping > Model > Site precedence and custom profile keys.
     /// </summary>
     internal static string ResolveClientEmulation(string? mappingEmulation, string? modelEmulation, string? siteEmulation, string? managedSource = null)
@@ -1999,7 +2003,9 @@ public sealed class ProxyRequestMetadataCache
             return normalized;
         }
 
-        return ClientEmulationConstants.None;
+        return UseLiveCodexHeaders(managedSource)
+            ? ClientEmulationConstants.CodexCli
+            : ClientEmulationConstants.None;
     }
 
     /// <summary>

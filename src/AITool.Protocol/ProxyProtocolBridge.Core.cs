@@ -430,6 +430,8 @@ public static partial class ProxyProtocolBridge
                     // 客户端非流式请求由 ProxyForwardService.ForwardAsync 透明聚合成完整 JSON 返回。
                     rootNode["stream"] = true;
                 }
+
+                NormalizeCodexInputAndRequest(rootNode);
             }
 
             return rootNode.ToJsonString();
@@ -675,6 +677,20 @@ public static partial class ProxyProtocolBridge
         int inputTokens,
         int cachedTokens,
         int outputTokens)
+        => AdaptResponseBodyForClient(
+            clientProtocol, upstreamProtocol, responseBody, isStreaming, modelName,
+            inputTokens, cachedTokens, outputTokens, originalRequestBody: null);
+
+    public static string AdaptResponseBodyForClient(
+        string clientProtocol,
+        string upstreamProtocol,
+        string responseBody,
+        bool isStreaming,
+        string modelName,
+        int inputTokens,
+        int cachedTokens,
+        int outputTokens,
+        string? originalRequestBody)
     {
         if (string.Equals(clientProtocol, upstreamProtocol, StringComparison.OrdinalIgnoreCase))
         {
@@ -715,9 +731,10 @@ public static partial class ProxyProtocolBridge
         if (string.Equals(clientProtocol, "OpenAI", StringComparison.OrdinalIgnoreCase)
             && string.Equals(upstreamProtocol, "Responses", StringComparison.OrdinalIgnoreCase))
         {
+            var chatReverseMap = BuildChatReverseToolNames(originalRequestBody);
             return isStreaming
-                ? ConvertResponsesStreamingToChat(responseBody, modelName, inputTokens, cachedTokens, outputTokens)
-                : ConvertResponsesResponseToChat(responseBody, modelName, inputTokens, cachedTokens, outputTokens);
+                ? ConvertResponsesStreamingToChat(responseBody, modelName, inputTokens, cachedTokens, outputTokens, chatReverseMap)
+                : ConvertResponsesResponseToChat(responseBody, modelName, inputTokens, cachedTokens, outputTokens, chatReverseMap);
         }
 
         if (string.Equals(clientProtocol, "Responses", StringComparison.OrdinalIgnoreCase)
@@ -733,9 +750,10 @@ public static partial class ProxyProtocolBridge
             && string.Equals(upstreamProtocol, "Responses", StringComparison.OrdinalIgnoreCase))
         {
             // Responses → Anthropic 直转（不经 Chat 中转）。status=failed/cancelled 的响应按转换失败处理。
+            var anthropicReverseMap = BuildAnthropicReverseToolNames(originalRequestBody);
             return isStreaming
-                ? BuildAnthropicStreamFromResponses(responseBody, modelName, inputTokens, cachedTokens, outputTokens)
-                : BuildAnthropicResponseFromResponses(responseBody, modelName, inputTokens, cachedTokens, outputTokens);
+                ? BuildAnthropicStreamFromResponses(responseBody, modelName, inputTokens, cachedTokens, outputTokens, anthropicReverseMap)
+                : BuildAnthropicResponseFromResponses(responseBody, modelName, inputTokens, cachedTokens, outputTokens, anthropicReverseMap);
         }
 
         if (isStreaming)

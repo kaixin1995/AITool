@@ -552,9 +552,8 @@ public sealed class ChatApiController : ControllerBase
                         geminiProjectId: route.GoogleProjectId);
                 }
                 var isAntigravity = ProxyProtocolBridge.IsAntigravityTarget(route.BaseUrl);
-                var effectiveEmulation = !string.IsNullOrWhiteSpace(route.ClientEmulation) && !string.Equals(route.ClientEmulation, Domain.Sites.ClientEmulationConstants.None, StringComparison.OrdinalIgnoreCase)
-                    ? route.ClientEmulation
-                    : (isGeminiRoute ? Domain.Sites.ClientEmulationConstants.Antigravity : Domain.Sites.ClientEmulationConstants.None);
+                var effectiveEmulation = ClientEmulationEngine.ResolveEffectivePreset(
+                    route.ClientEmulation, route.ProtocolType, route.ManagedSource);
 
                 var chatForwardHeaders = ClientEmulationEngine.ResolveHeaders(
                     effectiveEmulation,
@@ -977,9 +976,8 @@ public sealed class ChatApiController : ControllerBase
                 geminiProjectId: mapping.GoogleProjectId);
         }
         var isMappingAntigravity = ProxyProtocolBridge.IsAntigravityTarget(mapping.BaseUrl);
-        var effectiveMappingEmulation = !string.IsNullOrWhiteSpace(mapping.ClientEmulation) && !string.Equals(mapping.ClientEmulation, Domain.Sites.ClientEmulationConstants.None, StringComparison.OrdinalIgnoreCase)
-            ? mapping.ClientEmulation
-            : (isGeminiMapping ? Domain.Sites.ClientEmulationConstants.Antigravity : Domain.Sites.ClientEmulationConstants.None);
+        var effectiveMappingEmulation = ClientEmulationEngine.ResolveEffectivePreset(
+            mapping.ClientEmulation, mapping.ProtocolType, mapping.ManagedSource);
 
         var mappingForwardHeaders = ClientEmulationEngine.ResolveHeaders(
             effectiveMappingEmulation,
