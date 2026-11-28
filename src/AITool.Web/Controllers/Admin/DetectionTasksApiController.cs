@@ -46,14 +46,15 @@ public sealed class DetectionTasksApiController : ControllerBase
         // 0. 遗留 Cron 任务迁移为秒级间隔（幂等）。
         await _scheduler.MigrateLegacyCronTasksAsync(cancellationToken);
 
-        // 1. 可选站点模型目标（创建表单用）：数据源与聊天页一致（站点×模型映射，仅启用项）。
+        // 1. 可选站点模型目标（创建表单用）：仅限启用的模型与映射，站点不受 IsEnabled 限制
+        // （便于对已禁用站点配置巡检任务，且避免禁用站点时误把已有任务的目标置空）。
         // SqlSugar 不支持查询语法多表 join，先各自读出再内存连接（管理页低频查询，性能可接受）。
         var targetMappings = await _dbContext.SiteModelMappings
             .Where(m => m.IsEnabled)
             .ToListAsync(cancellationToken);
         var targetSiteIds = targetMappings.Select(m => m.SiteId).Distinct().ToList();
         var targetSites = await _dbContext.Sites
-            .Where(s => s.IsEnabled && targetSiteIds.Contains(s.Id))
+            .Where(s => targetSiteIds.Contains(s.Id))
             .ToDictionaryAsync(s => s.Id, s => s, cancellationToken);
         var targetModelIds = targetMappings.Select(m => m.ModelLibraryItemId).Distinct().ToList();
         var targetModels = await _dbContext.ModelLibraryItems
@@ -66,6 +67,7 @@ public sealed class DetectionTasksApiController : ControllerBase
                 mappingId = m.Id,
                 siteId = m.SiteId,
                 siteName = targetSites[m.SiteId].Name,
+                siteIsEnabled = targetSites[m.SiteId].IsEnabled,
                 remoteModelName = m.RemoteModelName,
                 modelLibraryItemId = m.ModelLibraryItemId,
                 modelName = targetModels[m.ModelLibraryItemId].ModelName
@@ -130,10 +132,12 @@ public sealed class DetectionTasksApiController : ControllerBase
 
             // 目标展示：绑定映射 → 「站点 / 远端模型名」；绑定模型 → 模型名；全部 → null。
             string? siteName = null;
+            bool? siteIsEnabled = null;
             string? remoteModelName = null;
             if (t.SiteModelMappingId.HasValue && targetLookup.TryGetValue(t.SiteModelMappingId.Value, out var target))
             {
                 siteName = target.siteName;
+                siteIsEnabled = target.siteIsEnabled;
                 remoteModelName = target.remoteModelName;
             }
 
@@ -145,6 +149,7 @@ public sealed class DetectionTasksApiController : ControllerBase
                 isEnabled = t.IsEnabled,
                 siteModelMappingId = t.SiteModelMappingId,
                 siteName,
+                siteIsEnabled,
                 remoteModelName,
                 modelLibraryItemId = t.ModelLibraryItemId,
                 modelName,

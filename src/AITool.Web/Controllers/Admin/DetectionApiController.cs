@@ -162,13 +162,13 @@ public sealed class DetectionApiController : ControllerBase
             .GroupBy(d => (d.TargetSiteId, d.RequestModel))
             .ToDictionary(g => g.Key, g => g.OrderByDescending(d => d.RequestedAt).First());
 
-        // 只加载启用的模型（而非全表），配合启用映射使用。
+        // 只加载启用的模型与启用的映射；站点不受 IsEnabled 限制，
+        // 以便在模型检测页先探测已禁用站点的可用性后再决定是否开启站点。
         var models = (await dbContext.ModelLibraryItems
             .Where(m => m.IsEnabled)
             .ToListAsync(cancellationToken))
             .ToDictionary(m => m.Id);
         var sites = (await dbContext.Sites
-            .Where(s => s.IsEnabled)
             .ToListAsync(cancellationToken))
             .ToDictionary(s => s.Id);
         var mappings = await dbContext.SiteModelMappings
@@ -195,6 +195,7 @@ public sealed class DetectionApiController : ControllerBase
                         {
                             mappingId = m.Id,
                             siteName = site.Name,
+                            siteIsEnabled = site.IsEnabled,
                             remoteModelName = m.RemoteModelName,
                             lastStatus = log?.Status ?? m.LastStatus,
                             lastCheckedAt = log?.RequestedAt,

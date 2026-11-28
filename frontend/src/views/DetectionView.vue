@@ -4,7 +4,19 @@ import { NCard, NButton, NTag, NEmpty, NInput, NProgress, useMessage } from 'nai
 import * as api from '@/api/detection'
 import type { DetectionModelGroup, ProbeProgress } from '@/api/detection'
 import PageHeader from '@/components/PageHeader.vue'
-import { applyDetectionProbeResult, formatDetectionDateTime, shouldRetryDetectionProgress } from './detectionState'
+import {
+  applyDetectionProbeResult,
+  canMoveDetectionModel,
+  formatDetectionDateTime,
+  loadDetectionModelOrderPrefs,
+  moveDetectionModel,
+  reorderDetectionModelToTarget,
+  saveDetectionModelOrderPrefs,
+  shouldRetryDetectionProgress,
+  sortDetectionModelGroups,
+  togglePinDetectionModel,
+  type DetectionModelOrderPrefs
+} from './detectionState'
 
 interface DetectionProgressState extends ProbeProgress {
   successCount: number
@@ -16,19 +28,88 @@ const message = useMessage()
 const loading = ref(false)
 const groups = ref<DetectionModelGroup[]>([])
 const modelKeyword = ref('')
+const modelOrderPrefs = ref<DetectionModelOrderPrefs>(loadDetectionModelOrderPrefs())
+const draggingModelId = ref<string | null>(null)
+const dragOverModelId = ref<string | null>(null)
 const probeProgress = ref<DetectionProgressState | null>(null)
 const probingMappingIds = ref<Set<string>>(new Set())
 const probingModelId = ref<string | null>(null)
 const probingAll = ref(false)
 let progressTimer: number | undefined
 
+const pinnedModelIdSet = computed(() => new Set(modelOrderPrefs.value.pinnedIds))
+const hasCustomOrder = computed(
+  () => modelOrderPrefs.value.pinnedIds.length > 0 || modelOrderPrefs.value.orderIds.length > 0
+)
+
+const orderedGroups = computed(() => sortDetectionModelGroups(groups.value, modelOrderPrefs.value))
+
 const filteredGroups = computed(() => {
   const keyword = modelKeyword.value.trim().toLowerCase()
-  if (!keyword) return groups.value
-  return groups.value.filter(group =>
+  if (!keyword) return orderedGroups.value
+  return orderedGroups.value.filter(group =>
     `${group.displayName} ${group.modelName}`.toLowerCase().includes(keyword)
   )
 })
+
+const visibleModelIds = computed(() => filteredGroups.value.map(g => g.modelLibraryItemId))
+
+function updateOrderPrefs(next: DetectionModelOrderPrefs): void {
+  modelOrderPrefs.value = next
+  saveDetectionModelOrderPrefs(next)
+}
+
+function isPinned(modelId: string): boolean {
+  return pinnedModelIdSet.value.has(modelId)
+}
+
+function handleTogglePin(modelId: string): void {
+  updateOrderPrefs(togglePinDetectionModel(groups.value, modelOrderPrefs.value, modelId))
+}
+
+function canMove(modelId: string, delta: -1 | 1): boolean {
+  return canMoveDetectionModel(groups.value, modelOrderPrefs.value, modelId, delta, visibleModelIds.value)
+}
+
+function handleMove(modelId: string, delta: -1 | 1): void {
+  updateOrderPrefs(moveDetectionModel(groups.value, modelOrderPrefs.value, modelId, delta, visibleModelIds.value))
+}
+
+function handleResetOrder(): void {
+  updateOrderPrefs({ pinnedIds: [], orderIds: [] })
+  message.success('已恢复默认模型排序')
+}
+
+function onDragStart(event: DragEvent, modelId: string): void {
+  draggingModelId.value = modelId
+  dragOverModelId.value = null
+  if (event.dataTransfer) {
+    event.dataTransfer.effectAllowed = 'move'
+    event.dataTransfer.setData('text/plain', modelId)
+  }
+}
+
+function onDragOver(event: DragEvent, targetId: string): void {
+  const draggedId = draggingModelId.value
+  if (!draggedId || draggedId === targetId) return
+  // 仅允许在相同分组内拖拽（已置顶 ↔ 已置顶，普通 ↔ 普通），置顶切换使用专属按钮。
+  if (isPinned(draggedId) !== isPinned(targetId)) return
+  event.preventDefault()
+  dragOverModelId.value = targetId
+}
+
+function onDrop(targetId: string): void {
+  const draggedId = draggingModelId.value
+  dragOverModelId.value = null
+  draggingModelId.value = null
+  if (!draggedId || draggedId === targetId) return
+  updateOrderPrefs(reorderDetectionModelToTarget(groups.value, modelOrderPrefs.value, draggedId, targetId))
+}
+
+function onDragEnd(): void {
+  draggingModelId.value = null
+  dragOverModelId.value = null
+}
 
 const progressPercent = computed(() => {
   if (!probeProgress.value || probeProgress.value.total === 0) return 0
@@ -233,20 +314,30 @@ onBeforeUnmount(() => {
           />
         </label>
 
-        <div v-if="embedded" class="flex items-center gap-2 pt-4">
-          <NTag v-if="groups.length" round :bordered="false" size="small">
-            {{ filteredGroups.length }} / {{ groups.length }} 个模型
-          </NTag>
+        <div class="flex items-center gap-2 pt-4">
           <NButton
+            v-if="hasCustomOrder"
             size="small"
-            type="primary"
-            :loading="probingAll"
-            :disabled="groups.length === 0 || isBatchRunning || hasSingleProbe"
-            @click="handleProbeAll"
+            quaternary
+            @click="handleResetOrder"
           >
-            全部检测
+            恢复默认排序
           </NButton>
-          <NButton size="small" :loading="loading" @click="load">刷新</NButton>
+          <template v-if="embedded">
+            <NTag v-if="groups.length" round :bordered="false" size="small">
+              {{ filteredGroups.length }} / {{ groups.length }} 个模型
+            </NTag>
+            <NButton
+              size="small"
+              type="primary"
+              :loading="probingAll"
+              :disabled="groups.length === 0 || isBatchRunning || hasSingleProbe"
+              @click="handleProbeAll"
+            >
+              全部检测
+            </NButton>
+            <NButton size="small" :loading="loading" @click="load">刷新</NButton>
+          </template>
         </div>
       </div>
     </NCard>
@@ -290,26 +381,79 @@ onBeforeUnmount(() => {
         :key="group.modelLibraryItemId"
         size="small"
         class="model-group-card"
+        :class="{
+          pinned: isPinned(group.modelLibraryItemId),
+          dragging: draggingModelId === group.modelLibraryItemId,
+          'drag-over': dragOverModelId === group.modelLibraryItemId
+        }"
+        @dragover="onDragOver($event, group.modelLibraryItemId)"
+        @drop.prevent="onDrop(group.modelLibraryItemId)"
       >
         <template #header>
           <div class="model-group-header">
-            <div class="model-group-title">
-              <strong>{{ group.displayName }}</strong>
-              <div class="model-group-meta">
-                <code>{{ group.modelName }}</code>
-                <span>{{ group.sites.length }} 个站点</span>
+            <div class="model-group-title-wrap">
+              <span
+                class="drag-handle"
+                draggable="true"
+                title="拖拽调整同分组内排序"
+                @dragstart="onDragStart($event, group.modelLibraryItemId)"
+                @dragend="onDragEnd"
+              >
+                ⋮⋮
+              </span>
+              <div class="model-group-title">
+                <div class="model-group-name-row">
+                  <strong>{{ group.displayName }}</strong>
+                  <NTag v-if="isPinned(group.modelLibraryItemId)" size="tiny" type="info" :bordered="false">
+                    已置顶
+                  </NTag>
+                </div>
+                <div class="model-group-meta">
+                  <code>{{ group.modelName }}</code>
+                  <span>{{ group.sites.length }} 个站点</span>
+                </div>
               </div>
             </div>
-            <NButton
-              size="small"
-              secondary
-              type="primary"
-              :loading="probingModelId === group.modelLibraryItemId"
-              :disabled="isBatchRunning || hasSingleProbe"
-              @click="handleProbeModel(group.modelLibraryItemId)"
-            >
-              {{ probingModelId === group.modelLibraryItemId ? '检测中...' : '检测该模型' }}
-            </NButton>
+            <div class="model-group-actions">
+              <div class="model-order-buttons">
+                <NButton
+                  size="tiny"
+                  quaternary
+                  :disabled="!canMove(group.modelLibraryItemId, -1)"
+                  title="上移"
+                  @click="handleMove(group.modelLibraryItemId, -1)"
+                >
+                  ▲
+                </NButton>
+                <NButton
+                  size="tiny"
+                  quaternary
+                  :disabled="!canMove(group.modelLibraryItemId, 1)"
+                  title="下移"
+                  @click="handleMove(group.modelLibraryItemId, 1)"
+                >
+                  ▼
+                </NButton>
+              </div>
+              <NButton
+                size="small"
+                secondary
+                :type="isPinned(group.modelLibraryItemId) ? 'warning' : 'default'"
+                @click="handleTogglePin(group.modelLibraryItemId)"
+              >
+                {{ isPinned(group.modelLibraryItemId) ? '取消置顶' : '置顶' }}
+              </NButton>
+              <NButton
+                size="small"
+                secondary
+                type="primary"
+                :loading="probingModelId === group.modelLibraryItemId"
+                :disabled="isBatchRunning || hasSingleProbe"
+                @click="handleProbeModel(group.modelLibraryItemId)"
+              >
+                {{ probingModelId === group.modelLibraryItemId ? '检测中...' : '检测该模型' }}
+              </NButton>
+            </div>
           </div>
         </template>
 
@@ -328,8 +472,18 @@ onBeforeUnmount(() => {
               :key="site.mappingId"
               class="detection-row"
             >
-              <span class="site-name text-ellipsis" :title="site.siteName">
-                {{ site.siteName }}
+              <span class="site-name-cell">
+                <span class="site-name text-ellipsis" :title="site.siteName">
+                  {{ site.siteName }}
+                </span>
+                <NTag
+                  v-if="site.siteIsEnabled === false"
+                  size="tiny"
+                  type="warning"
+                  :bordered="false"
+                >
+                  已禁用
+                </NTag>
               </span>
               <code class="remote-model-name text-ellipsis" :title="site.remoteModelName">
                 {{ site.remoteModelName }}
@@ -413,6 +567,20 @@ onBeforeUnmount(() => {
 .model-group-card {
   min-width: 0;
   overflow: hidden;
+  transition: border-color 0.15s ease, opacity 0.15s ease;
+}
+
+.model-group-card.pinned {
+  border-color: rgba(59, 130, 246, 0.45);
+}
+
+.model-group-card.dragging {
+  opacity: 0.6;
+}
+
+.model-group-card.drag-over {
+  border-color: #3b82f6;
+  box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.2);
 }
 
 .model-group-card :deep(.n-card-header) {
@@ -432,16 +600,57 @@ onBeforeUnmount(() => {
   gap: 16px;
 }
 
+.model-group-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.drag-handle {
+  color: var(--text-color-secondary);
+  cursor: grab;
+  font-size: 14px;
+  letter-spacing: -1px;
+  line-height: 1;
+  padding: 4px 2px;
+  user-select: none;
+}
+
+.drag-handle:active {
+  cursor: grabbing;
+}
+
 .model-group-title {
   display: grid;
   min-width: 0;
   gap: 5px;
 }
 
-.model-group-title > strong {
+.model-group-name-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.model-group-name-row > strong {
   color: var(--text-primary);
   font-size: 15px;
   font-weight: 600;
+}
+
+.model-group-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.model-order-buttons {
+  display: flex;
+  align-items: center;
+  gap: 2px;
 }
 
 .model-group-meta {
@@ -510,6 +719,17 @@ onBeforeUnmount(() => {
   border-bottom: 0;
 }
 
+.site-name-cell {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.site-name-cell :deep(.n-tag) {
+  flex-shrink: 0;
+}
+
 .site-name {
   color: var(--text-primary);
   font-weight: 600;
@@ -542,6 +762,10 @@ onBeforeUnmount(() => {
   .progress-header {
     align-items: flex-start;
     flex-direction: column;
+  }
+
+  .model-group-actions {
+    flex-wrap: wrap;
   }
 
   .progress-summary {

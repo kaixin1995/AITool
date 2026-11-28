@@ -3,6 +3,7 @@ import { httpGet, httpPost } from './http'
 export interface DetectionSiteStatus {
   mappingId: string
   siteName: string
+  siteIsEnabled?: boolean
   remoteModelName: string
   lastStatus: string
   lastCheckedAt: string | null

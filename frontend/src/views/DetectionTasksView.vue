@@ -28,10 +28,13 @@ async function load(): Promise<void> {
   } finally { loading.value = false }
 }
 
-/** 站点模型目标下拉（对齐 chat 页）：显示「站点 / 远端模型名」，可搜索。 */
+/** 站点模型目标下拉：显示「站点 / 远端模型名」，含已禁用站点以便先检测再开启。 */
 const targetOptions = computed<SelectOption[]>(() => [
   { label: '全部站点模型', value: ALL_TARGETS_VALUE },
-  ...availableTargets.value.map((t) => ({ label: `${t.siteName} / ${t.remoteModelName}`, value: t.mappingId }))
+  ...availableTargets.value.map((t) => ({
+    label: `${t.siteName}${t.siteIsEnabled === false ? '（已禁用）' : ''} / ${t.remoteModelName}`,
+    value: t.mappingId
+  }))
 ])
 
 /** 把「全部」哨兵转换为 null（后端语义：null = 检测全部）。 */
@@ -54,7 +57,9 @@ async function handleCreate(): Promise<void> {
 
 /** 任务的目标展示文案。 */
 function targetLabel(task: DetectionTaskItem): string {
-  if (task.siteName && task.remoteModelName) return `${task.siteName} / ${task.remoteModelName}`
+  if (task.siteName && task.remoteModelName) {
+    return `${task.siteName}${task.siteIsEnabled === false ? '（已禁用）' : ''} / ${task.remoteModelName}`
+  }
   if (task.modelName) return `${task.modelName}（按模型，旧任务）`
   return '全部站点模型'
 }
@@ -116,7 +121,7 @@ onMounted(load)
               <span class="interval-label">检测目标
                 <NTooltip trigger="hover">
                   <template #trigger><span class="tip-icon">?</span></template>
-                  与聊天页同源：每个选项是一个站点上的模型（站点 / 模型名），可输入关键字搜索。选「全部」则检测所有站点模型。
+                  每个选项是一个站点上的模型（站点 / 模型名，包含已禁用站点），可输入关键字搜索。选「全部」则检测所有站点模型。
                 </NTooltip>
               </span>
             </template>

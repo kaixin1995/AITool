@@ -9,6 +9,7 @@ export interface DetectionTaskItem {
   /** 绑定的站点模型映射（站点 × 模型粒度）；null 表示检测全部。 */
   siteModelMappingId: string | null
   siteName: string | null
+  siteIsEnabled?: boolean | null
   remoteModelName: string | null
   /** 遗留字段：按模型检测的旧任务。 */
   modelLibraryItemId: string | null
@@ -28,11 +29,12 @@ export interface CreateDetectionTaskRequest {
   /** 遗留字段：未绑定映射时可指定按模型检测。 */
   modelLibraryItemId?: string | null
 }
-/** 可选站点模型目标（与聊天页同源：站点 × 模型映射，仅启用项）。 */
+/** 可选站点模型目标（包含已禁用站点上的启用映射，便于先检测再决定是否启用站点）。 */
 export interface DetectionTargetOption {
   mappingId: string
   siteId: string
   siteName: string
+  siteIsEnabled?: boolean
   remoteModelName: string
   modelLibraryItemId: string
   modelName: string
