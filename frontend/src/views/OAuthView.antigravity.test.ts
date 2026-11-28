@@ -144,6 +144,26 @@ describe('OAuthView Antigravity card & traffic modal integration', () => {
     })
   })
 
+  it('displays Gemini 5H and weekly windows in order on Antigravity cards and table rows', async () => {
+    const dualWindowAccount: api.GoogleAccountSummary = {
+      ...googleAccount,
+      windows: [
+        { id: 'claude-gpt-oss', label: 'Claude/GPT-OSS 系列', usedPercent: 57, resetLabel: '1小时后重置' },
+        { id: 'gemini-weekly', label: 'Gemini 周配额', usedPercent: 54, resetLabel: '5天19小时后重置' },
+        { id: 'gemini-5h', label: 'Gemini 5H', usedPercent: 37, resetLabel: '4小时6分后重置' }
+      ]
+    }
+    vi.mocked(api.listGoogleAccounts).mockResolvedValue([dualWindowAccount])
+    vi.mocked(sitesApi.listSites).mockResolvedValue([])
+
+    const state = await mountOAuth()
+    await flushAsync()
+
+    const acc = state.accounts.value[0]
+    expect(state.antigravityGoogleWindows(acc).map(w => w.id)).toEqual(['gemini-5h', 'gemini-weekly'])
+    expect(state.accountTableRows.value[0].windows.map(w => w.label)).toEqual(['Gemini 5H', 'Gemini 周配额'])
+  })
+
   it('resets model breakdown loading spinner when analytics succeeds and retries once on pending status', async () => {
     vi.mocked(api.listGoogleAccounts).mockResolvedValue([googleAccount])
     vi.mocked(sitesApi.listSites).mockImplementation(async (includeManaged = false) => includeManaged ? [{

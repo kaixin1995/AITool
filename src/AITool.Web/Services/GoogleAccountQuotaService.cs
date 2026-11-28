@@ -18,8 +18,8 @@ namespace AITool.Web.Services;
 /// <summary>
 /// Google 账号额度主动查询实现（IAccountQuotaProvider，ProviderKey="google"）。
 /// <para>
-/// Antigravity：v1internal:fetchAvailableModels 返回每个模型的 quotaInfo.remainingFraction
-/// （对齐 gcli2api fetch_quota_info），换算为已用百分比窗口；tier/积分取登录时 loadCodeAssist 的存档。
+/// Antigravity：并行查询 <c>v1internal:fetchAvailableModels</c>（模型级剩余比例，兼容回退）与
+/// <c>v1internal:retrieveUserQuotaSummary</c>（含 5 小时与周配额双桶，需 ProjectId），合并解析并持久化。
 /// </para>
 /// </summary>
 public sealed class GoogleAccountQuotaService : IAccountQuotaProvider
@@ -64,13 +64,16 @@ public sealed class GoogleAccountQuotaService : IAccountQuotaProvider
     public string ProviderKey => "google";
 
     /// <summary>
-    /// 自动禁用/恢复只看 Gemini 桶：Gemini 额度耗尽即禁用整个账号；
-    /// Claude/GPT-OSS 桶耗尽不禁用（Antigravity 真实额度只有这两桶，其余为上游噪声）。
+    /// 自动禁用/恢复仅看 Gemini 系列窗口（含 5 小时与周配额，任一达到阈值即触发禁用）；
+    /// Claude/GPT-OSS 桶耗尽不禁用。
     /// </summary>
     public double? SelectDisablePercent(AccountQuotaSnapshot snapshot)
     {
-        var gemini = snapshot.Windows.FirstOrDefault(window => GoogleQuotaParser.IsGeminiBucket(window.Id));
-        return gemini?.UsedPercent;
+        var geminiPercents = snapshot.Windows
+            .Where(window => GoogleQuotaParser.IsGeminiBucket(window.Id) && window.UsedPercent.HasValue)
+            .Select(window => window.UsedPercent!.Value)
+            .ToList();
+        return geminiPercents.Count == 0 ? null : geminiPercents.Max();
     }
 
     /// <summary>额度查询结果（内部口径）。</summary>
@@ -92,6 +95,7 @@ public sealed class GoogleAccountQuotaService : IAccountQuotaProvider
         public double UsedPercent { get; init; }
         public string ResetLabel { get; init; } = "N/A";
         public DateTimeOffset? ResetAtUtc { get; init; }
+        public double? LimitWindowSeconds { get; init; }
     }
 
     public async Task<IReadOnlyList<AccountQuotaTarget>> GetAccountsAsync(CancellationToken cancellationToken)
@@ -333,28 +337,58 @@ public sealed class GoogleAccountQuotaService : IAccountQuotaProvider
         {
             var credential = new ForwardOAuthCredentialSnapshot(ProviderKey, account.Id, account.LinkedSiteId,
                 account.AccessToken, account.RefreshToken, account.LastRefreshAt);
-            using var request = new HttpRequestMessage(
-                HttpMethod.Post,
-                $"{GoogleAccountKinds.GetBaseUrl(account.AccountKind)}/v1internal:fetchAvailableModels")
-            {
-                Content = new StringContent("{}", Encoding.UTF8, "application/json")
-            };
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", account.AccessToken);
-            await _headers.ApplyAsync(request, ct);
+            var baseUrl = GoogleAccountKinds.GetBaseUrl(account.AccountKind);
+            var hasProject = !string.IsNullOrWhiteSpace(account.ProjectId);
+            var payload = hasProject
+                ? JsonSerializer.Serialize(new { project = account.ProjectId })
+                : "{}";
 
             using var network = _networkFactory?.CreateForAccount(new AccountIdentity("google", account.Id), "quota");
             if (network is not null) network.HttpClient.Timeout = _httpClient.Timeout;
+            var client = network?.HttpClient ?? _httpClient;
             using var requestBudget = CancellationTokenSource.CreateLinkedTokenSource(ct);
             if (_httpClient.Timeout != Timeout.InfiniteTimeSpan) requestBudget.CancelAfter(_httpClient.Timeout);
-            using var response = AntigravityDesktopHeaders.DecodeResponse(await (network?.HttpClient ?? _httpClient).SendAsync(request, HttpCompletionOption.ResponseHeadersRead, requestBudget.Token));
-            if (!response.IsSuccessStatusCode)
+
+            var modelsTask = TrySendInternalQuotaPostAsync(
+                client, $"{baseUrl}/v1internal:fetchAvailableModels", account.AccessToken, payload, requestBudget.Token);
+            var summaryTask = hasProject
+                ? TrySendInternalQuotaPostAsync(client, $"{baseUrl}/v1internal:retrieveUserQuotaSummary", account.AccessToken, payload, requestBudget.Token)
+                : Task.FromResult<(HttpResponseMessage? Response, Exception? Error)>((null, null));
+
+            await Task.WhenAll(modelsTask, summaryTask);
+
+            var (modelsResponse, modelsException) = modelsTask.Result;
+            var (summaryResponse, summaryException) = summaryTask.Result;
+            using var ownedModelsResponse = modelsResponse;
+            using var ownedSummaryResponse = summaryResponse;
+
+            if (ct.IsCancellationRequested)
+            {
+                ct.ThrowIfCancellationRequested();
+            }
+
+            if (modelsException is not null)
+            {
+                throw modelsException;
+            }
+
+            var response = modelsResponse!;
+            if (summaryException is not null)
+            {
+                _logger.LogDebug(summaryException, "Optional retrieveUserQuotaSummary failed for Google account {Id}", account.Id);
+            }
+
+            var anyUnauthorized = response.StatusCode == System.Net.HttpStatusCode.Unauthorized
+                || summaryResponse?.StatusCode == System.Net.HttpStatusCode.Unauthorized;
+
+            if (!response.IsSuccessStatusCode || anyUnauthorized)
             {
                 if (response.StatusCode == System.Net.HttpStatusCode.Forbidden)
                 {
                     await _credentialRefreshService.DisableAsync(account.LinkedSiteId, "quota-403", ct, account.AccessToken);
                 }
 
-                if (response.StatusCode == System.Net.HttpStatusCode.Unauthorized && allowTokenRefresh && !string.IsNullOrWhiteSpace(account.RefreshToken))
+                if (anyUnauthorized && allowTokenRefresh && !string.IsNullOrWhiteSpace(account.RefreshToken))
                 {
                     string? refreshed;
                     try { refreshed = await _credentialRefreshService.RefreshForAccountAsync(account.Id, account.AccessToken, ct); }
@@ -374,7 +408,7 @@ public sealed class GoogleAccountQuotaService : IAccountQuotaProvider
                     return new GoogleQuotaInfo { Success = false, UpstreamUnauthorized = true, Error = "凭证刷新未完成，请稍后重试" };
                 }
 
-                var unauthorized = response.StatusCode == System.Net.HttpStatusCode.Unauthorized;
+                var unauthorized = anyUnauthorized;
                 if (unauthorized)
                     await new ForwardOAuthInvalidationService(_dbContext, _metadataCache).InvalidateAsync(credential.AccessToken!, credential, ct);
                 var errorBody = unauthorized ? string.Empty : await response.Content.ReadAsStringAsync(requestBudget.Token);
@@ -382,12 +416,30 @@ public sealed class GoogleAccountQuotaService : IAccountQuotaProvider
             }
 
             var body = await response.Content.ReadAsStringAsync(requestBudget.Token);
-            var windows = GoogleQuotaParser.Parse(body);
+            string? summaryBody = null;
+            if (summaryResponse is { IsSuccessStatusCode: true })
+            {
+                try
+                {
+                    summaryBody = await summaryResponse.Content.ReadAsStringAsync(requestBudget.Token);
+                }
+                catch (OperationCanceledException) when (requestBudget.Token.IsCancellationRequested)
+                {
+                    // 摘要端点读取超时不阻断主配额接口，降级沿用模型列表结果。
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    _logger.LogDebug(ex, "Read retrieveUserQuotaSummary body failed for Google account {Id}", account.Id);
+                }
+            }
+
+            var mergedJson = GoogleQuotaParser.MergeQuotaPayloads(body, summaryBody);
+            var windows = GoogleQuotaParser.Parse(mergedJson);
             return new GoogleQuotaInfo
             {
                 Success = true,
                 PlanType = account.SubscriptionTier,
-                RawJson = body,
+                RawJson = mergedJson,
                 Windows = (windows ?? []).Select(w => new GoogleQuotaWindow
                 {
                     Id = w.Id,
@@ -395,6 +447,7 @@ public sealed class GoogleAccountQuotaService : IAccountQuotaProvider
                     UsedPercent = w.UsedPercent,
                     ResetLabel = w.ResetLabel,
                     ResetAtUtc = w.ResetAtUtc,
+                    LimitWindowSeconds = w.LimitWindowSeconds,
                 }).ToList(),
             };
         }
@@ -404,9 +457,40 @@ public sealed class GoogleAccountQuotaService : IAccountQuotaProvider
         }
     }
 
-    /// <summary>自动禁用判定：只看 Gemini 桶的已用百分比（Claude/GPT-OSS 桶耗尽不禁用）。</summary>
+    private async Task<(HttpResponseMessage? Response, Exception? Error)> TrySendInternalQuotaPostAsync(
+        HttpClient client,
+        string url,
+        string accessToken,
+        string payload,
+        CancellationToken ct)
+    {
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, url)
+            {
+                Content = new StringContent(payload, Encoding.UTF8, "application/json")
+            };
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
+            await _headers.ApplyAsync(request, ct);
+            var response = AntigravityDesktopHeaders.DecodeResponse(
+                await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct));
+            return (response, null);
+        }
+        catch (Exception ex)
+        {
+            return (null, ex);
+        }
+    }
+
+    /// <summary>自动禁用判定：取全部 Gemini 窗口（5H/周配额）的最高已用百分比（Claude/GPT-OSS 桶耗尽不禁用）。</summary>
     private static double? GetGeminiUsedPercent(GoogleQuotaInfo info)
-        => info.Windows.FirstOrDefault(window => GoogleQuotaParser.IsGeminiBucket(window.Id))?.UsedPercent;
+    {
+        var values = info.Windows
+            .Where(window => GoogleQuotaParser.IsGeminiBucket(window.Id))
+            .Select(window => window.UsedPercent)
+            .ToList();
+        return values.Count == 0 ? null : values.Max();
+    }
 
     private static AccountQuotaTarget ToQuotaTarget(GoogleAccount account) => new()
     {
@@ -442,6 +526,7 @@ public sealed class GoogleAccountQuotaService : IAccountQuotaProvider
         UsedPercent = window.UsedPercent,
         ResetLabel = window.ResetLabel,
         ResetAtUtc = window.ResetAtUtc,
+        LimitWindowSeconds = window.LimitWindowSeconds,
     };
 
     private static AccountQuotaWindow ToQuotaWindow(GoogleQuotaParser.Window window) => new()
@@ -451,6 +536,7 @@ public sealed class GoogleAccountQuotaService : IAccountQuotaProvider
         UsedPercent = window.UsedPercent,
         ResetLabel = window.ResetLabel,
         ResetAtUtc = window.ResetAtUtc,
+        LimitWindowSeconds = window.LimitWindowSeconds,
     };
 
     private static async Task SetLinkedSiteEnabledAsync(

@@ -30,6 +30,19 @@ describe('oauthAntigravityDisplay', () => {
     ])
   })
 
+  it('orders Gemini 5H before Gemini weekly window while dropping non-Google buckets', () => {
+    const windows = [
+      { id: 'claude-gpt-oss', label: 'Claude/GPT-OSS 系列', usedPercent: 10, resetLabel: '2小时后重置' },
+      { id: 'gemini-weekly', label: 'Gemini 周配额', usedPercent: 54, resetLabel: '5天19小时后重置' },
+      { id: 'gemini-5h', label: 'Gemini 5H', usedPercent: 37, resetLabel: '4小时6分后重置' }
+    ]
+
+    expect(filterAntigravityGoogleWindows(windows).map(w => w.id)).toEqual([
+      'gemini-5h',
+      'gemini-weekly'
+    ])
+  })
+
   it('filters selectedModels to deduplicated Google/Gemini models only', () => {
     const models = [
       'claude-sonnet-4-5',

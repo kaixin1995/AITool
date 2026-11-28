@@ -94,6 +94,37 @@ public sealed class DedicatedOAuthNetworkTests : IDisposable
         AssertNoFallbackOrSharedHeaders();
     }
 
+    [Fact]
+    public async Task Google_quota_with_project_id_sends_summary_and_models_through_same_account_policy()
+    {
+        var account = await SeedAsync("google");
+        using (var scope = _services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            await db.Client.Ado.ExecuteCommandAsync(
+                "UPDATE GoogleAccounts SET ProjectId = @projectId WHERE Id = @id",
+                new { projectId = "proj-net-1", id = account.Identity.AccountId });
+        }
+
+        _transport.SummaryContent = () => new StringContent(
+            """{"groups":[{"displayName":"Gemini Models","buckets":[{"bucketId":"gemini-5h","window":"5h","remainingFraction":0.7,"resetTime":"2099-01-01T04:00:00Z"},{"bucketId":"gemini-weekly","window":"weekly","remainingFraction":0.5,"resetTime":"2099-01-07T00:00:00Z"}]}]}""",
+            Encoding.UTF8,
+            "application/json");
+
+        var result = await QueryQuotaAsync(account);
+
+        Assert.True(result.Success, result.Error);
+        Assert.Contains(result.Windows, w => w.Id == GoogleQuotaParser.GeminiFiveHourBucketId && Math.Abs((w.UsedPercent ?? 0) - 30) < 0.01);
+        Assert.Contains(result.Windows, w => w.Id == GoogleQuotaParser.GeminiWeeklyBucketId && Math.Abs((w.UsedPercent ?? 0) - 50) < 0.01);
+        var requests = _transport.Requests.ToArray();
+        Assert.Equal(2, requests.Length);
+        Assert.Contains(requests, r => r.Uri.AbsoluteUri == QuotaUrl("google") && r.Body.Contains("proj-net-1"));
+        Assert.Contains(requests, r => r.Uri.AbsoluteUri == GoogleSummaryUrl && r.Body.Contains("proj-net-1"));
+        Assert.All(requests, r => Assert.Equal($"Bearer {account.AccessToken}", r.Header("Authorization")));
+        AssertRouting(account, "quota");
+        AssertNoFallbackOrSharedHeaders();
+    }
+
     [Theory]
     [InlineData("codex")]
     [InlineData("google")]
@@ -367,6 +398,7 @@ public sealed class DedicatedOAuthNetworkTests : IDisposable
     }
 
     private const string CreditsUrl = "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits";
+    private const string GoogleSummaryUrl = "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary";
 
     private static string QuotaUrl(string provider) => provider switch
     {
@@ -594,6 +626,7 @@ public sealed class DedicatedOAuthNetworkTests : IDisposable
         public ConcurrentQueue<CapturedRequest> Requests { get; } = new();
         public bool RejectOldQuotaToken { get; set; }
         public Func<HttpContent>? QuotaContent { get; set; }
+        public Func<HttpContent>? SummaryContent { get; set; }
         public Func<CapturedRequest, CancellationToken, Task>? BeforeResponse { get; set; }
 
         public ValueTask<INetworkTransportLease> AcquireAsync(ResolvedNetworkConfiguration configuration, string isolationScope,
@@ -636,6 +669,12 @@ public sealed class DedicatedOAuthNetworkTests : IDisposable
                 content = new StringContent("""{"available_count":1,"credits":[{"id":"credit-1","status":"available","reset_type":"codex_rate_limits","expires_at":4102444800}]}""");
             }
             else if (url == CreditsUrl + "/consume") content = new StringContent("{}");
+            else if (url == GoogleSummaryUrl && SummaryContent is not null)
+            {
+                if (RejectOldQuotaToken && captured.Header("Authorization") == $"Bearer old-access-{account.AccountId:N}")
+                    return new HttpResponseMessage(HttpStatusCode.Unauthorized) { Content = new StringContent("{}") };
+                content = SummaryContent();
+            }
             else if (url == QuotaUrl(account.ProviderKey))
             {
                 if (RejectOldQuotaToken && captured.Header("Authorization") == $"Bearer old-access-{account.AccountId:N}")

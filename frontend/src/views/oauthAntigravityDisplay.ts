@@ -49,14 +49,27 @@ export function isGoogleQuotaWindow(window: OAuthQuotaWindow): boolean {
   return label.includes('gemini') || label.includes('google') || label.includes('谷歌')
 }
 
+function googleWindowSortOrder(window: OAuthQuotaWindow): number {
+  const id = (window.id ?? '').trim().toLowerCase()
+  const label = (window.label ?? '').trim().toLowerCase()
+  if (id === 'gemini-5h' || label.includes('5h')) return 0
+  if (id === 'gemini-weekly' || label.includes('周')) return 1
+  if (id === 'gemini') return 2
+  return 3
+}
+
 /**
- * 过滤出 Antigravity 账号中的 Google / Gemini 额度窗口。
+ * 过滤出 Antigravity 账号中的 Google / Gemini 额度窗口，并固定按 5H → 周配额 → 其它顺序排列。
  */
 export function filterAntigravityGoogleWindows(
   windows: OAuthQuotaWindow[] | null | undefined
 ): OAuthQuotaWindow[] {
   if (!Array.isArray(windows) || windows.length === 0) return []
-  return windows.filter(isGoogleQuotaWindow)
+  return windows
+    .map((window, index) => ({ window, index }))
+    .filter(item => isGoogleQuotaWindow(item.window))
+    .sort((a, b) => (googleWindowSortOrder(a.window) - googleWindowSortOrder(b.window)) || (a.index - b.index))
+    .map(item => item.window)
 }
 
 /**

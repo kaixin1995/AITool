@@ -2426,7 +2426,7 @@ onUnmounted(() => {
                         :percentage="remainingQuotaPercent(w.usedPercent)!"
                         :status="quotaColor(remainingQuotaPercent(w.usedPercent)!)"
                         :show-indicator="false"
-                        :height="7"
+                        :height="6"
                         :border-radius="4"
                       />
                       <div v-else class="oauth-ag-quota-empty-bar">暂无进度数据，请刷新额度</div>
@@ -4189,7 +4189,7 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding: 8px 11px;
+  padding: 7px 11px;
   border-radius: 10px;
   background: var(--bg-surface-soft);
   border: 1px solid var(--border-color-global);
@@ -4198,7 +4198,7 @@ onUnmounted(() => {
 .oauth-ag-quota-item {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 4px;
 }
 
 .oauth-ag-quota-head {

@@ -158,6 +158,30 @@ public sealed class GoogleQuotaMatchingTests
             Windows = [new AccountQuotaWindow { Id = "claude-gpt-oss", UsedPercent = 100 }],
         };
         quotaProvider.SelectDisablePercent(noGeminiBucket).Should().BeNull("无 Gemini 桶数据不做禁用判定");
+
+        var dualGeminiFiveHourHigh = new AccountQuotaSnapshot
+        {
+            Success = true,
+            Windows =
+            [
+                new AccountQuotaWindow { Id = "claude-gpt-oss", UsedPercent = 100 },
+                new AccountQuotaWindow { Id = GoogleQuotaParser.GeminiFiveHourBucketId, UsedPercent = 96 },
+                new AccountQuotaWindow { Id = GoogleQuotaParser.GeminiWeeklyBucketId, UsedPercent = 20 },
+            ],
+        };
+        quotaProvider.SelectDisablePercent(dualGeminiFiveHourHigh).Should().Be(96, "5H 达到阈值应保护账号");
+
+        var dualGeminiWeeklyHigh = new AccountQuotaSnapshot
+        {
+            Success = true,
+            Windows =
+            [
+                new AccountQuotaWindow { Id = "claude-gpt-oss", UsedPercent = 100 },
+                new AccountQuotaWindow { Id = GoogleQuotaParser.GeminiFiveHourBucketId, UsedPercent = 5 },
+                new AccountQuotaWindow { Id = GoogleQuotaParser.GeminiWeeklyBucketId, UsedPercent = 97 },
+            ],
+        };
+        quotaProvider.SelectDisablePercent(dualGeminiWeeklyHigh).Should().Be(97, "周配额达到阈值应保护账号");
     }
 
     [Fact]

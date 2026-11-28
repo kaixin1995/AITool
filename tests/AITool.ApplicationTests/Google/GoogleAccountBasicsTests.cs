@@ -74,6 +74,132 @@ public sealed class GoogleQuotaParserTests
         GoogleQuotaParser.Parse("not json").Should().BeNull();
         GoogleQuotaParser.Parse("").Should().BeNull();
     }
+
+    [Fact]
+    public void Parse_merged_summary_extracts_five_hour_and_weekly_gemini_windows()
+    {
+        var modelsJson = """
+        {
+          "models": {
+            "gemini-3-pro-preview": { "quotaInfo": { "remainingFraction": 0.0, "resetTime": "2099-01-07T00:00:00Z" } },
+            "claude-sonnet-4-6": { "quotaInfo": { "remainingFraction": 0.75, "resetTime": "2099-01-01T05:00:00Z" } }
+          }
+        }
+        """;
+        var summaryJson = """
+        {
+          "groups": [
+            {
+              "displayName": "Gemini Models",
+              "buckets": [
+                { "bucketId": "gemini-weekly", "window": "weekly", "remainingFraction": 0.46, "resetTime": "2099-01-07T00:00:00Z" },
+                { "bucketId": "gemini-5h", "window": "5h", "remainingFraction": 0.63, "resetTime": "2099-01-01T04:00:00Z" },
+                { "bucketId": "gemini-disabled", "window": "5h", "disabled": true, "remainingFraction": 0.0 }
+              ]
+            },
+            {
+              "displayName": "Claude and GPT models",
+              "buckets": [
+                { "bucketId": "3p-5h", "window": "5h", "remainingFraction": 1.0 }
+              ]
+            }
+          ]
+        }
+        """;
+
+        var merged = GoogleQuotaParser.MergeQuotaPayloads(modelsJson, summaryJson);
+        var windows = GoogleQuotaParser.Parse(merged);
+
+        windows.Should().NotBeNull();
+        windows.Should().HaveCount(3);
+
+        var fiveHour = windows!.Single(w => w.Id == GoogleQuotaParser.GeminiFiveHourBucketId);
+        fiveHour.Label.Should().Be("Gemini 5H");
+        fiveHour.UsedPercent.Should().BeApproximately(37d, 0.01);
+        fiveHour.LimitWindowSeconds.Should().Be(GoogleQuotaParser.FiveHourWindowSeconds);
+        GoogleQuotaParser.IsGeminiBucket(fiveHour.Id).Should().BeTrue();
+
+        var weekly = windows.Single(w => w.Id == GoogleQuotaParser.GeminiWeeklyBucketId);
+        weekly.Label.Should().Be("Gemini 周配额");
+        weekly.UsedPercent.Should().BeApproximately(54d, 0.01);
+        weekly.LimitWindowSeconds.Should().Be(GoogleQuotaParser.WeeklyWindowSeconds);
+        GoogleQuotaParser.IsGeminiBucket(weekly.Id).Should().BeTrue();
+
+        var claude = windows.Single(w => w.Id == GoogleQuotaParser.ClaudeGptOssBucketId);
+        claude.UsedPercent.Should().BeApproximately(25d, 0.01);
+        GoogleQuotaParser.IsGeminiBucket(claude.Id).Should().BeFalse();
+    }
+
+    [Fact]
+    public void Parse_summary_treats_omitted_remaining_fraction_with_reset_time_as_exhausted()
+    {
+        var summaryJson = """
+        {
+          "groups": [
+            {
+              "displayName": "Gemini Models",
+              "buckets": [
+                { "bucketId": "gemini-5h", "window": "5h", "resetTime": "2099-01-01T04:00:00Z" },
+                { "bucketId": "gemini-weekly", "window": "weekly", "remainingFraction": 0.8, "resetTime": "2099-01-07T00:00:00Z" }
+              ]
+            }
+          ]
+        }
+        """;
+
+        var windows = GoogleQuotaParser.Parse(summaryJson);
+
+        windows.Should().NotBeNull();
+        var fiveHour = windows!.Single(w => w.Id == GoogleQuotaParser.GeminiFiveHourBucketId);
+        fiveHour.UsedPercent.Should().BeApproximately(100d, 0.01);
+
+        var weekly = windows.Single(w => w.Id == GoogleQuotaParser.GeminiWeeklyBucketId);
+        weekly.UsedPercent.Should().BeApproximately(20d, 0.01);
+    }
+
+    [Fact]
+    public void Parse_summary_weekly_only_does_not_fabricate_five_hour_window()
+    {
+        var modelsJson = """
+        {
+          "models": {
+            "gemini-3-flash": { "quotaInfo": { "remainingFraction": 0.4, "resetTime": "2099-01-07T00:00:00Z" } }
+          }
+        }
+        """;
+        var summaryJson = """
+        {
+          "groups": [
+            {
+              "displayName": "Gemini Models",
+              "buckets": [
+                { "bucketId": "gemini-weekly", "window": "weekly", "remainingFraction": 0.4, "resetTime": "2099-01-07T00:00:00Z" }
+              ]
+            }
+          ]
+        }
+        """;
+
+        var merged = GoogleQuotaParser.MergeQuotaPayloads(modelsJson, summaryJson);
+        var windows = GoogleQuotaParser.Parse(merged);
+
+        windows.Should().NotBeNull();
+        windows.Should().ContainSingle();
+        windows![0].Id.Should().Be(GoogleQuotaParser.GeminiWeeklyBucketId);
+        windows[0].Label.Should().Be("Gemini 周配额");
+        windows[0].UsedPercent.Should().BeApproximately(60d, 0.01);
+    }
+
+    [Fact]
+    public void MergeQuotaPayloads_returns_models_json_when_summary_is_missing_or_unrelated()
+    {
+        const string modelsJson = """{"models":{"gemini-3-pro":{"quotaInfo":{"remainingFraction":0.9}}}}""";
+
+        GoogleQuotaParser.MergeQuotaPayloads(modelsJson, null).Should().Be(modelsJson);
+        GoogleQuotaParser.MergeQuotaPayloads(modelsJson, "{}").Should().Be(modelsJson);
+        GoogleQuotaParser.MergeQuotaPayloads(modelsJson, """{"candidates":[]}""").Should().Be(modelsJson);
+        GoogleQuotaParser.MergeQuotaPayloads(modelsJson, "invalid json").Should().Be(modelsJson);
+    }
 }
 
 public sealed class QuotaResetLabelFormatterTests

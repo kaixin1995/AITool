@@ -238,6 +238,131 @@ public sealed class GeminiProxyEndToEndTests
     }
 
     [Fact]
+    public async Task Refresh_quota_for_antigravity_account_merges_five_hour_and_weekly_from_summary()
+    {
+        const string modelsJson =
+            "{\"models\":{\"gemini-3-pro-preview\":{\"quotaInfo\":{\"remainingFraction\":0.98,\"resetTime\":\"2099-01-01T04:00:00Z\"}},\"claude-sonnet-4-6\":{\"quotaInfo\":{\"remainingFraction\":0.5,\"resetTime\":\"2099-01-01T04:00:00Z\"}}}}";
+        const string summaryJson = """
+        {
+          "groups": [
+            {
+              "displayName": "Gemini Models",
+              "buckets": [
+                { "bucketId": "gemini-5h", "window": "5h", "remainingFraction": 0.63, "resetTime": "2099-01-01T04:00:00Z" },
+                { "bucketId": "gemini-weekly", "window": "weekly", "remainingFraction": 0.46, "resetTime": "2099-01-07T00:00:00Z" }
+              ]
+            }
+          ]
+        }
+        """;
+
+        string? modelsBody = null;
+        string? summaryBody = null;
+        await using var factory = new GeminiProxyWebApplicationFactory(
+            request =>
+            {
+                var bodyText = request.Content?.ReadAsStringAsync().GetAwaiter().GetResult();
+                if (request.RequestUri!.AbsolutePath.Contains("fetchAvailableModels"))
+                {
+                    modelsBody = bodyText;
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent(modelsJson, Encoding.UTF8, "application/json")
+                    };
+                }
+                if (request.RequestUri.AbsolutePath.Contains("retrieveUserQuotaSummary"))
+                {
+                    summaryBody = bodyText;
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent(summaryJson, Encoding.UTF8, "application/json")
+                    };
+                }
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(GeminiUpstreamJson, Encoding.UTF8, "application/json")
+                };
+            },
+            accountKind: "Antigravity",
+            baseUrl: "https://daily-cloudcode-pa.googleapis.com");
+        using var client = factory.CreateClient();
+
+        using var refreshResponse = await client.PostAsync(
+            $"/api/admin/google-accounts/accounts/{GoogleAccountId}/refresh-quota",
+            content: null);
+        var refreshBody = await refreshResponse.Content.ReadAsStringAsync();
+        refreshResponse.StatusCode.Should().Be(HttpStatusCode.OK, refreshBody);
+        modelsBody.Should().Contain("e2e-project-123");
+        summaryBody.Should().Contain("e2e-project-123");
+
+        using var listResponse = await client.GetAsync("/api/admin/google-accounts/accounts");
+        var listBody = await listResponse.Content.ReadAsStringAsync();
+        listResponse.StatusCode.Should().Be(HttpStatusCode.OK, listBody);
+        using var listDoc = System.Text.Json.JsonDocument.Parse(listBody);
+        var account = listDoc.RootElement.EnumerateArray()
+            .Single(item => item.GetProperty("id").GetString() == GoogleAccountId.ToString());
+        var windows = account.GetProperty("windows");
+        windows.GetArrayLength().Should().Be(3);
+
+        var fiveHour = windows.EnumerateArray().Single(w => w.GetProperty("id").GetString() == "gemini-5h");
+        fiveHour.GetProperty("label").GetString().Should().Be("Gemini 5H");
+        fiveHour.GetProperty("usedPercent").GetDouble().Should().BeApproximately(37d, 0.01);
+
+        var weekly = windows.EnumerateArray().Single(w => w.GetProperty("id").GetString() == "gemini-weekly");
+        weekly.GetProperty("label").GetString().Should().Be("Gemini 周配额");
+        weekly.GetProperty("usedPercent").GetDouble().Should().BeApproximately(54d, 0.01);
+    }
+
+    [Fact]
+    public async Task Refresh_quota_degrades_gracefully_without_disabling_when_summary_returns_403()
+    {
+        const string modelsJson =
+            "{\"models\":{\"gemini-3-pro-preview\":{\"quotaInfo\":{\"remainingFraction\":0.85,\"resetTime\":\"2099-01-01T04:00:00Z\"}}}}";
+
+        await using var factory = new GeminiProxyWebApplicationFactory(
+            request =>
+            {
+                if (request.RequestUri!.AbsolutePath.Contains("fetchAvailableModels"))
+                {
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent(modelsJson, Encoding.UTF8, "application/json")
+                    };
+                }
+                if (request.RequestUri.AbsolutePath.Contains("retrieveUserQuotaSummary"))
+                {
+                    return new HttpResponseMessage(HttpStatusCode.Forbidden)
+                    {
+                        Content = new StringContent("{\"error\":{\"code\":403}}", Encoding.UTF8, "application/json")
+                    };
+                }
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(GeminiUpstreamJson, Encoding.UTF8, "application/json")
+                };
+            },
+            accountKind: "Antigravity",
+            baseUrl: "https://daily-cloudcode-pa.googleapis.com");
+        using var client = factory.CreateClient();
+
+        using var refreshResponse = await client.PostAsync(
+            $"/api/admin/google-accounts/accounts/{GoogleAccountId}/refresh-quota",
+            content: null);
+        var refreshBody = await refreshResponse.Content.ReadAsStringAsync();
+        refreshResponse.StatusCode.Should().Be(HttpStatusCode.OK, refreshBody);
+
+        using var listResponse = await client.GetAsync("/api/admin/google-accounts/accounts");
+        var listBody = await listResponse.Content.ReadAsStringAsync();
+        listResponse.StatusCode.Should().Be(HttpStatusCode.OK, listBody);
+        using var listDoc = System.Text.Json.JsonDocument.Parse(listBody);
+        var account = listDoc.RootElement.EnumerateArray()
+            .Single(item => item.GetProperty("id").GetString() == GoogleAccountId.ToString());
+        account.GetProperty("isEnabled").GetBoolean().Should().BeTrue("仅摘要端点 403 不得禁用账号");
+        account.GetProperty("windows").EnumerateArray().Single(w => w.GetProperty("id").GetString() == "gemini")
+            .GetProperty("usedPercent").GetDouble().Should().BeApproximately(15d, 0.01);
+    }
+
+    [Fact]
     public async Task Import_selected_antigravity_models_disables_unselected_and_stale_mappings()
     {
         await using var factory = new GeminiProxyWebApplicationFactory(
