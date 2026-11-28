@@ -10,8 +10,31 @@ import AccountNetworkSelector from '@/components/AccountNetworkSelector.vue'
 import { getAccountNetworkCapabilities, getAccountProxyOptions, getAccountNetworkSummaries, saveAccountNetworkPolicy, batchSaveAccountNetworkPolicies, networkSelectionValid, networkSummaryLabel, type AccountIdentity, type AccountNetworkSelection, type AccountNetworkSummary, type AccountProxyOption } from '@/api/accountNetwork'
 import { syncAllAccountPools } from '@/api/accountPools'
 import { getModelPricing } from '@/api/models'
+import { listSites } from '@/api/sites'
+import { getUsageLogSummary, listUsageLogs } from '@/api/usageLogs'
+import { getAnalyticsDashboard } from '@/api/analytics'
 import { useCurrency } from '@/composables/useCurrency'
 import { previousQuotaPeriod, projectQuotaPeriod } from './quotaPeriodDisplay'
+import {
+  buildAntigravityModelsFromAnalytics,
+  buildAntigravityModelsFromLogs,
+  compactResetLabel,
+  filterAntigravityGoogleModels,
+  filterAntigravityGoogleWindows,
+  formatCompactCount,
+  remainingQuotaPercent,
+  resolveAntigravitySiteIds,
+  toAntigravityRangeStats,
+  type AntigravityCardStats,
+  type AntigravityModelUsage,
+  type AntigravityRangeStats,
+  type AntigravityStatsRange
+} from './oauthAntigravityDisplay'
+import {
+  buildWorkBuddyQuotaSummary,
+  isWorkBuddyProvider,
+  type WorkBuddyQuotaSummary
+} from './oauthWorkBuddyDisplay'
 import {
   importSelectedDeviceModels,
   batchApplyDeviceModels,
@@ -316,7 +339,7 @@ const accountTableRows = computed<AccountTableRow[]>(() => filteredAccounts.valu
   statusTag: accountStatusType(acc),
   plan: [acc.planType, acc.creditAmount != null ? '积分 ' + acc.creditAmount : null].filter(Boolean).join(' · '),
   email: acc.email ?? '',
-  windows: (acc.windows ?? []).map(w => ({
+  windows: (acc.provider === 'antigravity' ? antigravityGoogleWindows(acc) : (acc.windows ?? [])).map(w => ({
     label: w.label,
     shortLabel: windowShortLabel(w.label),
     usedPercent: w.usedPercent
@@ -774,10 +797,12 @@ async function loadAccountsRequest(showError: boolean): Promise<void> {
         tokenExpiresAt: acc.tokenExpiresAt,
         createdAt: acc.createdAt,
         windows: acc.windows.map(w => ({
+          id: w.id,
           label: w.label,
           usedPercent: w.usedPercent,
           resetLabel: w.resetLabel,
-          resetAtUtc: w.resetAtUtc
+          resetAtUtc: w.resetAtUtc,
+          limitWindowSeconds: w.limitWindowSeconds
         })),
         provider: acc.vendorKey,
         modelImportSupported: acc.modelImportSupported,
@@ -885,6 +910,302 @@ async function refreshSilently(force = false): Promise<void> {
     if (silentRefreshInFlight === refresh) silentRefreshInFlight = null
   }
 }
+
+// —— Antigravity 卡片：仅展示 Google/Gemini 模型配额与关联站点流量统计 ——
+const antigravityCardStats = ref<Record<string, AntigravityCardStats>>({})
+const antigravitySiteIds = ref<Record<string, string | null>>({})
+let antigravityStatsRequestId = 0
+
+function antigravityGoogleWindows(acc: UnifiedAccount) {
+  return filterAntigravityGoogleWindows(acc.windows)
+}
+
+function antigravityGoogleModels(acc: UnifiedAccount): string[] {
+  return filterAntigravityGoogleModels(acc.selectedModels)
+}
+
+// —— WorkBuddy 卡片：三段积分进度条（积分 / 额外积分 / 积分合计） ——
+const workBuddySummaries = computed<Record<string, WorkBuddyQuotaSummary>>(() => {
+  const map: Record<string, WorkBuddyQuotaSummary> = {}
+  for (const acc of accounts.value) {
+    if (isWorkBuddyProvider(acc.provider)) {
+      map[acc.id] = buildWorkBuddyQuotaSummary(acc.windows)
+    }
+  }
+  return map
+})
+
+function workBuddyBarColor(remainingPercent: number): string {
+  if (remainingPercent <= 0) return '#ef4444'
+  if (remainingPercent <= 15) return '#f59e0b'
+  return '#5b5ce6'
+}
+
+async function resolveAntigravitySitesSafe(
+  targets: Array<{ id: string; displayName: string; email?: string | null }>
+): Promise<Record<string, string | null>> {
+  if (targets.length === 0) return {}
+  try {
+    const [allRes, visibleRes] = await Promise.allSettled([listSites(true), listSites(false)])
+    const allSites = allRes.status === 'fulfilled' && Array.isArray(allRes.value) ? allRes.value : []
+    const visibleSites = visibleRes.status === 'fulfilled' && Array.isArray(visibleRes.value) ? visibleRes.value : []
+    if (allSites.length === 0) return {}
+    return resolveAntigravitySiteIds(targets, allSites, visibleSites)
+  } catch {
+    return {}
+  }
+}
+
+async function fetchAntigravityRangeSummarySafe(
+  siteId: string,
+  rangeType: AntigravityStatsRange
+): Promise<AntigravityRangeStats | null> {
+  try {
+    const summary = await getUsageLogSummary({ siteId, rangeType })
+    return toAntigravityRangeStats(summary)
+  } catch {
+    return null
+  }
+}
+
+async function loadAntigravityStats(targets: UnifiedAccount[]): Promise<void> {
+  if (targets.length === 0) return
+  const requestId = ++antigravityStatsRequestId
+
+  const nextState: Record<string, AntigravityCardStats> = { ...antigravityCardStats.value }
+  for (const acc of targets) {
+    const prev = nextState[acc.id]
+    nextState[acc.id] = {
+      siteId: prev?.siteId ?? antigravitySiteIds.value[acc.id] ?? null,
+      day: prev?.day ?? null,
+      week: prev?.week ?? null,
+      loading: true,
+      loaded: prev?.loaded ?? false,
+      error: ''
+    }
+  }
+  antigravityCardStats.value = nextState
+
+  const resolvedMap = await resolveAntigravitySitesSafe(targets)
+  if (requestId !== antigravityStatsRequestId) return
+  antigravitySiteIds.value = { ...antigravitySiteIds.value, ...resolvedMap }
+
+  // 限制并发，避免页面初次加载时同时发出过多统计请求
+  const concurrency = 4
+  for (let i = 0; i < targets.length; i += concurrency) {
+    if (requestId !== antigravityStatsRequestId) return
+    const batch = targets.slice(i, i + concurrency)
+    await Promise.all(batch.map(async (acc) => {
+      const siteId = resolvedMap[acc.id] ?? null
+      if (!siteId) {
+        if (requestId !== antigravityStatsRequestId) return
+        antigravityCardStats.value = {
+          ...antigravityCardStats.value,
+          [acc.id]: { siteId: null, day: null, week: null, loading: false, loaded: true, error: '' }
+        }
+        return
+      }
+      const [day, week] = await Promise.all([
+        fetchAntigravityRangeSummarySafe(siteId, 'day'),
+        fetchAntigravityRangeSummarySafe(siteId, 'week')
+      ])
+      if (requestId !== antigravityStatsRequestId) return
+      antigravityCardStats.value = {
+        ...antigravityCardStats.value,
+        [acc.id]: { siteId, day, week, loading: false, loaded: true, error: '' }
+      }
+    }))
+  }
+}
+
+const antigravityAccountsSignature = computed(() =>
+  accounts.value
+    .filter(acc => acc.provider === 'antigravity')
+    .map(acc => `${acc.id}:${acc.displayName}:${acc.email ?? ''}:${acc.lastQuotaCheckedAt ?? ''}:${(acc.selectedModels ?? []).length}`)
+    .join('|')
+)
+
+watch(antigravityAccountsSignature, (sig) => {
+  if (!sig) {
+    antigravityCardStats.value = {}
+    antigravitySiteIds.value = {}
+    return
+  }
+  const targets = accounts.value.filter(acc => acc.provider === 'antigravity')
+  void loadAntigravityStats(targets)
+}, { flush: 'post' })
+
+const antigravityStatsModal = ref(false)
+const antigravityStatsAccount = ref<UnifiedAccount | null>(null)
+const antigravityStatsRange = ref<AntigravityStatsRange>('day')
+const antigravityStatsLoading = ref(false)
+const antigravityStatsModelsLoading = ref(false)
+const antigravityModalRefreshing = ref(false)
+const antigravityModalSiteId = ref<string | null>(null)
+const antigravityModalRanges = ref<Record<AntigravityStatsRange, AntigravityRangeStats | null>>({
+  day: null,
+  week: null,
+  month: null,
+  all: null
+})
+const antigravityModalModels = ref<AntigravityModelUsage[]>([])
+const antigravityModalOmittedNonGoogle = ref(0)
+const antigravityModalFromFallbackLogs = ref(false)
+const antigravityModalLogsPartial = ref(false)
+let antigravityModalRequestId = 0
+
+function delayMs(ms: number): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, ms))
+}
+
+async function fetchAnalyticsWithShortRetry(
+  siteId: string,
+  range: AntigravityStatsRange,
+  requestId: number
+) {
+  const first = await getAnalyticsDashboard({ siteId, rangeType: range, protocolType: 'all' })
+  if (requestId !== antigravityModalRequestId) return null
+  if (first && 'modelDistribution' in first) return first
+  if (first && 'status' in first && first.status === 'pending') {
+    await delayMs(Math.min(first.retryAfterMs ?? 350, 500))
+    if (requestId !== antigravityModalRequestId) return null
+    const second = await getAnalyticsDashboard({ siteId, rangeType: range, protocolType: 'all' })
+    if (requestId !== antigravityModalRequestId) return null
+    if (second && 'modelDistribution' in second) return second
+  }
+  return null
+}
+
+async function loadAntigravityModalModels(siteId: string | null, range: AntigravityStatsRange, requestId: number): Promise<void> {
+  if (!siteId) {
+    antigravityModalModels.value = []
+    antigravityModalOmittedNonGoogle.value = 0
+    antigravityModalFromFallbackLogs.value = false
+    antigravityModalLogsPartial.value = false
+    antigravityStatsModelsLoading.value = false
+    return
+  }
+  antigravityStatsModelsLoading.value = true
+  try {
+    try {
+      const dashboard = await fetchAnalyticsWithShortRetry(siteId, range, requestId)
+      if (requestId !== antigravityModalRequestId) return
+      if (dashboard) {
+        const parsed = buildAntigravityModelsFromAnalytics(dashboard, true)
+        antigravityModalModels.value = parsed.models
+        antigravityModalOmittedNonGoogle.value = parsed.omittedNonGoogleCount
+        antigravityModalFromFallbackLogs.value = false
+        antigravityModalLogsPartial.value = false
+        return
+      }
+    } catch {
+      // 看板接口繁忙或不可用时回退到日志明细聚合
+    }
+
+    if (requestId !== antigravityModalRequestId) return
+    const logs = await listUsageLogs({ siteId, rangeType: range, page: 1, pageSize: 100 })
+    if (requestId !== antigravityModalRequestId) return
+    const items = logs?.items ?? []
+    const parsed = buildAntigravityModelsFromLogs(items, true)
+    antigravityModalModels.value = parsed.models
+    antigravityModalOmittedNonGoogle.value = parsed.omittedNonGoogleCount
+    antigravityModalFromFallbackLogs.value = true
+    antigravityModalLogsPartial.value = (logs?.totalCount ?? items.length) > items.length
+  } catch {
+    if (requestId !== antigravityModalRequestId) return
+    antigravityModalModels.value = []
+    antigravityModalOmittedNonGoogle.value = 0
+    antigravityModalFromFallbackLogs.value = false
+    antigravityModalLogsPartial.value = false
+  } finally {
+    if (requestId === antigravityModalRequestId) {
+      antigravityStatsModelsLoading.value = false
+    }
+  }
+}
+
+async function openAntigravityStats(account: UnifiedAccount): Promise<void> {
+  const requestId = ++antigravityModalRequestId
+  antigravityStatsAccount.value = account
+  antigravityStatsRange.value = 'day'
+  antigravityStatsModal.value = true
+
+  const cached = antigravityCardStats.value[account.id]
+  antigravityModalRanges.value = {
+    day: cached?.day ?? null,
+    week: cached?.week ?? null,
+    month: null,
+    all: null
+  }
+  antigravityModalModels.value = []
+  antigravityModalOmittedNonGoogle.value = 0
+  antigravityModalFromFallbackLogs.value = false
+  antigravityModalLogsPartial.value = false
+
+  antigravityStatsLoading.value = true
+  let siteId = cached?.siteId ?? antigravitySiteIds.value[account.id] ?? null
+  if (!siteId) {
+    const resolved = await resolveAntigravitySitesSafe([account])
+    if (requestId !== antigravityModalRequestId) return
+    siteId = resolved[account.id] ?? null
+    antigravitySiteIds.value = { ...antigravitySiteIds.value, [account.id]: siteId }
+  }
+  antigravityModalSiteId.value = siteId
+
+  if (!siteId) {
+    antigravityStatsLoading.value = false
+    antigravityStatsModelsLoading.value = false
+    return
+  }
+
+  const modelsPromise = loadAntigravityModalModels(siteId, antigravityStatsRange.value, requestId)
+  const [day, week, month, all] = await Promise.all([
+    fetchAntigravityRangeSummarySafe(siteId, 'day'),
+    fetchAntigravityRangeSummarySafe(siteId, 'week'),
+    fetchAntigravityRangeSummarySafe(siteId, 'month'),
+    fetchAntigravityRangeSummarySafe(siteId, 'all')
+  ])
+  if (requestId !== antigravityModalRequestId) return
+  antigravityModalRanges.value = { day, week, month, all }
+  antigravityCardStats.value = {
+    ...antigravityCardStats.value,
+    [account.id]: { siteId, day, week, loading: false, loaded: true, error: '' }
+  }
+  antigravityStatsLoading.value = false
+  await modelsPromise
+}
+
+function selectAntigravityStatsRange(range: AntigravityStatsRange): void {
+  if (antigravityStatsRange.value === range && !antigravityStatsModelsLoading.value) return
+  antigravityStatsRange.value = range
+  const requestId = ++antigravityModalRequestId
+  void loadAntigravityModalModels(antigravityModalSiteId.value, range, requestId)
+}
+
+async function refreshAntigravityModalAll(): Promise<void> {
+  const acc = antigravityStatsAccount.value
+  if (!acc || antigravityModalRefreshing.value) return
+  antigravityModalRefreshing.value = true
+  try {
+    await api.refreshGoogleQuota(acc.id)
+    await refreshSilently(true)
+    const updated = accounts.value.find(item => item.id === acc.id)
+    if (updated) antigravityStatsAccount.value = updated
+    await openAntigravityStats(updated ?? acc)
+    message.success('已刷新谷歌额度与流量统计')
+  } catch (e) {
+    message.error((e as Error).message || '刷新失败')
+  } finally {
+    antigravityModalRefreshing.value = false
+  }
+}
+
+const ANTIGRAVITY_RANGE_LABELS: Array<{ key: AntigravityStatsRange; label: string }> = [
+  { key: 'day', label: '今日' },
+  { key: 'week', label: '本周' },
+  { key: 'month', label: '本月' },
+  { key: 'all', label: '累计全部' }
+]
 
 function googleKindOf(_provider?: ProviderKind): GoogleAccountKind {
   // GeminiCli 接入已下线，Google 账号仅剩 Antigravity 一种接入方式。
@@ -1993,7 +2314,7 @@ onUnmounted(() => {
                 v-for="acc in filteredAccounts"
                 :key="acc.id"
                 class="oauth-card"
-                :class="{ disabled: !acc.isEnabled, selected: selectedExportAccountIds.includes(acc.id), 'oauth-card-codex': acc.provider === 'codex' }"
+                :class="{ disabled: !acc.isEnabled, selected: selectedExportAccountIds.includes(acc.id), 'oauth-card-codex': acc.provider === 'codex', 'oauth-card-antigravity': acc.provider === 'antigravity', 'oauth-card-workbuddy': isWorkBuddyProvider(acc.provider) }"
                 @click="exportMode && (acc.provider === 'codex' || acc.provider === 'kimi') && toggleExportAccount(acc.id, !selectedExportAccountIds.includes(acc.id))"
               >
                 <NCheckbox
@@ -2042,7 +2363,235 @@ onUnmounted(() => {
                   </div>
                 </div>
 
-                <div v-if="acc.windows && acc.windows.length > 0" class="oauth-windows-container">
+                <div v-if="acc.provider === 'antigravity'" class="oauth-ag-panel">
+                  <div class="oauth-ag-models-row">
+                    <template v-if="antigravityGoogleModels(acc).length > 0">
+                      <div class="oauth-ag-model-chips">
+                        <span
+                          v-for="modelName in antigravityGoogleModels(acc).slice(0, 2)"
+                          :key="modelName"
+                          class="oauth-ag-model-chip"
+                          :title="modelName"
+                        >{{ modelName }}</span>
+                        <NPopover v-if="antigravityGoogleModels(acc).length > 2" trigger="hover" placement="top">
+                          <template #trigger>
+                            <span class="oauth-ag-model-more">+{{ antigravityGoogleModels(acc).length - 2 }}</span>
+                          </template>
+                          <div class="oauth-ag-model-popover">
+                            <div class="oauth-ag-model-popover-title">已启用 Google / Gemini 模型（{{ antigravityGoogleModels(acc).length }}）</div>
+                            <div class="oauth-ag-model-popover-list">
+                              <span v-for="m in antigravityGoogleModels(acc)" :key="m" class="oauth-ag-model-chip">{{ m }}</span>
+                            </div>
+                          </div>
+                        </NPopover>
+                      </div>
+                    </template>
+                    <button
+                      v-else
+                      type="button"
+                      class="oauth-ag-models-empty"
+                      @click.stop="openFetchModels(acc)"
+                    >暂无 Gemini 模型 · 导入 ›</button>
+                    <span
+                      v-if="antigravityCardStats[acc.id]?.week?.totalCostUsd != null && antigravityCardStats[acc.id]!.week!.totalCostUsd! > 0"
+                      class="oauth-ag-cost-pill"
+                      :title="`本周估算 ${formatTotalCost(antigravityCardStats[acc.id]!.week!.totalCostUsd)}`"
+                    >本周 {{ formatTotalCost(antigravityCardStats[acc.id]!.week!.totalCostUsd) }}</span>
+                  </div>
+
+                  <div v-if="antigravityGoogleWindows(acc).length > 0" class="oauth-ag-quota-list">
+                    <div
+                      v-for="w in antigravityGoogleWindows(acc)"
+                      :key="w.id"
+                      class="oauth-ag-quota-item"
+                    >
+                      <div class="oauth-ag-quota-head">
+                        <span class="oauth-ag-quota-name">
+                          <i
+                            class="oauth-ag-quota-dot"
+                            :class="remainingQuotaPercent(w.usedPercent) != null ? quotaColor(remainingQuotaPercent(w.usedPercent)!) : 'success'"
+                          ></i>
+                          {{ w.label }}
+                        </span>
+                        <div class="oauth-ag-quota-right">
+                          <span v-if="w.resetLabel" class="oauth-ag-quota-reset">{{ compactResetLabel(w.resetLabel) }}</span>
+                          <span
+                            class="oauth-ag-quota-percent"
+                            :class="remainingQuotaPercent(w.usedPercent) != null ? quotaColor(remainingQuotaPercent(w.usedPercent)!) : 'muted'"
+                          >{{ remainingQuotaPercent(w.usedPercent) != null ? `${remainingQuotaPercent(w.usedPercent)}%` : '—' }}</span>
+                        </div>
+                      </div>
+                      <NProgress
+                        v-if="remainingQuotaPercent(w.usedPercent) != null"
+                        :percentage="remainingQuotaPercent(w.usedPercent)!"
+                        :status="quotaColor(remainingQuotaPercent(w.usedPercent)!)"
+                        :show-indicator="false"
+                        :height="7"
+                        :border-radius="4"
+                      />
+                      <div v-else class="oauth-ag-quota-empty-bar">暂无进度数据，请刷新额度</div>
+                    </div>
+                  </div>
+                  <div v-else class="oauth-ag-quota-empty">
+                    <span>暂无 Gemini 额度数据</span>
+                    <small>点击下方刷新按钮获取最新谷歌配额</small>
+                  </div>
+
+                  <button
+                    type="button"
+                    class="oauth-ag-traffic-card"
+                    @click.stop="openAntigravityStats(acc)"
+                  >
+                    <div class="oauth-ag-traffic-metrics">
+                      <div class="oauth-ag-metric">
+                        <span class="oauth-ag-metric-label">今日请求</span>
+                        <strong class="oauth-ag-metric-value">
+                          {{ antigravityCardStats[acc.id]?.day ? `${formatCompactCount(antigravityCardStats[acc.id]!.day!.totalRequests)} 次` : (antigravityCardStats[acc.id]?.loading ? '…' : '0 次') }}
+                        </strong>
+                      </div>
+                      <div class="oauth-ag-metric">
+                        <span class="oauth-ag-metric-label">今日 Token</span>
+                        <strong class="oauth-ag-metric-value">
+                          {{ antigravityCardStats[acc.id]?.day ? formatPeriodTokens(antigravityCardStats[acc.id]!.day!.totalTokens) : (antigravityCardStats[acc.id]?.loading ? '…' : '0') }}
+                        </strong>
+                      </div>
+                      <div class="oauth-ag-metric">
+                        <span class="oauth-ag-metric-label">今日金额</span>
+                        <strong class="oauth-ag-metric-value accent">
+                          {{ antigravityCardStats[acc.id]?.day?.totalCostUsd != null ? formatTotalCost(antigravityCardStats[acc.id]!.day!.totalCostUsd) : (antigravityCardStats[acc.id]?.loading ? '…' : formatTotalCost(0)) }}
+                        </strong>
+                      </div>
+                    </div>
+                    <div class="oauth-ag-traffic-foot">
+                      <span class="oauth-ag-traffic-sub">
+                        <template v-if="antigravityCardStats[acc.id]?.week">
+                          本周 {{ formatCompactCount(antigravityCardStats[acc.id]!.week!.totalRequests) }} 次 · {{ formatPeriodTokens(antigravityCardStats[acc.id]!.week!.totalTokens) }} · 成功率 {{ Math.round(antigravityCardStats[acc.id]!.week!.successRate) }}%
+                        </template>
+                        <template v-else-if="antigravityCardStats[acc.id]?.loading">
+                          正在加载流量统计…
+                        </template>
+                        <template v-else-if="antigravityCardStats[acc.id]?.loaded && !antigravityCardStats[acc.id]?.siteId">
+                          点击查看额度详情
+                        </template>
+                        <template v-else>
+                          查看流量统计与谷歌模型明细
+                        </template>
+                      </span>
+                      <span class="oauth-period-arrow">流量与额度 ›</span>
+                    </div>
+                  </button>
+                </div>
+
+                <div v-else-if="isWorkBuddyProvider(acc.provider)" class="oauth-wb-panel">
+                  <template v-if="workBuddySummaries[acc.id]?.mode === 'three-bars'">
+                    <div class="oauth-wb-group">
+                      <div
+                        v-for="bar in workBuddySummaries[acc.id].bars.slice(0, 2)"
+                        :key="bar.id"
+                        class="oauth-wb-bar"
+                      >
+                        <div class="oauth-wb-bar-head">
+                          <span class="oauth-wb-bar-title">{{ bar.title }}</span>
+                          <span class="oauth-wb-bar-stat">
+                            <strong>{{ bar.displayValue }}</strong>
+                            <span class="oauth-wb-sep">·</span>
+                            <span :class="{ 'wb-empty': bar.total <= 0 }">{{ bar.percentText }}</span>
+                          </span>
+                        </div>
+                        <NProgress
+                          :percentage="bar.total > 0 ? bar.remainingPercent : 0"
+                          :color="bar.total > 0 ? workBuddyBarColor(bar.remainingPercent) : '#9ca3af'"
+                          :show-indicator="false"
+                          :height="6"
+                          :border-radius="4"
+                        />
+                        <div v-if="bar.resetText || bar.paceText || bar.expiryText" class="oauth-wb-bar-sub">
+                          <template v-if="bar.resetText">{{ bar.resetText }}</template>
+                          <template v-if="bar.resetText && bar.paceText"> · </template>
+                          <template v-if="bar.paceText">{{ bar.paceText }}</template>
+                          <template v-if="(bar.resetText || bar.paceText) && bar.expiryText"> · </template>
+                          <template v-if="bar.expiryText">{{ bar.expiryText }}</template>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div
+                      v-if="workBuddySummaries[acc.id].bars[2]"
+                      class="oauth-wb-total-card"
+                    >
+                      <div class="oauth-wb-bar">
+                        <div class="oauth-wb-bar-head">
+                          <span class="oauth-wb-bar-title">{{ workBuddySummaries[acc.id].bars[2].title }}</span>
+                          <span class="oauth-wb-bar-stat">
+                            <strong>{{ workBuddySummaries[acc.id].bars[2].displayValue }}</strong>
+                            <span class="oauth-wb-sep">·</span>
+                            <span>{{ workBuddySummaries[acc.id].bars[2].percentText }}</span>
+                          </span>
+                        </div>
+                        <NProgress
+                          :percentage="workBuddySummaries[acc.id].bars[2].total > 0 ? workBuddySummaries[acc.id].bars[2].remainingPercent : 0"
+                          :color="workBuddySummaries[acc.id].bars[2].total > 0 ? workBuddyBarColor(workBuddySummaries[acc.id].bars[2].remainingPercent) : '#9ca3af'"
+                          :show-indicator="false"
+                          :height="7"
+                          :border-radius="4"
+                        />
+                        <div
+                          v-if="workBuddySummaries[acc.id].bars[2].resetText || workBuddySummaries[acc.id].bars[2].paceText || workBuddySummaries[acc.id].bars[2].expiryText"
+                          class="oauth-wb-bar-sub oauth-wb-total-sub"
+                        >
+                          <span v-if="workBuddySummaries[acc.id].bars[2].resetText || workBuddySummaries[acc.id].bars[2].paceText">
+                            {{ [workBuddySummaries[acc.id].bars[2].resetText, workBuddySummaries[acc.id].bars[2].paceText].filter(Boolean).join(' · ') }}
+                          </span>
+                          <span v-if="workBuddySummaries[acc.id].bars[2].expiryText">
+                            {{ workBuddySummaries[acc.id].bars[2].expiryText }}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  </template>
+
+                  <template v-else-if="workBuddySummaries[acc.id]?.mode === 'enterprise' && workBuddySummaries[acc.id].enterpriseBar">
+                    <div class="oauth-wb-total-card">
+                      <div class="oauth-wb-bar">
+                        <div class="oauth-wb-bar-head">
+                          <span class="oauth-wb-bar-title">{{ workBuddySummaries[acc.id].enterpriseBar!.title }}</span>
+                          <span class="oauth-wb-bar-stat">
+                            <strong>{{ workBuddySummaries[acc.id].enterpriseBar!.displayValue }}</strong>
+                            <span class="oauth-wb-sep">·</span>
+                            <span>{{ workBuddySummaries[acc.id].enterpriseBar!.percentText }}</span>
+                          </span>
+                        </div>
+                        <NProgress
+                          :percentage="workBuddySummaries[acc.id].enterpriseBar!.remainingPercent"
+                          :color="workBuddyBarColor(workBuddySummaries[acc.id].enterpriseBar!.remainingPercent)"
+                          :show-indicator="false"
+                          :height="7"
+                          :border-radius="4"
+                        />
+                      </div>
+                    </div>
+                  </template>
+
+                  <template v-else-if="workBuddySummaries[acc.id]?.mode === 'legacy-packages'">
+                    <div class="oauth-wb-total-card oauth-wb-legacy-box">
+                      <div class="oauth-wb-bar-head">
+                        <span class="oauth-wb-bar-title">当前剩余总积分（{{ workBuddySummaries[acc.id].legacyPackageCount }} 个资源包）</span>
+                        <span class="oauth-wb-bar-stat"><strong>{{ workBuddySummaries[acc.id].legacyRemainTotal }} 积分</strong></span>
+                      </div>
+                      <div class="oauth-wb-bar-sub">
+                        <template v-if="workBuddySummaries[acc.id].legacyNearestExpiry">最近到期：{{ workBuddySummaries[acc.id].legacyNearestExpiry }} · </template>
+                        点击下方刷新额度加载三段积分进度条
+                      </div>
+                    </div>
+                  </template>
+
+                  <div v-else class="oauth-wb-empty">
+                    <span>暂无 WorkBuddy 积分数据</span>
+                    <small>点击下方刷新按钮获取「积分 / 额外积分 / 积分合计」三段进度</small>
+                  </div>
+                </div>
+
+                <div v-else-if="acc.windows && acc.windows.length > 0" class="oauth-windows-container">
                   <div v-for="w in acc.windows" :key="w.id" class="oauth-window" :class="{ 'no-progress': w.usedPercent == null }">
                     <div class="oauth-window-label">{{ w.label }}</div>
                     <template v-if="w.usedPercent != null">
@@ -2419,6 +2968,156 @@ onUnmounted(() => {
           <NButton type="primary" :loading="editLoading" :disabled="editNetworkConflict || !canUseVendorCatalog || (editAccount != null && !canOperateAccount(editAccount.provider))" @click="handleSaveEdit">保存</NButton>
         </NSpace>
       </template>
+    </NModal>
+
+    <!-- Antigravity 谷歌额度与流量统计详情弹窗（借鉴 Codex 额度弹窗样式） -->
+    <NModal v-model:show="antigravityStatsModal" preset="card" style="width: 660px; max-width: calc(100vw - 32px)" :title="`${antigravityStatsAccount?.displayName ?? ''} · 流量统计与谷歌额度`">
+      <div v-if="antigravityStatsAccount" class="ag-stats-modal-body">
+        <section class="quota-dashboard">
+          <div class="ag-modal-account-bar">
+            <div class="ag-modal-account-info">
+              <span v-if="antigravityStatsAccount.email" class="ag-modal-email">{{ antigravityStatsAccount.email }}</span>
+              <span v-if="antigravityStatsAccount.planType" class="oauth-plan">{{ antigravityStatsAccount.planType }}</span>
+              <span v-if="antigravityStatsAccount.creditAmount != null" class="oauth-plan">积分 {{ antigravityStatsAccount.creditAmount }}</span>
+              <span v-if="antigravityStatsAccount.projectId" class="ag-modal-project">项目：{{ antigravityStatsAccount.projectId }}</span>
+            </div>
+            <NButton size="tiny" secondary :loading="antigravityModalRefreshing" @click="refreshAntigravityModalAll">刷新额度</NButton>
+          </div>
+
+          <div v-if="antigravityGoogleWindows(antigravityStatsAccount).length > 0" class="ag-modal-quota-cards">
+            <div v-for="w in antigravityGoogleWindows(antigravityStatsAccount)" :key="w.id" class="ag-modal-quota-card">
+              <div class="ag-modal-quota-head">
+                <div>
+                  <strong>{{ w.label }}</strong>
+                  <small v-if="w.resetLabel"> · 于 {{ compactResetLabel(w.resetLabel) }}</small>
+                </div>
+                <span
+                  class="ag-modal-quota-pct"
+                  :class="remainingQuotaPercent(w.usedPercent) != null ? quotaColor(remainingQuotaPercent(w.usedPercent)!) : 'muted'"
+                >
+                  {{ remainingQuotaPercent(w.usedPercent) != null ? `剩余 ${remainingQuotaPercent(w.usedPercent)}%` : '暂无数据' }}
+                </span>
+              </div>
+              <NProgress
+                v-if="remainingQuotaPercent(w.usedPercent) != null"
+                :percentage="remainingQuotaPercent(w.usedPercent)!"
+                :status="quotaColor(remainingQuotaPercent(w.usedPercent)!)"
+                :show-indicator="false"
+                :height="9"
+                :border-radius="5"
+              />
+              <div class="ag-modal-quota-foot">
+                <span>已用 {{ w.usedPercent != null ? `${Math.round(Number(w.usedPercent))}%` : '—' }}</span>
+                <span>最近检查：{{ formatDateTime(antigravityStatsAccount.lastQuotaCheckedAt) }}</span>
+              </div>
+            </div>
+          </div>
+          <div v-else class="ag-modal-quota-empty">当前账号暂未获取到 Google / Gemini 额度信息</div>
+
+          <div v-if="antigravityGoogleModels(antigravityStatsAccount).length > 0" class="ag-modal-enabled-models">
+            <span class="ag-modal-enabled-label">已启用谷歌模型（{{ antigravityGoogleModels(antigravityStatsAccount).length }}）：</span>
+            <div class="ag-modal-enabled-chips">
+              <span v-for="m in antigravityGoogleModels(antigravityStatsAccount)" :key="m" class="oauth-ag-model-chip">{{ m }}</span>
+            </div>
+          </div>
+        </section>
+
+        <section class="quota-dashboard">
+          <div class="ag-stats-section-head">
+            <div>
+              <strong>多周期流量统计</strong>
+              <small v-if="antigravityModalRanges.all">
+                历史累计 {{ antigravityModalRanges.all.totalRequests }} 次 · {{ formatPeriodTokens(antigravityModalRanges.all.totalTokens) }} Token
+                <template v-if="antigravityModalRanges.all.totalCostUsd != null"> · {{ formatTotalCost(antigravityModalRanges.all.totalCostUsd) }}</template>
+              </small>
+            </div>
+            <NSpin v-if="antigravityStatsLoading" :size="14" />
+          </div>
+
+          <div v-if="!antigravityModalSiteId && !antigravityStatsLoading" class="ag-modal-no-site">
+            暂未匹配到关联的代理站点流量日志（仅展示谷歌账号配额与已导入模型）。
+          </div>
+
+          <div v-else class="ag-stat-compare">
+            <button
+              v-for="item in ([
+                { key: 'day', title: '今日流量' },
+                { key: 'week', title: '本周流量' },
+                { key: 'month', title: '本月流量' }
+              ] as const)"
+              :key="item.key"
+              type="button"
+              class="ag-stat-card"
+              :class="{ current: antigravityStatsRange === item.key }"
+              @click="selectAntigravityStatsRange(item.key)"
+            >
+              <h5>{{ item.title }}</h5>
+              <div class="quota-compare-row">
+                <span>请求次数</span>
+                <b>{{ antigravityModalRanges[item.key] ? `${antigravityModalRanges[item.key]!.totalRequests} 次` : '—' }}</b>
+              </div>
+              <div class="quota-compare-row">
+                <span>成功率</span>
+                <b>{{ antigravityModalRanges[item.key] ? `${antigravityModalRanges[item.key]!.successRate.toFixed(1)}%` : '—' }}</b>
+              </div>
+              <div class="quota-compare-row">
+                <span>总 Token</span>
+                <b>{{ antigravityModalRanges[item.key] ? formatPeriodTokens(antigravityModalRanges[item.key]!.totalTokens) : '—' }}</b>
+              </div>
+              <div class="quota-compare-row">
+                <span>参考金额</span>
+                <b>{{ antigravityModalRanges[item.key]?.totalCostUsd != null ? formatTotalCost(antigravityModalRanges[item.key]!.totalCostUsd) : '—' }}</b>
+              </div>
+            </button>
+          </div>
+
+          <div class="quota-model-breakdown">
+            <div class="quota-model-heading">
+              <div>
+                <strong>谷歌模型用量明细</strong>
+                <small>仅展示 Google / Gemini 系列模型调用分布</small>
+              </div>
+              <div class="ag-range-pills">
+                <button
+                  v-for="tab in ANTIGRAVITY_RANGE_LABELS"
+                  :key="tab.key"
+                  type="button"
+                  class="ag-range-pill"
+                  :class="{ active: antigravityStatsRange === tab.key }"
+                  @click="selectAntigravityStatsRange(tab.key)"
+                >{{ tab.label }}</button>
+              </div>
+            </div>
+
+            <NSpin :show="antigravityStatsModelsLoading">
+              <div v-if="antigravityModalModels.length > 0" class="quota-model-list">
+                <div v-for="model in antigravityModalModels" :key="model.model" class="quota-model-row">
+                  <div class="quota-model-name">
+                    <strong :title="model.model">{{ model.model }}</strong>
+                    <span>{{ model.requests }} 次调用 · 成功 {{ model.successRequests }}<template v-if="model.failedRequests > 0"> · 失败 {{ model.failedRequests }}</template><template v-if="model.averageDurationMs > 0"> · 均耗 {{ model.averageDurationMs }}ms</template></span>
+                  </div>
+                  <div class="quota-model-value">
+                    <strong>{{ formatPeriodTokens(model.totalTokens) }}</strong>
+                    <span>Token</span>
+                  </div>
+                  <div class="quota-model-value amount">
+                    <strong>{{ model.totalCostUsd == null ? '—' : formatTotalCost(model.totalCostUsd) }}</strong>
+                    <span>参考金额</span>
+                  </div>
+                </div>
+              </div>
+              <div v-else-if="!antigravityStatsModelsLoading" class="ag-model-empty">
+                当前时间范围内暂无 Google / Gemini 模型调用记录
+              </div>
+            </NSpin>
+
+            <small v-if="antigravityModalOmittedNonGoogle > 0 || (antigravityModalFromFallbackLogs && antigravityModalLogsPartial)" class="quota-projection-note">
+              <template v-if="antigravityModalOmittedNonGoogle > 0">已隐藏 {{ antigravityModalOmittedNonGoogle }} 个非 Google 模型记录<template v-if="antigravityModalFromFallbackLogs && antigravityModalLogsPartial">；</template></template>
+              <template v-if="antigravityModalFromFallbackLogs && antigravityModalLogsPartial">统计队列繁忙，模型明细仅基于最近 100 条请求日志聚合。</template>
+            </small>
+          </div>
+        </section>
+      </div>
     </NModal>
 
     <!-- 重置额度信用弹窗 -->
@@ -3374,12 +4073,633 @@ onUnmounted(() => {
   color: var(--status-warning-text);
 }
 
+/* —— Antigravity 卡片固定尺寸内部设计 —— */
+.oauth-card-antigravity .oauth-card-header {
+  min-height: 102px;
+  margin-bottom: 10px;
+  padding-bottom: 10px;
+}
+
+.oauth-card-antigravity .oauth-card-meta {
+  padding-top: 12px;
+}
+
+.oauth-ag-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0 0 8px;
+  min-width: 0;
+}
+
+.oauth-ag-models-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-height: 24px;
+  min-width: 0;
+}
+
+.oauth-ag-model-chips {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.oauth-ag-model-chip {
+  display: inline-block;
+  max-width: 112px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--bg-surface-soft);
+  border: 1px solid var(--border-color-global);
+  color: var(--text-primary);
+  font-size: 11px;
+  line-height: 1.4;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.oauth-ag-model-more {
+  flex-shrink: 0;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--bg-surface-soft);
+  border: 1px solid var(--border-color-global);
+  color: var(--text-color-secondary);
+  font-size: 11px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.oauth-ag-models-empty {
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px dashed var(--border-color-global);
+  background: transparent;
+  color: var(--text-color-secondary);
+  font-family: inherit;
+  font-size: 11px;
+  line-height: 1.4;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.oauth-ag-models-empty:hover {
+  border-color: var(--primary-color, #3b82f6);
+  color: var(--primary-color, #3b82f6);
+}
+
+.oauth-ag-cost-pill {
+  flex-shrink: 0;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, #6366f1 12%, transparent);
+  color: #4f46e5;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.oauth-ag-model-popover {
+  max-width: 280px;
+}
+
+.oauth-ag-model-popover-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-primary);
+  margin-bottom: 6px;
+}
+
+.oauth-ag-model-popover-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.oauth-ag-quota-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 11px;
+  border-radius: 10px;
+  background: var(--bg-surface-soft);
+  border: 1px solid var(--border-color-global);
+}
+
+.oauth-ag-quota-item {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.oauth-ag-quota-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.oauth-ag-quota-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.oauth-ag-quota-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.oauth-ag-quota-dot.success { background: #10b981; }
+.oauth-ag-quota-dot.warning { background: #f59e0b; }
+.oauth-ag-quota-dot.error { background: #ef4444; }
+
+.oauth-ag-quota-right {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.oauth-ag-quota-reset {
+  font-size: 11px;
+  color: var(--text-color-secondary);
+  white-space: nowrap;
+}
+
+.oauth-ag-quota-percent {
+  font-size: 13px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.oauth-ag-quota-percent.success { color: #10b981; }
+.oauth-ag-quota-percent.warning { color: #d97706; }
+.oauth-ag-quota-percent.error { color: #ef4444; }
+.oauth-ag-quota-percent.muted { color: var(--text-color-secondary); }
+
+.oauth-ag-quota-empty-bar {
+  font-size: 11px;
+  color: var(--text-color-secondary);
+}
+
+.oauth-ag-quota-empty {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  padding: 10px 11px;
+  border-radius: 10px;
+  border: 1px dashed var(--border-color-global);
+  background: var(--bg-surface-soft);
+  color: var(--text-color-secondary);
+  font-size: 12px;
+}
+
+.oauth-ag-quota-empty small {
+  font-size: 11px;
+  opacity: 0.85;
+}
+
+.oauth-ag-traffic-card {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--border-color-global);
+  background: var(--bg-surface-soft);
+  color: inherit;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background-color 0.16s ease;
+}
+
+.oauth-ag-traffic-card:hover {
+  border-color: var(--primary-color, #3b82f6);
+}
+
+.oauth-ag-traffic-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.oauth-ag-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.oauth-ag-metric-label {
+  font-size: 10px;
+  color: var(--text-color-secondary);
+  line-height: 1.2;
+}
+
+.oauth-ag-metric-value {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.oauth-ag-metric-value.accent {
+  color: var(--primary-color, #3b82f6);
+}
+
+.oauth-ag-traffic-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border-color-global);
+  font-size: 11px;
+}
+
+.oauth-ag-traffic-sub {
+  color: var(--text-color-secondary);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* —— Antigravity 流量与额度详情弹窗 —— */
+.ag-stats-modal-body {
+  display: grid;
+  gap: 14px;
+  max-height: min(72vh, 740px);
+  overflow-y: auto;
+  padding: 1px 3px 1px 1px;
+}
+
+.ag-modal-account-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.ag-modal-account-info {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-color-secondary);
+}
+
+.ag-modal-email {
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+.ag-modal-quota-cards {
+  display: grid;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.ag-modal-quota-card {
+  padding: 11px 12px;
+  border-radius: 8px;
+  background: var(--bg-surface-soft);
+  border: 1px solid var(--border-color-global);
+  display: grid;
+  gap: 8px;
+}
+
+.ag-modal-quota-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ag-modal-quota-head strong {
+  color: var(--text-primary);
+  font-size: 13px;
+}
+
+.ag-modal-quota-head small {
+  color: var(--text-color-secondary);
+  font-size: 11px;
+}
+
+.ag-modal-quota-pct {
+  font-size: 13px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.ag-modal-quota-pct.success { color: #10b981; }
+.ag-modal-quota-pct.warning { color: #d97706; }
+.ag-modal-quota-pct.error { color: #ef4444; }
+.ag-modal-quota-pct.muted { color: var(--text-color-secondary); }
+
+.ag-modal-quota-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--text-color-secondary);
+}
+
+.ag-modal-quota-empty,
+.ag-modal-no-site,
+.ag-model-empty {
+  margin-top: 10px;
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--bg-surface-soft);
+  color: var(--text-color-secondary);
+  font-size: 12px;
+  text-align: center;
+}
+
+.ag-modal-enabled-models {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border-color-global);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ag-modal-enabled-label {
+  font-size: 11px;
+  color: var(--text-color-secondary);
+}
+
+.ag-modal-enabled-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.ag-stats-section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ag-stats-section-head > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.ag-stats-section-head strong {
+  color: var(--text-primary);
+  font-size: 13px;
+}
+
+.ag-stats-section-head small {
+  color: var(--text-color-secondary);
+  font-size: 11px;
+}
+
+.ag-stat-compare {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.ag-stat-card {
+  display: grid;
+  gap: 6px;
+  padding: 11px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border-color-global);
+  background: var(--bg-surface-soft);
+  color: inherit;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.16s ease;
+}
+
+.ag-stat-card:hover {
+  border-color: var(--primary-color, #3b82f6);
+}
+
+.ag-stat-card.current {
+  border-color: color-mix(in srgb, var(--primary-color, #3b82f6) 55%, var(--border-color-global));
+  background: color-mix(in srgb, var(--primary-color, #3b82f6) 6%, var(--bg-surface-soft));
+}
+
+.ag-stat-card h5 {
+  margin: 0 0 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.ag-stat-card .quota-compare-row {
+  margin-top: 2px;
+}
+
+.ag-range-pills {
+  display: inline-flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.ag-range-pill {
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border-color-global);
+  background: var(--bg-surface-soft);
+  color: var(--text-color-secondary);
+  font-family: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.ag-range-pill.active {
+  border-color: var(--primary-color, #3b82f6);
+  background: color-mix(in srgb, var(--primary-color, #3b82f6) 12%, transparent);
+  color: var(--primary-color, #3b82f6);
+  font-weight: 600;
+}
+
+:global([data-theme='dark']) .oauth-ag-cost-pill {
+  background: color-mix(in srgb, #818cf8 18%, transparent);
+  color: #a5b4fc;
+}
+
+/* —— WorkBuddy 卡片固定尺寸三段进度条设计 —— */
+.oauth-card-workbuddy .oauth-card-header {
+  min-height: 92px;
+  margin-bottom: 10px;
+  padding-bottom: 10px;
+}
+
+.oauth-card-workbuddy .oauth-card-meta {
+  padding-top: 12px;
+}
+
+.oauth-wb-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0 0 8px;
+  min-width: 0;
+}
+
+.oauth-wb-group,
+.oauth-wb-total-card {
+  padding: 8px 11px;
+  border-radius: 10px;
+  background: var(--bg-surface-soft);
+  border: 1px solid var(--border-color-global);
+}
+
+.oauth-wb-group {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.oauth-wb-total-card {
+  background: color-mix(in srgb, #5b5ce6 5%, var(--bg-surface-soft));
+  border-color: color-mix(in srgb, #5b5ce6 22%, var(--border-color-global));
+}
+
+.oauth-wb-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.oauth-wb-bar-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.oauth-wb-bar-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.oauth-wb-bar-stat {
+  font-size: 11px;
+  color: var(--text-color-secondary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.oauth-wb-bar-stat strong {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.oauth-wb-sep {
+  margin: 0 3px;
+  opacity: 0.7;
+}
+
+.oauth-wb-bar-sub {
+  font-size: 10.5px;
+  line-height: 1.35;
+  color: var(--text-color-secondary);
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.oauth-wb-total-sub {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  white-space: normal;
+}
+
+.oauth-wb-total-sub > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.oauth-wb-legacy-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.oauth-wb-empty {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 3px;
+  padding: 18px 12px;
+  border-radius: 10px;
+  border: 1px dashed var(--border-color-global);
+  background: var(--bg-surface-soft);
+  color: var(--text-color-secondary);
+  font-size: 12px;
+  text-align: center;
+}
+
+.oauth-wb-empty small {
+  font-size: 11px;
+  opacity: 0.85;
+}
+
+:global([data-theme='dark']) .oauth-wb-total-card {
+  background: color-mix(in srgb, #818cf8 10%, var(--bg-surface-soft));
+  border-color: color-mix(in srgb, #818cf8 28%, var(--border-color-global));
+}
+
 @media (max-width: 720px) {
   .oauth-grid,
   .account-kpi-row,
   .account-meta-grid,
   .inspection-summary-grid,
-  .inspection-log-row {
+  .inspection-log-row,
+  .ag-stat-compare {
     grid-template-columns: 1fr;
   }
 

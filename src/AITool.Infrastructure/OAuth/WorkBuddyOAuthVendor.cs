@@ -583,13 +583,78 @@ public sealed class WorkBuddyOAuthVendor : IDeviceOAuthVendor
     public async Task<DeviceOAuthQuotaResult> QueryQuotaAsync(DeviceOAuthTokenSet token, string? extraJson, CancellationToken cancellationToken)
     {
         var enterpriseId = ReadStringExtra(extraJson, "enterpriseId");
+        var effectiveBillingBase = ResolveAccountEndpoint(_site.ChatBase, extraJson);
         try
         {
-            // billing 域头：单段 UA + 身份头（X-User-Id / X-Domain / 指纹）。
+            // billing 域头：单段 UA + 身份头（X-User-Id / X-Domain / X-Product / X-IDE-Type / 指纹）。
             var headers = BillingHeaders(token.AccessToken.Trim(), extraJson);
             if (!string.IsNullOrWhiteSpace(enterpriseId))
             {
-                return await QueryEnterpriseQuotaAsync(headers, cancellationToken);
+                return await QueryEnterpriseQuotaAsync(headers, effectiveBillingBase, cancellationToken);
+            }
+
+            // 优先走 get-user-resource-summary（对齐 magpie workbuddy 插件：拆出「积分 / 额外积分 / 积分合计」三段进度）。
+            var summaryCandidates = BuildBillingEndpointCandidates(
+                effectiveBillingBase,
+                _site.BillingBase,
+                "/billing/meter/get-user-resource-summary",
+                "/v2/billing/meter/get-user-resource-summary");
+
+            var summaryEndpointFailedWith404 = true;
+            foreach (var endpoint in summaryCandidates)
+            {
+                var (status, responseBody) = await CallAsync(HttpMethod.Post, endpoint,
+                    headers: headers, body: "{}", cancellationToken: cancellationToken, preserveUnauthorized: true);
+                if (status == 404)
+                {
+                    continue;
+                }
+
+                summaryEndpointFailedWith404 = false;
+                if (status is 401 or 403)
+                {
+                    return new DeviceOAuthQuotaResult { Success = false, Error = "登录态已失效，请重新扫码", CredentialInvalid = true, UpstreamUnauthorized = status == 401, AccessTokenUnauthorized = status == 401 };
+                }
+
+                if (status != 200)
+                {
+                    return new DeviceOAuthQuotaResult { Success = false, Error = $"额度查询 HTTP {status}" };
+                }
+
+                if (WorkBuddyQuotaParser.TryExtractSummaryRoot(responseBody, out var summaryData))
+                {
+                    var detailPackages = await FetchDetailPackagesBestEffortAsync(headers, effectiveBillingBase, cancellationToken);
+                    var parsedSummary = WorkBuddyQuotaParser.ParseSummary(
+                        summaryData,
+                        detailPackages,
+                        isGlobal: _site == SiteSpec.Global,
+                        DateTimeOffset.UtcNow);
+                    if (parsedSummary is not null)
+                    {
+                        return parsedSummary with
+                        {
+                            RawJson = WorkBuddyQuotaParser.SerializeSnapshot(_site.Key, parsedSummary.PlanType, parsedSummary.Windows),
+                        };
+                    }
+                }
+
+                // 若上游返回的是旧版 get-user-resource Accounts 形态，回退到旧个人资源包端点解析。
+                var fallbackInline = WorkBuddyQuotaParser.ParsePersonal(responseBody);
+                if (fallbackInline is not null)
+                {
+                    return fallbackInline with
+                    {
+                        RawJson = WorkBuddyQuotaParser.SerializeSnapshot(_site.Key, fallbackInline.PlanType, fallbackInline.Windows),
+                    };
+                }
+
+                break;
+            }
+
+            // 旧版兼容路径：仅当 summary 端点全部 404 时继续尝试 get-user-resource。
+            if (!summaryEndpointFailedWith404)
+            {
+                return new DeviceOAuthQuotaResult { Success = false, Error = "额度响应无法解析" };
             }
 
             var body = JsonSerializer.Serialize(new
@@ -646,11 +711,159 @@ public sealed class WorkBuddyOAuthVendor : IDeviceOAuthVendor
         }
     }
 
-    private async Task<DeviceOAuthQuotaResult> QueryEnterpriseQuotaAsync(Dictionary<string, string> headers, CancellationToken cancellationToken)
+    private async Task<IReadOnlyList<JsonElement>> FetchDetailPackagesBestEffortAsync(
+        Dictionary<string, string> headers,
+        string chatOrEnterpriseBase,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var beijingNow = DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(8));
+            var day = beijingNow.ToString("yyyy-MM-dd");
+            var paidBody = JsonSerializer.Serialize(new
+            {
+                PageNumber = 1,
+                PageSize = 200,
+                Status = new[] { 0, 3 },
+                PackageCodes = WorkBuddyQuotaParser.PaidPackageCodes,
+                NeedRenewInfo = true,
+            });
+            var freeBody = JsonSerializer.Serialize(new
+            {
+                PageNumber = 1,
+                PageSize = 200,
+                Status = new[] { 0, 3 },
+                PackageCodes = WorkBuddyQuotaParser.FreePackageCodes,
+                SlicePeriodStartTime = day + " 00:00:00",
+                SlicePeriodEndTime = day + " 23:59:59",
+            });
+
+            var paidTask = FetchPackageListBestEffortAsync(
+                headers,
+                BuildBillingEndpointCandidates(
+                    chatOrEnterpriseBase,
+                    _site.BillingBase,
+                    "/billing/meter/get-user-resource-paid-packages",
+                    "/v2/billing/meter/get-user-resource-paid-packages"),
+                paidBody,
+                cancellationToken);
+            var freeTask = FetchPackageListBestEffortAsync(
+                headers,
+                BuildBillingEndpointCandidates(
+                    chatOrEnterpriseBase,
+                    _site.BillingBase,
+                    "/billing/meter/get-user-resource-free-packages",
+                    "/v2/billing/meter/get-user-resource-free-packages"),
+                freeBody,
+                cancellationToken);
+
+            var lists = await Task.WhenAll(paidTask, freeTask);
+            var combined = new List<JsonElement>(lists[0].Count + lists[1].Count);
+            combined.AddRange(lists[0]);
+            combined.AddRange(lists[1]);
+            return combined;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return [];
+        }
+    }
+
+    private async Task<IReadOnlyList<JsonElement>> FetchPackageListBestEffortAsync(
+        Dictionary<string, string> headers,
+        IReadOnlyList<string> endpoints,
+        string body,
+        CancellationToken cancellationToken)
+    {
+        foreach (var endpoint in endpoints)
+        {
+            try
+            {
+                var (status, responseBody) = await CallAsync(HttpMethod.Post, endpoint,
+                    headers: headers, body: body, cancellationToken: cancellationToken, preserveUnauthorized: true);
+                if (status == 404)
+                {
+                    continue;
+                }
+
+                if (status != 200)
+                {
+                    return [];
+                }
+
+                using var doc = JsonDocument.Parse(responseBody);
+                var (code, data) = UnwrapEnvelope(doc.RootElement);
+                if (code != 0 || data.ValueKind != JsonValueKind.Object)
+                {
+                    return [];
+                }
+
+                if (data.TryGetProperty("Accounts", out var accounts) && accounts.ValueKind == JsonValueKind.Array)
+                {
+                    return accounts.EnumerateArray()
+                        .Where(x => x.ValueKind == JsonValueKind.Object)
+                        .Select(x => x.Clone())
+                        .ToList();
+                }
+
+                return [];
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                return [];
+            }
+        }
+
+        return [];
+    }
+
+    private static IReadOnlyList<string> BuildBillingEndpointCandidates(
+        string chatOrEnterpriseBase,
+        string legacyBillingBase,
+        string primaryPath,
+        string v2Path)
+    {
+        var list = new List<string>(2) { chatOrEnterpriseBase.TrimEnd('/') + primaryPath };
+        var fallback = legacyBillingBase.TrimEnd('/') + v2Path;
+        if (!string.Equals(list[0], fallback, StringComparison.OrdinalIgnoreCase))
+        {
+            list.Add(fallback);
+        }
+
+        return list;
+    }
+
+    private static string ResolveAccountEndpoint(string defaultBase, string? extraJson)
+    {
+        var domain = ReadStringExtra(extraJson, "domain")?.Trim().ToLowerInvariant();
+        if (string.IsNullOrEmpty(domain)
+            || domain is "tencent.sso.copilot.tencent.com" or "tencent.sso.codebuddy.cn")
+        {
+            return defaultBase;
+        }
+
+        if (domain.EndsWith(".sso.copilot.tencent.com", StringComparison.Ordinal)
+            || domain.EndsWith(".copilot.qq.com", StringComparison.Ordinal)
+            || domain.EndsWith(".sso.codebuddy.cn", StringComparison.Ordinal))
+        {
+            return "https://" + domain;
+        }
+
+        return defaultBase;
+    }
+
+    private async Task<DeviceOAuthQuotaResult> QueryEnterpriseQuotaAsync(Dictionary<string, string> headers, string effectiveBillingBase, CancellationToken cancellationToken)
     {
         var (status, body) = await CallAsync(HttpMethod.Post,
             _site.BillingBase + "/v2/billing/meter/get-enterprise-user-usage",
             headers: headers, body: "{}", cancellationToken: cancellationToken, preserveUnauthorized: true);
+        if (status == 404)
+        {
+            (status, body) = await CallAsync(HttpMethod.Post,
+                effectiveBillingBase.TrimEnd('/') + "/billing/meter/get-enterprise-user-usage",
+                headers: headers, body: "{}", cancellationToken: cancellationToken, preserveUnauthorized: true);
+        }
+
         if (status != 200)
         {
             return status is 401 or 403
@@ -695,11 +908,13 @@ public sealed class WorkBuddyOAuthVendor : IDeviceOAuthVendor
         return headers;
     }
 
-    /// <summary>billing 域头：单段 UA + 账号身份头（指纹/uid/domain）。</summary>
+    /// <summary>billing 域头：单段 UA + 账号身份头（指纹/uid/domain/产品标记，对齐 magpie meterAsked）。</summary>
     private Dictionary<string, string> BillingHeaders(string accessToken, string? extraJson)
     {
         var headers = ChatHeaders(accessToken);
         headers["User-Agent"] = BillingUserAgent;
+        headers["X-Product"] = "SaaS";
+        headers["X-IDE-Type"] = "WorkBuddy";
         var uid = ReadStringExtra(extraJson, "uid");
         if (!string.IsNullOrWhiteSpace(uid))
         {
@@ -709,10 +924,9 @@ public sealed class WorkBuddyOAuthVendor : IDeviceOAuthVendor
         }
 
         var domain = ReadStringExtra(extraJson, "domain");
-        if (!string.IsNullOrWhiteSpace(domain))
-        {
-            headers["X-Domain"] = domain!;
-        }
+        headers["X-Domain"] = !string.IsNullOrWhiteSpace(domain)
+            ? domain!
+            : new Uri(_site.ChatBase).Host;
 
         var enterpriseId = ReadStringExtra(extraJson, "enterpriseId");
         if (!string.IsNullOrWhiteSpace(enterpriseId))
@@ -806,9 +1020,482 @@ public sealed class WorkBuddyOAuthVendor : IDeviceOAuthVendor
     }
 }
 
-/// <summary>WorkBuddy 额度解析：个人资源包（Cycle/Capacity 双口径钳位）与企业周期（limit-credit）。</summary>
+/// <summary>WorkBuddy 额度解析：摘要三段积分（积分 / 额外积分 / 积分合计）、个人资源包（Cycle/Capacity 双口径钳位）与企业周期（limit-credit）。</summary>
 public static class WorkBuddyQuotaParser
 {
+    internal static readonly string[] PaidPackageCodes =
+    [
+        "TCACA_code_002_AkiJS3ZHF5",
+        "TCACA_code_005_maRGyrHhw1",
+        "TCACA_code_003_FAnt7lcmRT",
+        "TCACA_code_023_4xbGhMrE6q",
+        "TCACA_code_026_BaESVICNoi",
+        "TCACA_code_027_0FCGVA6vSa",
+        "TCACA_code_043_6oIkxT7Z0S",
+        "TCACA_code_009_0XmEQc2xOf",
+        "TCACA_code_038_OhvqZtiPKr",
+        "TCACA_code_036_lupO5WgNdG",
+    ];
+
+    internal static readonly string[] FreePackageCodes =
+    [
+        "TCACA_code_001_PqouKr6QWV",
+        "TCACA_code_008_cfWoLwvjU4",
+        "TCACA_code_035_ArVxJcGDsm",
+        "TCACA_code_006_DbXS0lrypC",
+        "TCACA_code_039_KRcQj7wUat",
+        "TCACA_code_040_mi9rCYg46x",
+        "TCACA_code_007_nzdH5h4Nl0",
+        "TCACA_code_028_NtpWi0jzXs",
+        "TCACA_code_037_WxOD3MpI2o",
+        "TCACA_code_029_6wCGEWquYy",
+        "TCACA_code_030_BjSt89qTvr",
+    ];
+
+    private static readonly HashSet<string> PlanPackageCodes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "TCACA_code_002_AkiJS3ZHF5",
+        "TCACA_code_005_maRGyrHhw1",
+        "TCACA_code_003_FAnt7lcmRT",
+        "TCACA_code_023_4xbGhMrE6q",
+        "TCACA_code_026_BaESVICNoi",
+        "TCACA_code_027_0FCGVA6vSa",
+        "TCACA_code_043_6oIkxT7Z0S",
+        "TCACA_code_035_ArVxJcGDsm",
+        "TCACA_code_039_KRcQj7wUat",
+        "TCACA_code_040_mi9rCYg46x",
+    };
+
+    private static readonly HashSet<string> ExtraDetailCodes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "TCACA_code_028_NtpWi0jzXs",
+        "TCACA_code_037_WxOD3MpI2o",
+        "TCACA_code_009_0XmEQc2xOf",
+        "TCACA_code_038_OhvqZtiPKr",
+        "TCACA_code_036_lupO5WgNdG",
+        "TCACA_code_007_nzdH5h4Nl0",
+        "TCACA_code_029_6wCGEWquYy",
+        "TCACA_code_030_BjSt89qTvr",
+    };
+
+    private static readonly HashSet<string> GlobalExtraAddonCodes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "TCACA_code_008_cfWoLwvjU4",
+        "TCACA_code_006_DbXS0lrypC",
+    };
+
+    private const string FreeMonthPackageCode = "TCACA_code_008_cfWoLwvjU4";
+    private const string DailySlicePackageCode = "TCACA_code_001_PqouKr6QWV";
+
+    /// <summary>识别 get-user-resource-summary 返回结构；若仅含旧版 Accounts 列表则返回 false 以走旧解析兜底。</summary>
+    public static bool TryExtractSummaryRoot(string rawJson, out JsonElement summaryData)
+    {
+        summaryData = default;
+        try
+        {
+            var root = JsonDocument.Parse(rawJson).RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return false;
+            var candidate = root.TryGetProperty("data", out var dataEl) && dataEl.ValueKind == JsonValueKind.Object
+                ? dataEl
+                : root.TryGetProperty("Data", out var upperData) && upperData.ValueKind == JsonValueKind.Object
+                    ? upperData
+                    : root;
+
+            if (candidate.ValueKind != JsonValueKind.Object) return false;
+            var hasSummaryShape = candidate.TryGetProperty("Packages", out _)
+                || candidate.TryGetProperty("CreditGroups", out _)
+                || candidate.TryGetProperty("IsPaidUser", out _)
+                || candidate.TryGetProperty("SubscriptionPackageCode", out _);
+            if (!hasSummaryShape) return false;
+
+            summaryData = candidate.Clone();
+            return true;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// 按 magpie workbuddy 逻辑解析摘要 + 明细包，输出「积分 / 额外积分 / 积分合计」三项窗口：
+    /// 基础套餐与额外赠送分开计量，同时提供合计窗口，兼容 China 与 Global 站点规则。
+    /// </summary>
+    public static DeviceOAuthQuotaResult? ParseSummary(
+        JsonElement summaryData,
+        IReadOnlyList<JsonElement>? detailPackages,
+        bool isGlobal,
+        DateTimeOffset nowUtc)
+    {
+        if (summaryData.ValueKind != JsonValueKind.Object) return null;
+
+        var subCode = GetString(summaryData, "SubscriptionPackageCode") ?? string.Empty;
+        var subName = GetString(summaryData, "SubscriptionPackageName");
+        var isPaidUser = summaryData.TryGetProperty("IsPaidUser", out var paidEl) && paidEl.ValueKind == JsonValueKind.True;
+        var planTitle = !string.IsNullOrWhiteSpace(subName)
+            ? subName!
+            : (isPaidUser ? "Pro" : "Free Plan");
+
+        var planTotal = 0.0;
+        var planUsed = 0.0;
+        var extraTotal = 0.0;
+        var extraUsed = 0.0;
+        var summaryCodes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        if (summaryData.TryGetProperty("Packages", out var summaryPackagesEl) && summaryPackagesEl.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var p in summaryPackagesEl.EnumerateArray())
+            {
+                if (p.ValueKind != JsonValueKind.Object) continue;
+                var code = GetString(p, "PackageCode");
+                if (!string.IsNullOrWhiteSpace(code)) summaryCodes.Add(code!);
+            }
+        }
+
+        var usedCreditGroups = false;
+        if (summaryData.TryGetProperty("CreditGroups", out var groupsEl) && groupsEl.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var g in groupsEl.EnumerateArray())
+            {
+                if (g.ValueKind != JsonValueKind.Object) continue;
+                var totalVal = GetNumber(g, "CycleTotalCapacity");
+                if (totalVal is null) continue;
+                usedCreditGroups = true;
+                var usedVal = Math.Max(0, GetNumber(g, "CycleUsedCapacity") ?? 0);
+                var kind = GetString(g, "Kind");
+                if (string.Equals(kind, "plan_base", StringComparison.OrdinalIgnoreCase))
+                {
+                    planTotal += Math.Max(0, totalVal.Value);
+                    planUsed += usedVal;
+                }
+                else
+                {
+                    extraTotal += Math.Max(0, totalVal.Value);
+                    extraUsed += usedVal;
+                }
+            }
+        }
+
+        if (!usedCreditGroups && summaryData.TryGetProperty("Packages", out summaryPackagesEl) && summaryPackagesEl.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var p in summaryPackagesEl.EnumerateArray())
+            {
+                if (p.ValueKind != JsonValueKind.Object) continue;
+                var totalVal = GetNumber(p, "CycleTotalCapacity");
+                if (totalVal is null) continue;
+                var usedVal = Math.Max(0, GetNumber(p, "CycleUsedCapacity") ?? 0);
+                var code = GetString(p, "PackageCode");
+                if (IsPlanCode(code, subCode, isGlobal))
+                {
+                    planTotal += Math.Max(0, totalVal.Value);
+                    planUsed += usedVal;
+                }
+                else
+                {
+                    extraTotal += Math.Max(0, totalVal.Value);
+                    extraUsed += usedVal;
+                }
+            }
+        }
+
+        var packages = detailPackages ?? [];
+        (double ExtraTotal, double ExtraUsed, DateTimeOffset? RunsOutAtUtc, double RunsOutAmount)? unlistedExtra = null;
+        if (planTotal > 0 && extraTotal <= 0 && packages.Count > 0)
+        {
+            unlistedExtra = ExtractUnlistedExtra(packages, summaryCodes, isGlobal, nowUtc);
+            if (unlistedExtra is { ExtraTotal: > 0 } more)
+            {
+                extraTotal = more.ExtraTotal;
+                extraUsed = more.ExtraUsed;
+            }
+        }
+
+        var totalLimit = planTotal + extraTotal;
+        var totalUsed = planUsed + extraUsed;
+        if (totalLimit <= 0 && summaryCodes.Count == 0 && !isPaidUser)
+        {
+            return null;
+        }
+
+        var planCycle = ExtractPlanCycle(packages, subCode, nowUtc);
+        var planRunsOut = ExtractSoonestExpiry(
+            packages,
+            code => summaryCodes.Contains(code) && IsPlanCode(code, subCode, isGlobal),
+            nowUtc);
+        (DateTimeOffset RunsOutAtUtc, double Amount)? extraRunsOut = unlistedExtra is { RunsOutAtUtc: { } extraExpAt } extraFromList
+            ? (extraExpAt, extraFromList.RunsOutAmount)
+            : ExtractSoonestExpiry(
+                packages,
+                code => (summaryCodes.Contains(code) || IsExtraDetailCode(code, isGlobal)) && !IsPlanCode(code, subCode, isGlobal),
+                nowUtc);
+
+        (DateTimeOffset RunsOutAtUtc, double Amount)? totalRunsOut = null;
+        if (planRunsOut is { } pr && extraRunsOut is { } er)
+        {
+            totalRunsOut = pr.RunsOutAtUtc == er.RunsOutAtUtc
+                ? (pr.RunsOutAtUtc, pr.Amount + er.Amount)
+                : (pr.RunsOutAtUtc <= er.RunsOutAtUtc ? pr : er);
+        }
+        else
+        {
+            totalRunsOut = planRunsOut ?? extraRunsOut;
+        }
+
+        var planRemain = Math.Max(0, planTotal - planUsed);
+        var extraRemain = Math.Max(0, extraTotal - extraUsed);
+        var sumRemain = Math.Max(0, totalLimit - totalUsed);
+
+        var windows = new List<AccountQuotaWindow>(3)
+        {
+            new()
+            {
+                Id = "wb_credits",
+                Label = $"积分 · {FormatCredit(planRemain)} / {FormatCredit(planTotal)}",
+                UsedPercent = planTotal > 0 ? Math.Clamp(100.0 * planUsed / planTotal, 0, 100) : 0,
+                ResetAtUtc = planCycle?.ResetsAtUtc,
+                LimitWindowSeconds = planCycle?.SpanSeconds,
+                ResetLabel = FormatResetOrExpiryLabel(planCycle?.ResetsAtUtc, planRunsOut),
+            },
+            new()
+            {
+                Id = "wb_extra",
+                Label = $"额外积分 · {FormatCredit(extraRemain)} / {FormatCredit(extraTotal)}",
+                UsedPercent = extraTotal > 0 ? Math.Clamp(100.0 * extraUsed / extraTotal, 0, 100) : 0,
+                ResetAtUtc = extraRunsOut?.RunsOutAtUtc,
+                ResetLabel = FormatExpiryOnlyLabel(extraRunsOut),
+            },
+            new()
+            {
+                Id = "wb_total",
+                Label = $"积分合计 · {FormatCredit(sumRemain)} / {FormatCredit(totalLimit)}",
+                UsedPercent = totalLimit > 0 ? Math.Clamp(100.0 * totalUsed / totalLimit, 0, 100) : 0,
+                ResetAtUtc = planCycle?.ResetsAtUtc ?? totalRunsOut?.RunsOutAtUtc,
+                LimitWindowSeconds = planCycle?.SpanSeconds,
+                ResetLabel = FormatCombinedResetLabel(planCycle?.ResetsAtUtc, totalRunsOut),
+            },
+        };
+
+        return new DeviceOAuthQuotaResult
+        {
+            Success = true,
+            PlanType = planTitle,
+            Windows = windows,
+        };
+    }
+
+    private static string FormatCredit(double value)
+        => value.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
+
+    private static string FormatResetOrExpiryLabel(DateTimeOffset? resetsAtUtc, (DateTimeOffset? RunsOutAtUtc, double Amount)? runsOut)
+    {
+        if (resetsAtUtc is { } reset)
+        {
+            return $"重置于 {reset.ToOffset(TimeSpan.FromHours(8)):yyyy-MM-dd HH:mm}";
+        }
+
+        return FormatExpiryOnlyLabel(runsOut);
+    }
+
+    private static string FormatExpiryOnlyLabel((DateTimeOffset? RunsOutAtUtc, double Amount)? runsOut)
+    {
+        if (runsOut is not { RunsOutAtUtc: { } exp, Amount: > 0 })
+        {
+            return string.Empty;
+        }
+
+        return $"{FormatCredit(runsOut.Value.Amount)} 积分将于 {exp.ToOffset(TimeSpan.FromHours(8)):yyyy-MM-dd HH:mm} 过期";
+    }
+
+    private static string FormatCombinedResetLabel(DateTimeOffset? resetsAtUtc, (DateTimeOffset? RunsOutAtUtc, double Amount)? runsOut)
+    {
+        var resetText = resetsAtUtc is { } reset
+            ? $"重置于 {reset.ToOffset(TimeSpan.FromHours(8)):yyyy-MM-dd HH:mm}"
+            : string.Empty;
+        var expiryText = FormatExpiryOnlyLabel(runsOut);
+        if (!string.IsNullOrEmpty(resetText) && !string.IsNullOrEmpty(expiryText))
+            return resetText + " · " + expiryText;
+        return !string.IsNullOrEmpty(resetText) ? resetText : expiryText;
+    }
+
+    private static bool IsPlanCode(string? code, string subscriptionPackageCode, bool isGlobal)
+    {
+        if (string.IsNullOrWhiteSpace(code)) return false;
+        if (!string.IsNullOrWhiteSpace(subscriptionPackageCode)
+            && string.Equals(code, subscriptionPackageCode, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if (PlanPackageCodes.Contains(code)) return true;
+        return !isGlobal && string.Equals(code, FreeMonthPackageCode, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsExtraDetailCode(string? code, bool isGlobal)
+    {
+        if (string.IsNullOrWhiteSpace(code)) return false;
+        if (ExtraDetailCodes.Contains(code)) return true;
+        return isGlobal && GlobalExtraAddonCodes.Contains(code);
+    }
+
+    private static (double ExtraTotal, double ExtraUsed, DateTimeOffset? RunsOutAtUtc, double RunsOutAmount)? ExtractUnlistedExtra(
+        IReadOnlyList<JsonElement> packages,
+        HashSet<string> summaryCodes,
+        bool isGlobal,
+        DateTimeOffset nowUtc)
+    {
+        var total = 0.0;
+        var left = 0.0;
+        DateTimeOffset? soonest = null;
+        var lapsingAmount = 0.0;
+
+        foreach (var p in packages)
+        {
+            var code = GetString(p, "PackageCode");
+            if (string.IsNullOrWhiteSpace(code) || summaryCodes.Contains(code!) || !IsExtraDetailCode(code, isGlobal))
+                continue;
+
+            var end = ExtractPackageEndUtc(p);
+            if (end is { } e && e <= nowUtc) continue;
+
+            var isSlice = GetCapacityType(p) == "4";
+            double pkgTotal = 0;
+            double pkgRemain = 0;
+            if (isSlice)
+            {
+                if (p.TryGetProperty("SlicePeriodUsageDetails", out var slices) && slices.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var s in slices.EnumerateArray())
+                    {
+                        pkgTotal = GetNumber(s, "SlicePeriodCapacitySizePrecise") ?? 0;
+                        pkgRemain = Math.Min(pkgTotal, GetNumber(s, "SlicePeriodCapacityRemainPrecise") ?? 0);
+                        break;
+                    }
+                }
+            }
+            else
+            {
+                pkgTotal = GetNumber(p, "CycleCapacitySizePrecise") ?? GetNumber(p, "CycleCapacitySize") ?? 0;
+                pkgRemain = Math.Min(pkgTotal, GetNumber(p, "CycleCapacityRemainPrecise") ?? GetNumber(p, "CycleCapacityRemain") ?? 0);
+            }
+
+            if (pkgTotal <= 0) continue;
+            total += pkgTotal;
+            left += Math.Max(0, pkgRemain);
+            if (pkgRemain > 0 && end is { } exp && !isSlice)
+            {
+                if (soonest is null || exp < soonest.Value)
+                {
+                    soonest = exp;
+                    lapsingAmount = pkgRemain;
+                }
+                else if (exp == soonest.Value)
+                {
+                    lapsingAmount += pkgRemain;
+                }
+            }
+        }
+
+        if (total <= 0) return null;
+        return (total, Math.Max(0, total - left), soonest, lapsingAmount);
+    }
+
+    private static (DateTimeOffset ResetsAtUtc, long? SpanSeconds)? ExtractPlanCycle(
+        IReadOnlyList<JsonElement> packages,
+        string subscriptionPackageCode,
+        DateTimeOffset nowUtc)
+    {
+        static (DateTimeOffset ResetsAtUtc, long? SpanSeconds)? ReadCycle(JsonElement pkg, DateTimeOffset now)
+        {
+            var end = ParseUtc8(pkg, "CycleEndTime");
+            if (end is null || end.Value <= now) return null;
+            var start = ParseUtc8(pkg, "CycleStartTime");
+            long? span = start is { } s && s < end.Value
+                ? (long)Math.Round((end.Value - s).TotalSeconds)
+                : null;
+            return (end.Value, span);
+        }
+
+        if (!string.IsNullOrWhiteSpace(subscriptionPackageCode))
+        {
+            foreach (var p in packages)
+            {
+                if (string.Equals(GetString(p, "PackageCode"), subscriptionPackageCode, StringComparison.OrdinalIgnoreCase))
+                {
+                    return ReadCycle(p, nowUtc);
+                }
+            }
+
+            return null;
+        }
+
+        foreach (var p in packages)
+        {
+            if (GetCapacityType(p) == "4")
+            {
+                var cycle = ReadCycle(p, nowUtc);
+                if (cycle is not null) return cycle;
+            }
+        }
+
+        return null;
+    }
+
+    private static (DateTimeOffset RunsOutAtUtc, double Amount)? ExtractSoonestExpiry(
+        IReadOnlyList<JsonElement> packages,
+        Func<string, bool> includeCode,
+        DateTimeOffset nowUtc)
+    {
+        DateTimeOffset? soonest = null;
+        var amount = 0.0;
+
+        foreach (var p in packages)
+        {
+            var code = GetString(p, "PackageCode") ?? string.Empty;
+            if (!includeCode(code) || string.Equals(code, DailySlicePackageCode, StringComparison.OrdinalIgnoreCase) || GetCapacityType(p) == "4")
+                continue;
+
+            var remain = GetNumber(p, "CycleCapacityRemainPrecise") ?? GetNumber(p, "CycleCapacityRemain") ?? 0;
+            if (remain <= 0) continue;
+
+            var end = ExtractPackageEndUtc(p);
+            if (end is null || end.Value <= nowUtc) continue;
+
+            if (soonest is null || end.Value < soonest.Value)
+            {
+                soonest = end.Value;
+                amount = remain;
+            }
+            else if (end.Value == soonest.Value)
+            {
+                amount += remain;
+            }
+        }
+
+        return soonest is { } exp ? (exp, amount) : null;
+    }
+
+    private static DateTimeOffset? ExtractPackageEndUtc(JsonElement pkg)
+    {
+        var ms = GetNumber(pkg, "DeductionEndTime");
+        if (ms is > 0)
+        {
+            return DateTimeOffset.FromUnixTimeMilliseconds((long)ms.Value);
+        }
+
+        return ParseUtc8(pkg, "ExpiredTime") ?? ParseUtc8(pkg, "CycleEndTime");
+    }
+
+    private static string? GetCapacityType(JsonElement element)
+    {
+        if (element.ValueKind != JsonValueKind.Object || !element.TryGetProperty("CapacityType", out var el)) return null;
+        return el.ValueKind switch
+        {
+            JsonValueKind.Number => el.GetRawText(),
+            JsonValueKind.String => el.GetString()?.Trim(),
+            _ => null
+        };
+    }
+
     /// <summary>个人套餐：remain 逐项钳位再累加（Cycle 优先、Capacity 回退），到期时刻按 UTC+8 墙钟解析。</summary>
     public static DeviceOAuthQuotaResult? ParsePersonal(string rawJson)
     {
@@ -930,6 +1617,9 @@ public static class WorkBuddyQuotaParser
                     ResetAtUtc = GetNullableNumber(w, "resetAtUtc") is { } seconds
                         ? DateTimeOffset.FromUnixTimeSeconds((long)seconds)
                         : null,
+                    LimitWindowSeconds = GetNullableNumber(w, "limitWindowSeconds") is { } spanSec
+                        ? (long)spanSec
+                        : null,
                     ResetLabel = GetString(w, "resetLabel") ?? string.Empty,
                 });
             }
@@ -959,6 +1649,7 @@ public static class WorkBuddyQuotaParser
                 label = w.Label,
                 usedPercent = w.UsedPercent,
                 resetAtUtc = w.ResetAtUtc?.ToUnixTimeSeconds(),
+                limitWindowSeconds = w.LimitWindowSeconds,
                 w.ResetLabel,
             }),
         });

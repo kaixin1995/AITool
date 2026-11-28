@@ -297,4 +297,182 @@ public sealed class WorkBuddyVendorTests
         vendor.ChatSiteConfig!.DomainIdentityHeaderName.Should().Be("X-Domain",
             "WorkBuddy 国内版与国际版均必须声明 DomainIdentityHeaderName 为 X-Domain，防止漏设导致存量账号无法兜底");
     }
+
+    [Fact]
+    public async Task Summary_quota_splits_plan_extra_and_total_with_cycle_and_expiry()
+    {
+        var yearShift = DateTime.UtcNow.Year + 1;
+        var summaryBody = """
+            {
+              "code": 0,
+              "msg": "ok",
+              "data": {
+                "IsPaidUser": false,
+                "SubscriptionPackageCode": "",
+                "SubscriptionPackageName": "体验版",
+                "CreditGroups": [
+                  { "Kind": "plan_base", "CycleTotalCapacity": "500", "CycleRemainCapacity": "369.81", "CycleUsedCapacity": "130.19" },
+                  { "Kind": "addon", "CycleTotalCapacity": "4501", "CycleRemainCapacity": "3001", "CycleUsedCapacity": "1500" }
+                ],
+                "Packages": [
+                  { "PackageCode": "TCACA_code_008_cfWoLwvjU4", "CycleTotalCapacity": "500", "CycleRemainCapacity": "369.81", "CycleUsedCapacity": "130.19" }
+                ]
+              }
+            }
+            """;
+        var paidBody = $$"""
+            {
+              "code": 0,
+              "data": {
+                "TotalCount": 1,
+                "Accounts": [
+                  {
+                    "PackageCode": "TCACA_code_009_0XmEQc2xOf",
+                    "CapacityType": 1,
+                    "CycleCapacitySizePrecise": "4501",
+                    "CycleCapacityRemainPrecise": "3001",
+                    "CycleStartTime": "{{yearShift}}-11-01 00:00:00",
+                    "CycleEndTime": "{{yearShift}}-12-04 10:54:00"
+                  }
+                ]
+              }
+            }
+            """;
+        var freeBody = $$"""
+            {
+              "code": 0,
+              "data": {
+                "TotalCount": 1,
+                "Accounts": [
+                  {
+                    "PackageCode": "TCACA_code_008_cfWoLwvjU4",
+                    "CapacityType": 4,
+                    "CycleStartTime": "{{yearShift}}-11-01 00:00:00",
+                    "CycleEndTime": "{{yearShift}}-11-30 23:59:59"
+                  }
+                ]
+              }
+            }
+            """;
+
+        var handler = new StubHandler((req, _) => req.RequestUri!.PathAndQuery switch
+        {
+            var u when u.Contains("get-user-resource-summary") => Json(HttpStatusCode.OK, summaryBody),
+            var u when u.Contains("get-user-resource-paid-packages") => Json(HttpStatusCode.OK, paidBody),
+            var u when u.Contains("get-user-resource-free-packages") => Json(HttpStatusCode.OK, freeBody),
+            _ => Json(HttpStatusCode.NotFound, "{}"),
+        });
+
+        var vendor = new WorkBuddyOAuthVendor(new HttpClient(handler));
+        var quota = await vendor.QueryQuotaAsync(
+            new AITool.Application.OAuth.DeviceOAuthTokenSet { AccessToken = "at" },
+            JsonSerializer.Serialize(new { uid = "u-1" }),
+            CancellationToken.None);
+
+        quota.Success.Should().BeTrue();
+        quota.PlanType.Should().Be("体验版");
+        quota.Windows.Should().HaveCount(3);
+        quota.Windows[0].Id.Should().Be("wb_credits");
+        quota.Windows[0].Label.Should().Be("积分 · 369.81 / 500");
+        quota.Windows[0].ResetAtUtc.Should().NotBeNull();
+        quota.Windows[0].LimitWindowSeconds.Should().BeGreaterThan(25 * 86400);
+
+        quota.Windows[1].Id.Should().Be("wb_extra");
+        quota.Windows[1].Label.Should().Be("额外积分 · 3001 / 4501");
+        quota.Windows[1].ResetLabel.Should().Contain("3001 积分将于");
+
+        quota.Windows[2].Id.Should().Be("wb_total");
+        quota.Windows[2].Label.Should().Be("积分合计 · 3370.81 / 5001");
+        quota.Windows[2].LimitWindowSeconds.Should().Be(quota.Windows[0].LimitWindowSeconds);
+
+        var restored = vendor.ParseCachedQuota(quota.RawJson!);
+        restored.Should().NotBeNull();
+        restored!.Windows[0].LimitWindowSeconds.Should().Be(quota.Windows[0].LimitWindowSeconds);
+    }
+
+    [Fact]
+    public void Summary_parser_collects_unlisted_extra_packages_for_china_free_plan()
+    {
+        var now = new DateTimeOffset(2026, 11, 20, 4, 0, 0, TimeSpan.Zero);
+        using var summaryDoc = JsonDocument.Parse("""
+            {
+              "IsPaidUser": false,
+              "SubscriptionPackageCode": "",
+              "SubscriptionPackageName": "Free Plan",
+              "Packages": [
+                { "PackageCode": "TCACA_code_008_cfWoLwvjU4", "CycleTotalCapacity": "500", "CycleRemainCapacity": "500", "CycleUsedCapacity": "0" }
+              ]
+            }
+            """);
+        using var giftDoc = JsonDocument.Parse("""
+            {
+              "PackageCode": "TCACA_code_007_nzdH5h4Nl0",
+              "CapacityType": 1,
+              "CycleCapacitySizePrecise": "300",
+              "CycleCapacityRemainPrecise": "200",
+              "CycleEndTime": "2026-12-05 12:00:00"
+            }
+            """);
+
+        var parsed = WorkBuddyQuotaParser.ParseSummary(
+            summaryDoc.RootElement,
+            [giftDoc.RootElement],
+            isGlobal: false,
+            now);
+
+        parsed.Should().NotBeNull();
+        parsed!.Windows.Should().HaveCount(3);
+        parsed.Windows[0].Label.Should().Be("积分 · 500 / 500");
+        parsed.Windows[1].Label.Should().Be("额外积分 · 200 / 300");
+        parsed.Windows[1].ResetLabel.Should().Contain("200 积分将于 2026-12-05 12:00 过期");
+        parsed.Windows[2].Label.Should().Be("积分合计 · 700 / 800");
+    }
+
+    [Fact]
+    public async Task Summary_404_falls_back_to_legacy_get_user_resource_on_billing_base()
+    {
+        var handler = new StubHandler((req, _) =>
+            req.RequestUri!.AbsoluteUri.StartsWith("https://www.codebuddy.cn/v2/billing/meter/get-user-resource", StringComparison.Ordinal)
+                && !req.RequestUri.AbsoluteUri.Contains("-summary", StringComparison.Ordinal)
+                ? Json(HttpStatusCode.OK, """{"code":0,"data":{"Accounts":[{"CycleCapacitySize":100,"CycleCapacityRemain":60}]}}""")
+                : Json(HttpStatusCode.NotFound, "{}"));
+
+        var vendor = new WorkBuddyOAuthVendor(new HttpClient(handler));
+        var quota = await vendor.QueryQuotaAsync(
+            new AITool.Application.OAuth.DeviceOAuthTokenSet { AccessToken = "at" },
+            JsonSerializer.Serialize(new { uid = "u-1" }),
+            CancellationToken.None);
+
+        quota.Success.Should().BeTrue();
+        quota.PlanType.Should().Contain("60");
+        handler.Requests.Should().Contain(r => r.Url.Contains("/billing/meter/get-user-resource-summary"));
+        handler.Requests.Should().Contain(r => r.Url.Contains("/v2/billing/meter/get-user-resource"));
+    }
+
+    [Fact]
+    public void DeviceOAuthQuotaService_excludes_workbuddy_point_windows_from_auto_disable()
+    {
+        var service = new AITool.Web.Services.DeviceOAuthQuotaService(
+            null!, null!, null!, null!, null!,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<AITool.Web.Services.DeviceOAuthQuotaService>.Instance);
+
+        var workBuddySnapshot = new AITool.Application.Accounts.AccountQuotaSnapshot
+        {
+            Success = true,
+            Windows =
+            [
+                new AITool.Application.Accounts.AccountQuotaWindow { Id = "wb_credits", Label = "积分 · 0 / 500", UsedPercent = 100 },
+                new AITool.Application.Accounts.AccountQuotaWindow { Id = "wb_extra", Label = "额外积分 · 500 / 1000", UsedPercent = 50 },
+                new AITool.Application.Accounts.AccountQuotaWindow { Id = "wb_total", Label = "积分合计 · 500 / 1500", UsedPercent = 66.7 }
+            ]
+        };
+        service.SelectDisablePercent(workBuddySnapshot).Should().BeNull();
+
+        var kimiSnapshot = new AITool.Application.Accounts.AccountQuotaSnapshot
+        {
+            Success = true,
+            Windows = [new AITool.Application.Accounts.AccountQuotaWindow { Id = "five-hour", Label = "5小时", UsedPercent = 88 }]
+        };
+        service.SelectDisablePercent(kimiSnapshot).Should().Be(88);
+    }
 }

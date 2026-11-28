@@ -52,6 +52,20 @@ public sealed class DeviceOAuthQuotaService : IAccountQuotaProvider
 
     string IAccountQuotaProvider.ProviderKey => ProviderKey;
 
+    /// <summary>
+    /// WorkBuddy 个人三段积分窗口（wb_credits / wb_extra / wb_total）仅用于展示进度与周期，
+    /// 不参与自动禁用，避免基础套餐耗尽误禁用尚有额外积分的账号或拦截免费模型。
+    /// </summary>
+    public double? SelectDisablePercent(AccountQuotaSnapshot snapshot)
+    {
+        var eligible = snapshot.Windows
+            .Where(w => w.Id is not ("wb_credits" or "wb_extra" or "wb_total"))
+            .Select(w => w.UsedPercent)
+            .Where(p => p.HasValue)
+            .ToList();
+        return eligible.Count == 0 ? null : eligible.Max();
+    }
+
     public async Task<IReadOnlyList<AccountQuotaTarget>> GetAccountsAsync(CancellationToken cancellationToken)
     {
         using var client = _dbContext.Client.CopyNew();
