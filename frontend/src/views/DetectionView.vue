@@ -38,6 +38,9 @@ const probingAll = ref(false)
 let progressTimer: number | undefined
 
 const pinnedModelIdSet = computed(() => new Set(modelOrderPrefs.value.pinnedIds))
+const pinnedCount = computed(
+  () => groups.value.filter(g => pinnedModelIdSet.value.has(g.modelLibraryItemId)).length
+)
 const hasCustomOrder = computed(
   () => modelOrderPrefs.value.pinnedIds.length > 0 || modelOrderPrefs.value.orderIds.length > 0
 )
@@ -53,6 +56,25 @@ const filteredGroups = computed(() => {
 })
 
 const visibleModelIds = computed(() => filteredGroups.value.map(g => g.modelLibraryItemId))
+
+function getGroupStatusSummary(group: DetectionModelGroup): { success: number; fail: number } {
+  let success = 0
+  let fail = 0
+  for (const site of group.sites) {
+    if (site.lastStatus === 'success') success += 1
+    else if (site.lastStatus === 'fail') fail += 1
+  }
+  return { success, fail }
+}
+
+function getStatusDisplay(status: string): { label: string; kind: 'success' | 'danger' | 'neutral' } {
+  if (status === 'success') return { label: '成功', kind: 'success' }
+  if (status === 'fail') return { label: '失败', kind: 'danger' }
+  if (!status || status === 'imported' || status === 'updated' || status === 'manual') {
+    return { label: '待检测', kind: 'neutral' }
+  }
+  return { label: status, kind: 'neutral' }
+}
 
 function updateOrderPrefs(next: DetectionModelOrderPrefs): void {
   modelOrderPrefs.value = next
@@ -109,6 +131,10 @@ function onDrop(targetId: string): void {
 function onDragEnd(): void {
   draggingModelId.value = null
   dragOverModelId.value = null
+}
+
+function formatDuration(durationMs: number | null): string {
+  return durationMs != null ? `${durationMs} ms` : '-'
 }
 
 const progressPercent = computed(() => {
@@ -267,12 +293,6 @@ async function pollProgress(taskId: string): Promise<void> {
   }
 }
 
-function statusType(status: string): 'success' | 'error' | 'default' {
-  if (status === 'success') return 'success'
-  if (status === 'fail') return 'error'
-  return 'default'
-}
-
 onMounted(() => {
   void load()
 })
@@ -303,30 +323,40 @@ onBeforeUnmount(() => {
       </template>
     </PageHeader>
 
-    <NCard size="small" class="detection-search-card mb-3">
-      <div class="flex items-center justify-between gap-3 flex-wrap">
-        <label class="detection-search-field flex-1">
-          <span class="form-label">搜索模型</span>
+    <NCard size="small" class="detection-toolbar-card">
+      <div class="detection-toolbar">
+        <div class="detection-toolbar-left">
           <NInput
             v-model:value="modelKeyword"
+            class="detection-search-input"
             clearable
-            placeholder="输入模型名称过滤..."
-          />
-        </label>
+            placeholder="搜索模型名称..."
+          >
+            <template #prefix>
+              <svg class="toolbar-search-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                <circle cx="9" cy="9" r="5.75" stroke="currentColor" stroke-width="1.6" />
+                <path d="M13.25 13.25L17 17" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+              </svg>
+            </template>
+          </NInput>
+        </div>
 
-        <div class="flex items-center gap-2 pt-4">
+        <div class="detection-toolbar-actions">
+          <span v-if="pinnedCount > 0" class="toolbar-chip info">
+            已置顶 <strong>{{ pinnedCount }}</strong>
+          </span>
+          <span v-if="groups.length" class="toolbar-chip neutral">
+            模型 <strong>{{ filteredGroups.length }}</strong> / {{ groups.length }}
+          </span>
           <NButton
             v-if="hasCustomOrder"
             size="small"
-            quaternary
+            secondary
             @click="handleResetOrder"
           >
             恢复默认排序
           </NButton>
           <template v-if="embedded">
-            <NTag v-if="groups.length" round :bordered="false" size="small">
-              {{ filteredGroups.length }} / {{ groups.length }} 个模型
-            </NTag>
             <NButton
               size="small"
               type="primary"
@@ -336,7 +366,7 @@ onBeforeUnmount(() => {
             >
               全部检测
             </NButton>
-            <NButton size="small" :loading="loading" @click="load">刷新</NButton>
+            <NButton size="small" secondary :loading="loading" @click="load">刷新</NButton>
           </template>
         </div>
       </div>
@@ -399,45 +429,75 @@ onBeforeUnmount(() => {
                 @dragstart="onDragStart($event, group.modelLibraryItemId)"
                 @dragend="onDragEnd"
               >
-                ⋮⋮
+                <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                  <circle cx="5.5" cy="3.5" r="1.15" />
+                  <circle cx="10.5" cy="3.5" r="1.15" />
+                  <circle cx="5.5" cy="8" r="1.15" />
+                  <circle cx="10.5" cy="8" r="1.15" />
+                  <circle cx="5.5" cy="12.5" r="1.15" />
+                  <circle cx="10.5" cy="12.5" r="1.15" />
+                </svg>
               </span>
               <div class="model-group-title">
                 <div class="model-group-name-row">
-                  <strong>{{ group.displayName }}</strong>
-                  <NTag v-if="isPinned(group.modelLibraryItemId)" size="tiny" type="info" :bordered="false">
-                    已置顶
-                  </NTag>
+                  <strong class="model-display-name" :title="group.displayName">{{ group.displayName }}</strong>
+                  <code
+                    v-if="group.modelName && group.modelName !== group.displayName"
+                    class="model-id-code"
+                    :title="group.modelName"
+                  >
+                    {{ group.modelName }}
+                  </code>
+                  <span v-if="isPinned(group.modelLibraryItemId)" class="meta-chip info">已置顶</span>
                 </div>
-                <div class="model-group-meta">
-                  <code>{{ group.modelName }}</code>
-                  <span>{{ group.sites.length }} 个站点</span>
+                <div class="model-group-chips">
+                  <span class="meta-chip neutral">{{ group.sites.length }} 个站点</span>
+                  <span
+                    v-if="getGroupStatusSummary(group).success > 0"
+                    class="meta-chip success"
+                  >
+                    {{ getGroupStatusSummary(group).success }} 可用
+                  </span>
+                  <span
+                    v-if="getGroupStatusSummary(group).fail > 0"
+                    class="meta-chip danger"
+                  >
+                    {{ getGroupStatusSummary(group).fail }} 异常
+                  </span>
                 </div>
               </div>
             </div>
             <div class="model-group-actions">
               <div class="model-order-buttons">
                 <NButton
-                  size="tiny"
-                  quaternary
+                  size="small"
+                  secondary
+                  class="order-step-btn"
                   :disabled="!canMove(group.modelLibraryItemId, -1)"
                   title="上移"
                   @click="handleMove(group.modelLibraryItemId, -1)"
                 >
-                  ▲
+                  <svg class="btn-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                    <path d="M4 9.75L8 5.75L12 9.75" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
+                  </svg>
                 </NButton>
                 <NButton
-                  size="tiny"
-                  quaternary
+                  size="small"
+                  secondary
+                  class="order-step-btn"
                   :disabled="!canMove(group.modelLibraryItemId, 1)"
                   title="下移"
                   @click="handleMove(group.modelLibraryItemId, 1)"
                 >
-                  ▼
+                  <svg class="btn-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                    <path d="M4 6.25L8 10.25L12 6.25" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
+                  </svg>
                 </NButton>
               </div>
               <NButton
                 size="small"
                 secondary
+                class="pin-action-btn"
                 :type="isPinned(group.modelLibraryItemId) ? 'warning' : 'default'"
                 @click="handleTogglePin(group.modelLibraryItemId)"
               >
@@ -447,6 +507,7 @@ onBeforeUnmount(() => {
                 size="small"
                 secondary
                 type="primary"
+                class="probe-model-btn"
                 :loading="probingModelId === group.modelLibraryItemId"
                 :disabled="isBatchRunning || hasSingleProbe"
                 @click="handleProbeModel(group.modelLibraryItemId)"
@@ -460,56 +521,60 @@ onBeforeUnmount(() => {
         <div class="detection-table-scroll">
           <div class="detection-table">
             <div class="detection-table-head">
-              <span>站点名称</span>
-              <span>远程模型名</span>
-              <span>最近状态</span>
-              <span>最近检测时间</span>
-              <span>耗时</span>
-              <span>操作</span>
+              <span class="col-site">站点名称</span>
+              <span class="col-remote">远程模型名</span>
+              <span class="col-status">最近状态</span>
+              <span class="col-time">最近检测时间</span>
+              <span class="col-duration">耗时</span>
+              <span class="col-action">操作</span>
             </div>
             <div
               v-for="site in group.sites"
               :key="site.mappingId"
               class="detection-row"
+              :class="{ 'site-disabled-row': site.siteIsEnabled === false }"
             >
-              <span class="site-name-cell">
+              <span class="col-site site-name-cell">
                 <span class="site-name text-ellipsis" :title="site.siteName">
                   {{ site.siteName }}
                 </span>
-                <NTag
-                  v-if="site.siteIsEnabled === false"
-                  size="tiny"
-                  type="warning"
-                  :bordered="false"
-                >
+                <span v-if="site.siteIsEnabled === false" class="meta-chip warning">
                   已禁用
-                </NTag>
+                </span>
               </span>
-              <code class="remote-model-name text-ellipsis" :title="site.remoteModelName">
-                {{ site.remoteModelName }}
-              </code>
-              <NTag
-                size="small"
-                :type="statusType(site.lastStatus)"
-                :bordered="false"
-              >
-                {{ site.lastStatus || '未知' }}
-              </NTag>
-              <span class="muted" :title="formatDetectionDateTime(site.lastCheckedAt)">
+              <span class="col-remote">
+                <code class="remote-model-name text-ellipsis" :title="site.remoteModelName">
+                  {{ site.remoteModelName }}
+                </code>
+              </span>
+              <span class="col-status">
+                <span
+                  class="status-pill"
+                  :class="getStatusDisplay(site.lastStatus).kind"
+                  :title="site.lastStatus || '未检测'"
+                >
+                  <span class="status-dot" />
+                  {{ getStatusDisplay(site.lastStatus).label }}
+                </span>
+              </span>
+              <span class="col-time muted tabular-cell" :title="formatDetectionDateTime(site.lastCheckedAt)">
                 {{ formatDetectionDateTime(site.lastCheckedAt) }}
               </span>
-              <span class="muted">
-                {{ site.lastDurationMs != null ? `${site.lastDurationMs} ms` : '-' }}
+              <span class="col-duration muted tabular-cell">
+                {{ formatDuration(site.lastDurationMs) }}
               </span>
-              <NButton
-                size="small"
-                type="primary"
-                :loading="probingMappingIds.has(site.mappingId)"
-                :disabled="isBatchRunning || probingMappingIds.has(site.mappingId)"
-                @click="handleProbe(site.mappingId)"
-              >
-                {{ probingMappingIds.has(site.mappingId) ? '检测中...' : '检测' }}
-              </NButton>
+              <span class="col-action">
+                <NButton
+                  size="small"
+                  type="primary"
+                  class="probe-row-btn"
+                  :loading="probingMappingIds.has(site.mappingId)"
+                  :disabled="isBatchRunning || probingMappingIds.has(site.mappingId)"
+                  @click="handleProbe(site.mappingId)"
+                >
+                  {{ probingMappingIds.has(site.mappingId) ? '检测中' : '检测' }}
+                </NButton>
+              </span>
             </div>
           </div>
         </div>
@@ -519,20 +584,101 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.detection-search-card,
+.detection-toolbar-card,
 .detection-progress-card,
 .detection-empty-card {
-  margin-bottom: 20px;
+  margin-bottom: 18px;
 }
 
-.detection-search-card :deep(.n-card__content) {
-  padding: 20px;
+.detection-toolbar-card :deep(.n-card__content) {
+  padding: 14px 20px;
 }
 
-.detection-search-field {
-  display: grid;
-  width: min(420px, 100%);
+.detection-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.detection-toolbar-left {
+  flex: 1 1 260px;
+  max-width: 380px;
+  min-width: 200px;
+}
+
+.detection-search-input {
+  width: 100%;
+}
+
+.toolbar-search-icon {
+  width: 15px;
+  height: 15px;
+  color: var(--text-color-secondary);
+}
+
+.detection-toolbar-actions {
+  display: flex;
+  align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
+}
+
+.toolbar-chip,
+.meta-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.meta-chip {
+  height: 22px;
+  padding: 0 8px;
+  font-size: 11.5px;
+}
+
+.toolbar-chip.neutral,
+.meta-chip.neutral {
+  background: var(--bg-surface-soft);
+  color: var(--text-color-secondary);
+}
+
+.toolbar-chip.info,
+.meta-chip.info {
+  background: var(--status-info-bg);
+  color: var(--status-info-text);
+}
+
+.meta-chip.success {
+  background: var(--status-success-bg);
+  color: var(--status-success-text);
+}
+
+.meta-chip.warning {
+  background: var(--status-warning-bg);
+  color: var(--status-warning-text);
+}
+
+.meta-chip.danger {
+  background: var(--status-danger-bg);
+  color: var(--status-danger-text);
+}
+
+.toolbar-chip strong {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.toolbar-chip.info strong {
+  color: var(--status-info-text);
 }
 
 .progress-header {
@@ -561,17 +707,27 @@ onBeforeUnmount(() => {
 .detection-groups {
   display: grid;
   min-width: 0;
-  gap: 20px;
+  gap: 16px;
 }
 
 .model-group-card {
   min-width: 0;
   overflow: hidden;
-  transition: border-color 0.15s ease, opacity 0.15s ease;
+  border-radius: 12px;
+  box-shadow: var(--card-shadow);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, opacity 0.15s ease;
 }
 
 .model-group-card.pinned {
-  border-color: rgba(59, 130, 246, 0.45);
+  border-left: 3px solid #3b82f6;
+}
+
+.model-group-card.pinned :deep(.n-card-header) {
+  background: rgba(59, 130, 246, 0.05);
+}
+
+[data-theme='dark'] .model-group-card.pinned :deep(.n-card-header) {
+  background: rgba(59, 130, 246, 0.1);
 }
 
 .model-group-card.dragging {
@@ -580,13 +736,13 @@ onBeforeUnmount(() => {
 
 .model-group-card.drag-over {
   border-color: #3b82f6;
-  box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.2);
+  box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.22);
 }
 
 .model-group-card :deep(.n-card-header) {
-  padding: 16px 20px;
-  border-bottom: 1px solid var(--border-color-global);
-  background: var(--bg-page);
+  padding: 14px 20px;
+  border-bottom: 1px solid var(--border-color-soft);
+  background: var(--bg-surface-soft);
 }
 
 .model-group-card :deep(.n-card__content) {
@@ -608,23 +764,37 @@ onBeforeUnmount(() => {
 }
 
 .drag-handle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  flex-shrink: 0;
+  border-radius: 6px;
   color: var(--text-color-secondary);
   cursor: grab;
-  font-size: 14px;
-  letter-spacing: -1px;
-  line-height: 1;
-  padding: 4px 2px;
   user-select: none;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.drag-handle:hover {
+  background: rgba(148, 163, 184, 0.16);
+  color: var(--text-primary);
 }
 
 .drag-handle:active {
   cursor: grabbing;
 }
 
+.drag-handle svg {
+  width: 14px;
+  height: 14px;
+}
+
 .model-group-title {
   display: grid;
   min-width: 0;
-  gap: 5px;
+  gap: 6px;
 }
 
 .model-group-name-row {
@@ -632,12 +802,21 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 8px;
   min-width: 0;
+  flex-wrap: wrap;
 }
 
-.model-group-name-row > strong {
+.model-display-name {
   color: var(--text-primary);
   font-size: 15px;
-  font-weight: 600;
+  font-weight: 700;
+  line-height: 1.3;
+}
+
+.model-group-chips {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
 }
 
 .model-group-actions {
@@ -648,34 +827,48 @@ onBeforeUnmount(() => {
 }
 
 .model-order-buttons {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 2px;
+  gap: 4px;
 }
 
-.model-group-meta {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  color: var(--text-color-secondary);
-  font-size: 12px;
+.order-step-btn {
+  width: 28px;
+  padding: 0;
 }
 
-.model-group-meta code,
+.btn-icon {
+  width: 14px;
+  height: 14px;
+}
+
+.pin-action-btn {
+  min-width: 82px;
+  justify-content: center;
+}
+
+.probe-model-btn {
+  min-width: 96px;
+  justify-content: center;
+}
+
+.model-id-code,
 .remote-model-name {
-  border-radius: 4px;
+  border-radius: 6px;
   background: rgba(59, 130, 246, 0.08);
   color: #2563eb;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
 }
 
-[data-theme='dark'] .model-group-meta code,
+[data-theme='dark'] .model-id-code,
 [data-theme='dark'] .remote-model-name {
-  color: #93C5FD;
+  background: rgba(96, 165, 250, 0.14);
+  color: #93c5fd;
 }
 
-.model-group-meta code {
-  padding: 2px 6px;
+.model-id-code {
+  padding: 2px 7px;
 }
 
 .detection-table-scroll {
@@ -684,50 +877,80 @@ onBeforeUnmount(() => {
 }
 
 .detection-table {
-  min-width: 820px;
+  min-width: 780px;
 }
 
 .detection-table-head,
 .detection-row {
   display: grid;
-  grid-template-columns: minmax(130px, 1.1fr) minmax(160px, 1.35fr) 100px 180px 90px 84px;
-  gap: 12px;
+  grid-template-columns: minmax(160px, 1.1fr) minmax(180px, 1.35fr) 104px 176px 96px 88px;
+  gap: 16px;
   align-items: center;
+  padding: 11px 20px;
 }
 
 .detection-table-head {
-  padding: 11px 20px;
-  border-bottom: 1px solid var(--border-color-global);
-  background: var(--bg-page);
+  border-bottom: 1px solid var(--border-color-soft);
+  background: var(--bg-card);
   color: var(--text-color-secondary);
   font-size: 12px;
   font-weight: 600;
-  letter-spacing: 0.4px;
+  letter-spacing: 0.3px;
 }
 
 .detection-row {
-  padding: 13px 20px;
-  border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+  border-bottom: 1px solid var(--border-color-soft);
   transition: background-color 0.15s ease;
 }
 
 .detection-row:hover {
-  background: rgba(148, 163, 184, 0.06);
+  background: rgba(59, 130, 246, 0.035);
 }
 
 .detection-row:last-child {
   border-bottom: 0;
 }
 
-.site-name-cell {
-  display: flex;
-  align-items: center;
-  gap: 6px;
+.site-disabled-row .site-name {
+  color: var(--text-color-secondary);
+}
+
+.col-site {
+  justify-self: stretch;
   min-width: 0;
 }
 
-.site-name-cell :deep(.n-tag) {
-  flex-shrink: 0;
+.col-remote {
+  justify-self: start;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.col-status {
+  justify-self: center;
+  text-align: center;
+}
+
+.col-time {
+  justify-self: center;
+  text-align: center;
+}
+
+.col-duration {
+  justify-self: end;
+  text-align: right;
+}
+
+.col-action {
+  justify-self: center;
+  text-align: center;
+}
+
+.site-name-cell {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
 }
 
 .site-name {
@@ -736,10 +959,50 @@ onBeforeUnmount(() => {
 }
 
 .remote-model-name {
-  display: block;
-  width: fit-content;
+  display: inline-block;
   max-width: 100%;
-  padding: 3px 7px;
+  padding: 3px 8px;
+  vertical-align: middle;
+}
+
+.status-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 68px;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.status-pill.success {
+  background: var(--status-success-bg);
+  color: var(--status-success-text);
+}
+
+.status-pill.danger {
+  background: var(--status-danger-bg);
+  color: var(--status-danger-text);
+}
+
+.status-pill.neutral {
+  background: var(--bg-surface-soft);
+  color: var(--text-color-secondary);
+}
+
+.probe-row-btn {
+  min-width: 72px;
 }
 
 .text-ellipsis {
@@ -749,15 +1012,24 @@ onBeforeUnmount(() => {
   white-space: nowrap;
 }
 
+.tabular-cell {
+  font-variant-numeric: tabular-nums;
+}
+
 .muted {
   overflow: hidden;
   color: var(--text-color-secondary);
-  font-size: 12px;
+  font-size: 12.5px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-@media (max-width: 575.98px) {
+@media (max-width: 768px) {
+  .detection-toolbar-left {
+    max-width: 100%;
+    flex-basis: 100%;
+  }
+
   .model-group-header,
   .progress-header {
     align-items: flex-start;
@@ -765,6 +1037,8 @@ onBeforeUnmount(() => {
   }
 
   .model-group-actions {
+    width: 100%;
+    justify-content: flex-end;
     flex-wrap: wrap;
   }
 
