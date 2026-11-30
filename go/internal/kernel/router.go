@@ -1,0 +1,129 @@
+package kernel
+
+import (
+	"net/http"
+	"sync/atomic"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/kaixin1995/AITool/go/pkg/pluginsdk"
+)
+
+// GuardFunc /api 守卫中间件签名（宿主注入 JWT 校验；Phase 0 为占位 401）。
+// next 表示通过校验后的处理链。
+type GuardFunc func(next http.Handler) http.Handler
+
+// UnauthenticatedGuard Phase 0 占位守卫：除白名单外全部 401 JSON
+// （对齐 .NET：{success:false, message, errorCode:"unauthenticated"}）。
+func UnauthenticatedGuard(whitelist []string) GuardFunc {
+	allow := make(map[string]struct{}, len(whitelist))
+	for _, p := range whitelist {
+		allow[p] = struct{}{}
+	}
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if _, ok := allow[r.URL.Path]; ok {
+				next.ServeHTTP(w, r)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"success":false,"data":null,"message":"未认证","errorCode":"unauthenticated"}`))
+		})
+	}
+}
+
+// ApiAuthWhitelist /api 守卫匿名白名单（与 .NET Program.cs 口径一致）。
+func ApiAuthWhitelist() []string {
+	return []string{
+		"/api/auth/status",
+		"/api/auth/setup",
+		"/api/auth/login",
+		"/api/auth/refresh",
+		"/api/auth/logout",
+	}
+}
+
+// DynamicRouter 动态路由：插件启停时整体重建 chi.Router 并原子替换
+//（chi 无卸载 API；r.Use 只包裹注册时已有路由，因此守卫必须在重建时最先挂入，
+// 且重建后的覆盖关系由专门集成测试锁定——见 test/parity）。
+type DynamicRouter struct {
+	ptr atomic.Pointer[routerBox]
+}
+
+// routerBox 装箱：atomic.Pointer 要求指针元素类型，chi.Router 是接口。
+type routerBox struct{ r chi.Router }
+
+func (d *DynamicRouter) Load() chi.Router {
+	b := d.ptr.Load()
+	if b == nil {
+		return nil
+	}
+	return b.r
+}
+
+func (d *DynamicRouter) Store(r chi.Router) { d.ptr.Store(&routerBox{r: r}) }
+
+// rebuildRouter 由内核调用：全量重建。
+func (k *Kernel) rebuildRouter() {
+	root := chi.NewRouter()
+
+	// 1) /health（免认证，对齐 .NET MapGet("/health")）
+	root.Get("/health", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_, _ = w.Write([]byte(`{"status":"ok"}`))
+	})
+
+	// 2) 插件中心控制面（内核自带，受 /api 守卫保护）
+	root.Group(func(r chi.Router) {
+		r.Use(k.guard)
+		r.Mount("/api/admin/plugins", k.controlPlaneRouter())
+	})
+
+	// 3) 各插件 Admin 模块（同一守卫之下）
+	root.Group(func(r chi.Router) {
+		r.Use(k.guard)
+		reg := k.registry
+		reg.mu.RLock()
+		mounts := make([]pluginsdk.RouteMount, 0)
+		for _, id := range reg.order {
+			e := reg.entries[id]
+			if e.state != pluginsdk.StateActive || e.contributions == nil {
+				continue
+			}
+			mounts = append(mounts, e.contributions.adminMounts...)
+		}
+		reg.mu.RUnlock()
+		for _, m := range mounts {
+			if m.Mount != nil && m.Pattern != "" {
+				sub := chi.NewRouter()
+				m.Mount(sub)
+				r.Mount(m.Pattern, sub)
+			}
+		}
+	})
+
+	// 4) 入站协议（/v1 等代理端点，AccessKey 由入站插件自校验，不走 /api 守卫）
+	{
+		reg := k.registry
+		reg.mu.RLock()
+		mounts := make([]pluginsdk.RouteMount, 0)
+		for _, id := range reg.order {
+			e := reg.entries[id]
+			if e.state != pluginsdk.StateActive || e.contributions == nil {
+				continue
+			}
+			mounts = append(mounts, e.contributions.inboundMounts...)
+		}
+		reg.mu.RUnlock()
+		for _, m := range mounts {
+			if m.Mount != nil && m.Pattern != "" {
+				sub := chi.NewRouter()
+				m.Mount(sub)
+				root.Mount(m.Pattern, sub)
+			}
+		}
+	}
+
+	k.router.Store(root)
+}

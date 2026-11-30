@@ -1,0 +1,375 @@
+package kernel
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/kaixin1995/AITool/go/pkg/pluginsdk"
+)
+
+// Options 内核构造参数。
+type Options struct {
+	Logger *slog.Logger
+	// Guard /api 守卫；nil 时用占位守卫（全 401 白名单外）。
+	Guard GuardFunc
+}
+
+// Kernel 微内核核心引擎。
+type Kernel struct {
+	opts       Options
+	logger     *slog.Logger
+	registry   *Registry
+	bus        *ServiceBus
+	events     *EventBus
+	scheduler  *JobScheduler
+	pipeline   PipelineHolder
+	pipelineGen atomic.Int64
+	router     DynamicRouter
+	guard      func(http.Handler) http.Handler
+	stopOnce   sync.Once
+	stopped    atomic.Bool
+}
+
+// New 构建内核并装配初始快照。
+func New(opts Options) *Kernel {
+	if opts.Logger == nil {
+		opts.Logger = slog.Default()
+	}
+	if opts.Guard == nil {
+		opts.Guard = UnauthenticatedGuard(ApiAuthWhitelist())
+	}
+	k := &Kernel{
+		opts:     opts,
+		logger:   opts.Logger,
+		registry: newRegistry(),
+		bus:      newServiceBus(),
+		events:   newEventBus(opts.Logger),
+		scheduler: newJobScheduler(opts.Logger),
+		guard:    opts.Guard,
+	}
+	k.rebuildPipelineAndRouter()
+	k.scheduler.Start()
+	return k
+}
+
+// ---- 生命周期 ----
+
+// Register 发现并登记插件（默认启用状态取 manifest.DefaultEnabled；持久化状态 Phase 1 接入）。
+func (k *Kernel) Register(p pluginsdk.Plugin) error {
+	m := p.Manifest()
+	if err := k.registry.add(p); err != nil {
+		return err
+	}
+	st := pluginsdk.StateDiscovered
+	if m.DefaultEnabled {
+		st = pluginsdk.StateValidated // 默认启用：等待 Activate
+	} else {
+		st = pluginsdk.StateDisabled
+	}
+	k.registry.setState(m.ID, st, "")
+	return nil
+}
+
+// Activate 激活插件：校验依赖 → Register 收集贡献 → 重建快照/路由 → Start。
+// Start 失败回滚贡献，状态置 Disabled。
+func (k *Kernel) Activate(ctx context.Context, id string) error {
+	e, ok := k.registry.get(id)
+	if !ok {
+		return fmt.Errorf("kernel: 插件不存在: %s", id)
+	}
+	if e.state == pluginsdk.StateActive {
+		return nil
+	}
+	if err := k.activeDepsSatisfied(e.manifest); err != nil {
+		k.registry.setState(id, pluginsdk.StateDisabled, err.Error())
+		return err
+	}
+
+	reg := newRegistrar(id, k)
+	if err := e.plugin.Register(reg); err != nil {
+		k.registry.setState(id, pluginsdk.StateDisabled, err.Error())
+		return fmt.Errorf("kernel: 插件 %s Register 失败: %w", id, err)
+	}
+
+	// 已激活插件的全局唯一资源（storage/vault）冲突在此暴露
+	k.registry.mu.Lock()
+	e.contributions = &reg.contribs
+	k.registry.setStateInPlace(id, pluginsdk.StateRegistered, "")
+	k.registry.mu.Unlock()
+
+	// Start 前挂载事件订阅，保证插件启动期间即可收到事件
+	attachEventSubscriptions(k, id)
+
+	rt := &pluginRuntime{kernel: k, pluginID: id, logger: k.logger}
+	e.runtime = rt
+	if err := e.plugin.Start(ctx, rt); err != nil {
+		// Start 失败：摘除贡献（不调用 Stop——插件未启动过，自行负责半初始化清理）
+		k.cleanupContributions(id, false)
+		k.registry.setState(id, pluginsdk.StateDisabled, err.Error())
+		k.rebuildPipelineAndRouter()
+		return fmt.Errorf("kernel: 插件 %s Start 失败: %w", id, err)
+	}
+	k.registry.setState(id, pluginsdk.StateActive, "")
+	k.rebuildPipelineAndRouter()
+	k.logger.Info("kernel: 插件已激活", "id", id, "version", e.manifest.Version)
+	return nil
+}
+
+// Deactivate 停用插件：Stop → 摘除贡献 → 重建快照/路由。
+func (k *Kernel) Deactivate(id string) error {
+	e, ok := k.registry.get(id)
+	if !ok {
+		return fmt.Errorf("kernel: 插件不存在: %s", id)
+	}
+	if e.state != pluginsdk.StateActive && e.state != pluginsdk.StateRegistered {
+		return nil
+	}
+	k.cleanupContributions(id, true)
+	k.registry.setState(id, pluginsdk.StateDisabled, "")
+	k.rebuildPipelineAndRouter()
+	k.logger.Info("kernel: 插件已停用", "id", id)
+	return nil
+}
+
+// cleanupContributions 摘除插件全部贡献；callStop 决定是否回调插件 Stop。
+func (k *Kernel) cleanupContributions(id string, callStop bool) {
+	k.registry.mu.Lock()
+	e := k.registry.entries[id]
+	var subs []func()
+	if e != nil && e.contributions != nil {
+		for _, s := range e.contributions.eventSubs {
+			subs = append(subs, s.unsubs...)
+		}
+	}
+	k.registry.mu.Unlock()
+	for _, u := range subs {
+		u()
+	}
+	k.bus.RemoveByOwner(id)
+	k.scheduler.RemoveByPlugin(id)
+	if callStop && e != nil && e.plugin != nil {
+		stopCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		_ = e.plugin.Stop(stopCtx)
+		cancel()
+	}
+}
+
+// ActivateAll 按拓扑顺序激活全部默认启用/已标记启用的插件。
+func (k *Kernel) ActivateAll(ctx context.Context) error {
+	order, err := topoSort(k.registry.list())
+	if err != nil {
+		return err
+	}
+	for _, id := range order {
+		e, _ := k.registry.get(id)
+		if e == nil {
+			continue
+		}
+		switch e.state {
+		case pluginsdk.StateValidated, pluginsdk.StateDisabled:
+			// Validated=默认启用；Disabled 且无持久化状态时也尝试激活默认启用者。
+			// 持久化 PluginStates 接入后：Disabled=显式停用不激活。
+			if e.state == pluginsdk.StateValidated {
+				if err := k.Activate(ctx, id); err != nil {
+					k.logger.Error("kernel: 激活插件失败", "id", id, "error", err)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// Shutdown 优雅停机：逆序 Stop 全部插件 → 停调度器 → 关事件总线。
+func (k *Kernel) Shutdown(ctx context.Context) {
+	k.stopOnce.Do(func() {
+		k.stopped.Store(true)
+		ids := k.registry.ids()
+		for i := len(ids) - 1; i >= 0; i-- {
+			e, ok := k.registry.get(ids[i])
+			if !ok || e.state != pluginsdk.StateActive {
+				continue
+			}
+			_ = k.Deactivate(ids[i])
+		}
+		k.scheduler.Stop()
+		k.events.Close()
+		k.logger.Info("kernel: 已优雅停机")
+	})
+}
+
+// ---- 访问器 ----
+
+func (k *Kernel) Pipeline() *CompiledPipeline      { return k.pipeline.Load() }
+func (k *Kernel) Router() chi.Router               { return k.router.Load() }
+func (k *Kernel) Events() *EventBus                { return k.events }
+func (k *Kernel) Services() *ServiceBus            { return k.bus }
+func (k *Kernel) Scheduler() *JobScheduler         { return k.scheduler }
+func (k *Kernel) Logger() *slog.Logger             { return k.logger }
+func (k *Kernel) Storage() pluginsdk.StorageBackend {
+	for _, id := range k.registry.ids() {
+		e, _ := k.registry.get(id)
+		if e != nil && e.state == pluginsdk.StateActive && e.contributions != nil && e.contributions.storage != nil {
+			return e.contributions.storage
+		}
+	}
+	return nil
+}
+
+func (k *Kernel) Vault() pluginsdk.SecretVault {
+	for _, id := range k.registry.ids() {
+		e, _ := k.registry.get(id)
+		if e != nil && e.state == pluginsdk.StateActive && e.contributions != nil && e.contributions.vault != nil {
+			return e.contributions.vault
+		}
+	}
+	return nil
+}
+
+// RegisterService 控制面/宿主直接注册内核级服务（如元数据缓存）。
+func (k *Kernel) RegisterService(name string, svc any, owner string) error {
+	return k.bus.Provide(name, svc, owner)
+}
+
+// PublishEvent 转发事件发布。
+func (k *Kernel) PublishEvent(topic string, payload any) { k.events.Publish(topic, payload) }
+
+// ---- 控制面（/api/admin/plugins/*） ----
+
+func (k *Kernel) controlPlaneRouter() http.Handler {
+	r := chi.NewRouter()
+	r.Get("/", k.handlePluginList)
+	r.Post("/{id}/enable", func(w http.ResponseWriter, req *http.Request) { k.handleAction(w, req, actEnable) })
+	r.Post("/{id}/disable", func(w http.ResponseWriter, req *http.Request) { k.handleAction(w, req, actDisable) })
+	r.Post("/{id}/reload", func(w http.ResponseWriter, req *http.Request) { k.handleAction(w, req, actReload) })
+	r.Get("/{id}/config", k.handleGetConfig)
+	r.Put("/{id}/config", k.handleSetConfig)
+	return r
+}
+
+type cpAction int
+
+const (
+	actEnable cpAction = iota
+	actDisable
+	actReload
+)
+
+func writeJSON(w http.ResponseWriter, status int, body any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(body)
+}
+
+func (k *Kernel) handlePluginList(w http.ResponseWriter, r *http.Request) {
+	infos := make([]pluginsdk.PluginInfo, 0)
+	for _, e := range k.registry.list() {
+		deps := make([]string, 0, len(e.manifest.Dependencies))
+		for _, d := range e.manifest.Dependencies {
+			deps = append(deps, d.ID)
+		}
+		infos = append(infos, pluginsdk.PluginInfo{
+			ID: e.manifest.ID, Name: e.manifest.Name, Version: e.manifest.Version,
+			Category: e.manifest.Category, State: e.state,
+			Capabilities: e.manifest.Capabilities, Dependencies: deps,
+			DefaultEnabled: e.manifest.DefaultEnabled,
+			Config:         e.config,
+			Error:          e.lastError,
+		})
+	}
+	writeJSON(w, http.StatusOK, apiResponse{Success: true, Data: infos, Message: "", ErrorCode: ""})
+}
+
+func (k *Kernel) handleAction(w http.ResponseWriter, r *http.Request, act cpAction) {
+	id := chi.URLParam(r, "id")
+	var err error
+	switch act {
+	case actEnable:
+		err = k.Activate(r.Context(), id)
+	case actDisable:
+		err = k.Deactivate(id)
+	case actReload:
+		e, ok := k.registry.get(id)
+		if !ok || e.state != pluginsdk.StateActive {
+			writeJSON(w, http.StatusNotFound, apiResponse{Success: false, Message: "插件不存在或未激活", ErrorCode: "plugin_not_active"})
+			return
+		}
+		err = e.plugin.Reload(r.Context(), e.config)
+	}
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, apiResponse{Success: false, Message: err.Error(), ErrorCode: "plugin_action_failed"})
+		return
+	}
+	writeJSON(w, http.StatusOK, apiResponse{Success: true, Message: "ok", ErrorCode: ""})
+}
+
+func (k *Kernel) handleGetConfig(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	e, ok := k.registry.get(id)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, apiResponse{Success: false, Message: "插件不存在", ErrorCode: "plugin_not_found"})
+		return
+	}
+	var cfg json.RawMessage = e.config
+	if cfg == nil {
+		cfg = json.RawMessage("null")
+	}
+	writeJSON(w, http.StatusOK, apiResponse{Success: true, Data: cfg, Message: "", ErrorCode: ""})
+}
+
+func (k *Kernel) handleSetConfig(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	e, ok := k.registry.get(id)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, apiResponse{Success: false, Message: "插件不存在", ErrorCode: "plugin_not_found"})
+		return
+	}
+	body, err := readAllLimited(r, 1<<20)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, apiResponse{Success: false, Message: "读取配置失败", ErrorCode: "invalid_body"})
+		return
+	}
+	if !json.Valid(body) {
+		writeJSON(w, http.StatusBadRequest, apiResponse{Success: false, Message: "配置不是合法 JSON", ErrorCode: "invalid_body"})
+		return
+	}
+	k.registry.mu.Lock()
+	e.config = body
+	k.registry.mu.Unlock()
+	if e.state == pluginsdk.StateActive {
+		if err := e.plugin.Reload(r.Context(), body); err != nil {
+			writeJSON(w, http.StatusBadRequest, apiResponse{Success: false, Message: err.Error(), ErrorCode: "plugin_reload_failed"})
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, apiResponse{Success: true, Message: "ok", ErrorCode: ""})
+}
+
+func readAllLimited(r *http.Request, max int64) ([]byte, error) {
+	defer func() { _ = r.Body.Close() }()
+	return safeReadAll(r.Body, max)
+}
+
+// ---- 统一响应信封（对齐 .NET 四键 ApiResponse<T>；G1.1 迁入 internal/domain） ----
+
+type apiResponse struct {
+	Success   bool   `json:"success"`
+	Data      any    `json:"data"`
+	Message   string `json:"message"`
+	ErrorCode string `json:"errorCode"`
+}
+
+// ---- 时间小工具 ----
+
+func nowUTC() time.Time          { return time.Now().UTC() }
+func nowPtr() *time.Time {
+	t := time.Now()
+	return &t
+}
