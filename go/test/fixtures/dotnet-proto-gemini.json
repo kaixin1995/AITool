@@ -1,0 +1,138 @@
+[
+ {
+  "name": "gem_req_a2g_simple",
+  "kind": "req",
+  "client": "Anthropic",
+  "target": "Gemini",
+  "model": "gemini-3.7-flash",
+  "streaming": false,
+  "baseUrl": "https://plain-gemini.example.com/v1",
+  "input": "{\"model\":\"c\",\"max_tokens\":500,\"system\":\"你是助手\",\"messages\":[{\"role\":\"user\",\"content\":\"你好\"}],\"temperature\":0.5}",
+  "output": "{\"model\":\"gemini-3.7-flash\",\"request\":{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"\\u4F60\\u597D\"}]}],\"generationConfig\":{\"topP\":1,\"candidateCount\":1,\"temperature\":0.5,\"maxOutputTokens\":500,\"stopSequences\":[\"\\u003C|user|\\u003E\",\"\\u003C|bot|\\u003E\",\"\\u003C|context_request|\\u003E\",\"\\u003C|endoftext|\\u003E\",\"\\u003C|end_of_turn|\\u003E\"]},\"systemInstruction\":{\"parts\":[{\"text\":\"\\u4F60\\u662F\\u52A9\\u624B\"}]},\"safetySettings\":[{\"category\":\"HARM_CATEGORY_HARASSMENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HATE_SPEECH\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_SEXUALLY_EXPLICIT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_DANGEROUS_CONTENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_CIVIC_INTEGRITY\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_IMAGE_HATE\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_IMAGE_DANGEROUS_CONTENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_IMAGE_HARASSMENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_IMAGE_SEXUALLY_EXPLICIT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_JAILBREAK\",\"threshold\":\"BLOCK_NONE\"}]}}"
+ },
+ {
+  "name": "gem_req_o2g_tools",
+  "kind": "req",
+  "client": "OpenAI",
+  "target": "Gemini",
+  "model": "gemini-3.7-flash",
+  "streaming": false,
+  "baseUrl": "https://plain-gemini.example.com/v1",
+  "input": "{\"model\":\"g\",\"messages\":[{\"role\":\"system\",\"content\":\"查天气助手\"},{\"role\":\"user\",\"content\":\"北京天气如何\"},{\"role\":\"assistant\",\"tool_calls\":[{\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"get_weather\",\"arguments\":\"{\\\"city\\\":\\\"北京\\\"}\"}}]},{\"role\":\"tool\",\"tool_call_id\":\"call_1\",\"content\":\"晴天 25 度\"}],\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"get_weather\",\"description\":\"查天气\",\"parameters\":{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\",\"minLength\":1}},\"required\":[\"city\"],\"additionalProperties\":false}}}],\"tool_choice\":\"auto\",\"max_tokens\":1000}",
+  "output": "{\"model\":\"gemini-3.7-flash\",\"request\":{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"\\u5317\\u4EAC\\u5929\\u6C14\\u5982\\u4F55\"}]},{\"role\":\"model\",\"parts\":[{\"functionCall\":{\"name\":\"get_weather\",\"args\":{\"city\":\"\\u5317\\u4EAC\"},\"id\":\"call_1\"},\"thoughtSignature\":\"skip_thought_signature_validator\"}]},{\"role\":\"user\",\"parts\":[{\"functionResponse\":{\"name\":\"get_weather\",\"response\":{\"result\":\"\\u6674\\u5929 25 \\u5EA6\"},\"id\":\"call_1\"}}]}],\"generationConfig\":{\"maxOutputTokens\":1000},\"systemInstruction\":{\"parts\":[{\"text\":\"\\u67E5\\u5929\\u6C14\\u52A9\\u624B\"}]},\"tools\":[{\"functionDeclarations\":[{\"name\":\"get_weather\",\"description\":\"\\u67E5\\u5929\\u6C14\",\"parameters\":{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\",\"description\":\"Validation: minLength: 1\"}},\"required\":[\"city\"]}}]}],\"toolConfig\":{\"functionCallingConfig\":{\"mode\":\"AUTO\"}},\"safetySettings\":[{\"category\":\"HARM_CATEGORY_HARASSMENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HATE_SPEECH\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_SEXUALLY_EXPLICIT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_DANGEROUS_CONTENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_CIVIC_INTEGRITY\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_IMAGE_HATE\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_IMAGE_DANGEROUS_CONTENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_IMAGE_HARASSMENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_IMAGE_SEXUALLY_EXPLICIT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_JAILBREAK\",\"threshold\":\"BLOCK_NONE\"}]}}"
+ },
+ {
+  "name": "gem_req_r2g_schema",
+  "kind": "req",
+  "client": "Responses",
+  "target": "Gemini",
+  "model": "gemini-3.7-flash",
+  "streaming": false,
+  "baseUrl": "https://plain-gemini.example.com/v1",
+  "input": "{\"model\":\"g\",\"instructions\":\"输出结构化结果\",\"input\":\"给我一个城市\",\"text\":{\"format\":{\"type\":\"json_schema\",\"name\":\"city\",\"schema\":{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}},\"required\":[\"city\"]}}},\"max_output_tokens\":500}",
+  "output": "{\"model\":\"gemini-3.7-flash\",\"request\":{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"\\u7ED9\\u6211\\u4E00\\u4E2A\\u57CE\\u5E02\"}]}],\"generationConfig\":{\"topP\":1,\"candidateCount\":1,\"temperature\":0.4,\"maxOutputTokens\":500,\"stopSequences\":[\"\\u003C|user|\\u003E\",\"\\u003C|bot|\\u003E\",\"\\u003C|context_request|\\u003E\",\"\\u003C|endoftext|\\u003E\",\"\\u003C|end_of_turn|\\u003E\"],\"responseSchema\":{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}},\"required\":[\"city\"]},\"responseMimeType\":\"application/json\"},\"systemInstruction\":{\"parts\":[{\"text\":\"\\u8F93\\u51FA\\u7ED3\\u6784\\u5316\\u7ED3\\u679C\"}]},\"safetySettings\":[{\"category\":\"HARM_CATEGORY_HARASSMENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HATE_SPEECH\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_SEXUALLY_EXPLICIT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_DANGEROUS_CONTENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_CIVIC_INTEGRITY\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_IMAGE_HATE\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_IMAGE_DANGEROUS_CONTENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_IMAGE_HARASSMENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_IMAGE_SEXUALLY_EXPLICIT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_JAILBREAK\",\"threshold\":\"BLOCK_NONE\"}]}}"
+ },
+ {
+  "name": "gem_req_a2g_effort",
+  "kind": "req",
+  "client": "Anthropic",
+  "target": "Gemini",
+  "model": "gemini-2.5-pro",
+  "streaming": false,
+  "baseUrl": "https://plain-gemini.example.com/v1",
+  "overrideEffort": "high",
+  "input": "{\"model\":\"c\",\"max_tokens\":500,\"messages\":[{\"role\":\"user\",\"content\":\"想清楚再答\"}]}",
+  "output": "{\"model\":\"gemini-2.5-pro\",\"request\":{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"\\u60F3\\u6E05\\u695A\\u518D\\u7B54\"}]}],\"generationConfig\":{\"topP\":1,\"candidateCount\":1,\"temperature\":0.4,\"maxOutputTokens\":500,\"stopSequences\":[\"\\u003C|user|\\u003E\",\"\\u003C|bot|\\u003E\",\"\\u003C|context_request|\\u003E\",\"\\u003C|endoftext|\\u003E\",\"\\u003C|end_of_turn|\\u003E\"],\"thinkingConfig\":{\"thinkingBudget\":16000,\"includeThoughts\":true}},\"safetySettings\":[{\"category\":\"HARM_CATEGORY_HARASSMENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HATE_SPEECH\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_SEXUALLY_EXPLICIT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_DANGEROUS_CONTENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_CIVIC_INTEGRITY\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_IMAGE_HATE\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_IMAGE_DANGEROUS_CONTENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_IMAGE_HARASSMENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_IMAGE_SEXUALLY_EXPLICIT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_JAILBREAK\",\"threshold\":\"BLOCK_NONE\"}]}}"
+ },
+ {
+  "name": "gem_wrap_antigravity",
+  "kind": "resp",
+  "client": "Gemini",
+  "target": "Wrap",
+  "model": "gemini-3.7-flash-high",
+  "streaming": false,
+  "input": "{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"\\u4F60\\u597D\"}]}],\"generationConfig\":{\"maxOutputTokens\":64000}}",
+  "output": "{\"project\":\"proj-123\",\"requestId\":\"agent/dc552f9a-5414-48f1-95d3-2c92ced8bbb8/1796023238175/9b573c68-8a51-4d29-90f1-88fe059a37b1/1\",\"model\":\"gemini-3.7-flash-tiered\",\"userAgent\":\"antigravity\",\"requestType\":\"agent\",\"request\":{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"\\u003CUSER_REQUEST\\u003E\\n\\u4F60\\u597D\\n\\u003C/USER_REQUEST\\u003E\\n\\u003CADDITIONAL_METADATA\\u003E\\nThe current local time is: 2026-11-30T15:20:38\\u002B08:00.\\n\\u003C/ADDITIONAL_METADATA\\u003E\"}]}],\"generationConfig\":{\"maxOutputTokens\":262144},\"systemInstruction\":{\"parts\":[{\"text\":\"\\u003Cidentity\\u003E\\nYou are Antigravity, a powerful agentic AI assistant designed by the Google Deepmind team.\\nYou are working with a USER to solve their task.\\nThe USER will send you requests, which you must always prioritize addressing. User requests are enclosed within \\u003CUSER_REQUEST\\u003E tags.\\n\\u003C/identity\\u003E\"}]},\"sessionId\":\"5045985989217075883\",\"labels\":{\"cascade_id\":\"9b573c68-8a51-4d29-90f1-88fe059a37b1\",\"last_step_index\":\"0\",\"model_enum\":\"gemini-3.7-flash-tiered\",\"request_id\":\"9b573c68-8a51-4d29-90f1-88fe059a37b1-0\",\"root_cascade_id\":\"9b573c68-8a51-4d29-90f1-88fe059a37b1\",\"trajectory_id\":\"9b573c68-8a51-4d29-90f1-88fe059a37b1\",\"used_claude\":\"false\",\"used_claude_conservative\":\"false\",\"used_non_gemini_model\":\"false\"}}}"
+ },
+ {
+  "name": "gem_wrap_plain",
+  "kind": "resp",
+  "client": "Gemini",
+  "target": "Wrap",
+  "model": "gemini-3.7-flash",
+  "streaming": false,
+  "input": "{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"\\u4F60\\u597D\"}]}],\"generationConfig\":{\"maxOutputTokens\":64000}}",
+  "output": "{\"model\":\"gemini-3.7-flash\",\"request\":{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"\\u4F60\\u597D\"}]}],\"generationConfig\":{\"maxOutputTokens\":64000}},\"project\":\"proj-123\"}"
+ },
+ {
+  "name": "gem_resp_g2a",
+  "kind": "resp",
+  "client": "Anthropic",
+  "target": "Gemini",
+  "model": "claude-x",
+  "streaming": false,
+  "input": "{\"candidates\":[{\"content\":{\"parts\":[{\"thought\":true,\"text\":\"内部思考\"},{\"text\":\"回答正文\"},{\"functionCall\":{\"id\":\"call_1\",\"name\":\"get_weather\",\"args\":{\"city\":\"北京\"}}}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":120,\"cachedContentTokenCount\":45,\"candidatesTokenCount\":7,\"thoughtsTokenCount\":9}}",
+  "output": "{\"id\":\"msg_3689df3e62b34a9895ceae2267915d90\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-x\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"\\u5185\\u90E8\\u601D\\u8003\"},{\"type\":\"text\",\"text\":\"\\u56DE\\u7B54\\u6B63\\u6587\"},{\"type\":\"tool_use\",\"id\":\"call_1\",\"name\":\"get_weather\",\"input\":{\"city\":\"\\u5317\\u4EAC\"}}],\"stop_reason\":\"tool_use\",\"stop_sequence\":null,\"usage\":{\"input_tokens\":75,\"output_tokens\":16,\"cache_read_input_tokens\":45}}"
+ },
+ {
+  "name": "gem_resp_g2o",
+  "kind": "resp",
+  "client": "OpenAI",
+  "target": "Gemini",
+  "model": "gpt-x",
+  "streaming": false,
+  "input": "{\"candidates\":[{\"content\":{\"parts\":[{\"thought\":true,\"text\":\"内部思考\"},{\"text\":\"回答正文\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":120,\"cachedContentTokenCount\":45,\"candidatesTokenCount\":7,\"thoughtsTokenCount\":9}}",
+  "output": "{\"id\":\"chatcmpl-6e40c26a2f504465a6de4fb399f964fe\",\"object\":\"chat.completion\",\"created\":1796023238,\"model\":\"gpt-x\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"\\u56DE\\u7B54\\u6B63\\u6587\",\"reasoning_content\":\"\\u5185\\u90E8\\u601D\\u8003\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":120,\"completion_tokens\":16,\"total_tokens\":136,\"prompt_tokens_details\":{\"cached_tokens\":45}}}"
+ },
+ {
+  "name": "gem_resp_g2a_sse_agg",
+  "kind": "resp",
+  "client": "Anthropic",
+  "target": "Gemini",
+  "model": "claude-x",
+  "streaming": false,
+  "input": "data: {\"candidates\":[{\"content\":{\"parts\":[{\"thought\":true,\"text\":\"想一下\"}]}}]}\n\ndata: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"回答\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":110,\"cachedContentTokenCount\":45,\"candidatesTokenCount\":3,\"thoughtsTokenCount\":2}}\n",
+  "output": "{\"id\":\"msg_ef061c5b18a74657b26badb139bd6b8c\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"\\u60F3\\u4E00\\u4E0B\"},{\"type\":\"text\",\"text\":\"\\u56DE\\u7B54\"}],\"model\":\"claude-x\",\"stop_reason\":\"end_turn\",\"stop_sequence\":null,\"usage\":{\"input_tokens\":65,\"output_tokens\":5,\"cache_read_input_tokens\":45}}"
+ },
+ {
+  "name": "gem_resp_g2o_sse_agg",
+  "kind": "resp",
+  "client": "OpenAI",
+  "target": "Gemini",
+  "model": "gpt-x",
+  "streaming": false,
+  "input": "data: {\"candidates\":[{\"content\":{\"parts\":[{\"thought\":true,\"text\":\"想一下\"}]}}]}\n\ndata: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"回答\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":110,\"cachedContentTokenCount\":45,\"candidatesTokenCount\":3,\"thoughtsTokenCount\":2}}\n",
+  "output": "{\"id\":\"chatcmpl-b016b32e403b4b479589df13a440ba43\",\"object\":\"chat.completion\",\"created\":1796023238,\"model\":\"gpt-x\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"\\u56DE\\u7B54\",\"reasoning_content\":\"\\u60F3\\u4E00\\u4E0B\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":65,\"completion_tokens\":5,\"total_tokens\":70,\"prompt_tokens_details\":{\"cached_tokens\":45}}}"
+ },
+ {
+  "name": "gem_stream_g2a_sse",
+  "kind": "stream",
+  "client": "Anthropic",
+  "target": "Gemini",
+  "model": "claude-x",
+  "streaming": true,
+  "input": "data: {\"candidates\":[{\"content\":{\"parts\":[{\"thought\":true,\"text\":\"想一下\"}]}}]}\n\ndata: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"回答\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":110,\"cachedContentTokenCount\":45,\"candidatesTokenCount\":3,\"thoughtsTokenCount\":2}}\n",
+  "output": "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_fb873128f7804e948aa8a75791ab3eae\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-x\",\"content\":[],\"stop_reason\":null,\"stop_sequence\":null,\"usage\":{\"input_tokens\":0,\"output_tokens\":0}}}\n\nevent: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"\\u60F3\\u4E00\\u4E0B\"}}\n\nevent: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\nevent: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"\\u56DE\\u7B54\"}}\n\nevent: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":1}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",\"stop_sequence\":null},\"usage\":{\"input_tokens\":65,\"output_tokens\":5,\"cache_read_input_tokens\":45}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+ },
+ {
+  "name": "gem_stream_g2o_sse",
+  "kind": "stream",
+  "client": "OpenAI",
+  "target": "Gemini",
+  "model": "gpt-x",
+  "streaming": true,
+  "input": "data: {\"candidates\":[{\"content\":{\"parts\":[{\"thought\":true,\"text\":\"想一下\"}]}}]}\n\ndata: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"回答\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":110,\"cachedContentTokenCount\":45,\"candidatesTokenCount\":3,\"thoughtsTokenCount\":2}}\n",
+  "output": "data: {\"id\":\"chatcmpl-2952e04d197340359dd18b3d7f0f0800\",\"object\":\"chat.completion.chunk\",\"created\":1796023238,\"model\":\"gpt-x\",\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"\\u60F3\\u4E00\\u4E0B\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-2952e04d197340359dd18b3d7f0f0800\",\"object\":\"chat.completion.chunk\",\"created\":1796023238,\"model\":\"gpt-x\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"\\u56DE\\u7B54\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-2952e04d197340359dd18b3d7f0f0800\",\"object\":\"chat.completion.chunk\",\"created\":1796023238,\"model\":\"gpt-x\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":110,\"completion_tokens\":5,\"total_tokens\":115,\"prompt_tokens_details\":{\"cached_tokens\":45}}}\n\ndata: [DONE]\n\n"
+ },
+ {
+  "name": "gem_schema_oneof_unsafe",
+  "kind": "req",
+  "client": "OpenAI",
+  "target": "Gemini",
+  "model": "gemini-3.7-flash",
+  "streaming": false,
+  "baseUrl": "https://plain-gemini.example.com/v1",
+  "input": "{\"model\":\"g\",\"messages\":[{\"role\":\"user\",\"content\":\"x\"}],\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"f\",\"parameters\":{\"type\":\"object\",\"properties\":{\"v\":{\"oneOf\":[{\"type\":\"string\"},{\"type\":\"number\"}]}}}}}]}",
+  "output": "{\"model\":\"g\",\"messages\":[{\"role\":\"user\",\"content\":\"x\"}],\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"f\",\"parameters\":{\"type\":\"object\",\"properties\":{\"v\":{\"oneOf\":[{\"type\":\"string\"},{\"type\":\"number\"}]}}}}}]}"
+ }
+]

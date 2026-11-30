@@ -80,7 +80,9 @@ type ConverterRegistry struct {
 	AnthropicToOpenAI      func(body []byte, model string, streaming bool, keepReasoning bool) ([]byte, error)
 	AnthropicToResponses   func(body []byte, model string, streaming bool) ([]byte, error)
 	ResponsesToAnthropic   func(body []byte, model string, streaming bool) ([]byte, error)
-	GeminiInnerFromOpenAI  func(body []byte, model string) ([]byte, error)
+	GeminiInnerFromOpenAI    func(body []byte, model string) ([]byte, error)
+	// GeminiInnerFromResponses Responses 请求直转 Gemini 内层（保结构化输出，不经 a2r 抛错路径）。
+	GeminiInnerFromResponses func(body []byte, model string) ([]byte, error)
 	// AdaptResponse 响应适配（client, upstream, body, streaming, model, in, cached, out, originalRequest）。
 	AdaptResponse func(client, upstream string, body []byte, streaming bool, model string, inTokens, cachedTokens, outTokens int64, originalRequest []byte) ([]byte, error)
 	GeminiInnerFromAnthro  func(body []byte, model string) ([]byte, error)
@@ -190,6 +192,10 @@ func transformToGemini(in *TransformRequestInput) ([]byte, bool) {
 		}
 	case eq(in.ClientProtocol, "OpenAI") && in.Converters.GeminiInnerFromOpenAI != nil:
 		if inner, err = in.Converters.GeminiInnerFromOpenAI(in.RequestBody, in.TargetModelName); err != nil {
+			return in.RequestBody, false
+		}
+	case in.Converters.GeminiInnerFromResponses != nil:
+		if inner, err = in.Converters.GeminiInnerFromResponses(in.RequestBody, in.TargetModelName); err != nil {
 			return in.RequestBody, false
 		}
 	case in.Converters.ResponsesToAnthropic != nil && in.Converters.GeminiInnerFromAnthro != nil:
