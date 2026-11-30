@@ -413,3 +413,8 @@ src/AITool.Admin/wwwroot/
 /SESSION-HANDOFF.md
 /src/AITool.Web/gateway-enhancements.json
 /src/AITool.Web/gateway-enhancements.json.tmp
+
+# Go 重写（go-rewrite）：本地参考目录与构建产物不入库
+/_reference/
+/go/bin/
+/rust/
