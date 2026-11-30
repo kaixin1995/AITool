@@ -1,0 +1,1111 @@
+[
+ {
+  "name": "codexjwt_full",
+  "kind": "jwt",
+  "input": "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJlbWFpbCI6InVzZXJAZXhhbXBsZS5jb20iLCJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoiYWNjLTEyMyIsImNoYXRncHRfcGxhbl90eXBlIjoicHJvIiwiY2hhdGdwdF91c2VyX2lkIjoidXNlci1hYmMiLCJzdWJzY3JpcHRpb25fd2luZG93X3N0YXJ0IjoxNzAwMDAwMDAwLCJzdWJzY3JpcHRpb25fd2luZG93X2VuZCI6IjIwMjctMDItMDFUMDA6MDA6MDBaIn0sImV4cCI6MTgwMDAwMDAwMH0.sig",
+  "output": {
+   "accountId": "acc-123",
+   "email": "user@example.com",
+   "planType": "pro",
+   "userId": "user-abc",
+   "subscriptionWindowStart": 1700000000,
+   "subscriptionWindowEnd": 1801440000
+  }
+ },
+ {
+  "name": "codexjwt_minimal",
+  "kind": "jwt",
+  "input": "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoiYWNjLW9ubHkifX0.sig",
+  "output": {
+   "accountId": "acc-only",
+   "email": null,
+   "planType": null,
+   "userId": null,
+   "subscriptionWindowStart": null,
+   "subscriptionWindowEnd": null
+  }
+ },
+ {
+  "name": "codexjwt_no_auth_claim",
+  "kind": "jwt",
+  "input": "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJmb28iOjF9.sig",
+  "output": {
+   "accountId": null,
+   "email": null,
+   "planType": null,
+   "userId": null,
+   "subscriptionWindowStart": null,
+   "subscriptionWindowEnd": null
+  }
+ },
+ {
+  "name": "codexjwt_bad_window",
+  "kind": "jwt",
+  "input": "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoiYSIsInN1YnNjcmlwdGlvbl93aW5kb3dfc3RhcnQiOiJub3QtYS1kYXRlIiwic3Vic2NyaXB0aW9uX3dpbmRvd19lbmQiOm51bGx9fQ.sig",
+  "output": {
+   "accountId": "a",
+   "email": null,
+   "planType": null,
+   "userId": null,
+   "subscriptionWindowStart": null,
+   "subscriptionWindowEnd": null
+  }
+ },
+ {
+  "name": "codexjwt_malformed",
+  "kind": "jwt",
+  "input": "not.a.jwt-with-base64!",
+  "output": null
+ },
+ {
+  "name": "codexjwt_one_segment",
+  "kind": "jwt",
+  "input": "onlyone",
+  "output": null
+ },
+ {
+  "name": "codexjwt_null",
+  "kind": "jwt",
+  "input": "",
+  "output": null
+ },
+ {
+  "name": "codexjwt_whitespace",
+  "kind": "jwt",
+  "input": "   ",
+  "output": null
+ },
+ {
+  "name": "codexjwt_empty_string_claims",
+  "kind": "jwt",
+  "input": "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJlbWFpbCI6IiIsImh0dHBzOi8vYXBpLm9wZW5haS5jb20vYXV0aCI6eyJjaGF0Z3B0X2FjY291bnRfaWQiOiIiLCJjaGF0Z3B0X3BsYW5fdHlwZSI6IiJ9fQ.sig",
+  "output": {
+   "accountId": "",
+   "email": "",
+   "planType": "",
+   "userId": null,
+   "subscriptionWindowStart": null,
+   "subscriptionWindowEnd": null
+  }
+ },
+ {
+  "name": "codexjwt_window_fractional_number",
+  "kind": "jwt",
+  "input": "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsic3Vic2NyaXB0aW9uX3dpbmRvd19zdGFydCI6MTcwMDAwMDAwMC41fX0.sig",
+  "output": {
+   "accountId": null,
+   "email": null,
+   "planType": null,
+   "userId": null,
+   "subscriptionWindowStart": null,
+   "subscriptionWindowEnd": null
+  }
+ },
+ {
+  "name": "codexjwt_window_iso_offset",
+  "kind": "jwt",
+  "input": "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsic3Vic2NyaXB0aW9uX3dpbmRvd19lbmQiOiIyMDI3LTAyLTAxVDA4OjAwOjAwKzA4OjAwIn19.sig",
+  "output": {
+   "accountId": null,
+   "email": null,
+   "planType": null,
+   "userId": null,
+   "subscriptionWindowStart": null,
+   "subscriptionWindowEnd": 1801440000
+  }
+ },
+ {
+  "name": "codexjwt_claims_non_string",
+  "kind": "jwt",
+  "input": "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJlbWFpbCI6MTIzLCJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjo0Mn19.sig",
+  "output": {
+   "accountId": null,
+   "email": null,
+   "planType": null,
+   "userId": null,
+   "subscriptionWindowStart": null,
+   "subscriptionWindowEnd": null
+  }
+ },
+ {
+  "name": "codexjwt_payload_not_object",
+  "kind": "jwt",
+  "input": "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.WzEsMl0.sig",
+  "output": null
+ },
+ {
+  "name": "codexjwt_bad_base64_payload",
+  "kind": "jwt",
+  "input": "a.b",
+  "output": null
+ },
+ {
+  "name": "codexcred_full",
+  "kind": "cred",
+  "fileName": "acc1.json",
+  "input": "{\"type\":\"codex\",\"access_token\":\"at-1\",\"refresh_token\":\"rt-1\",\"id_token\":\"eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJlbWFpbCI6InVzZXJAZXhhbXBsZS5jb20iLCJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoiYWNjLTEyMyIsImNoYXRncHRfcGxhbl90eXBlIjoicHJvIiwiY2hhdGdwdF91c2VyX2lkIjoidXNlci1hYmMiLCJzdWJzY3JpcHRpb25fd2luZG93X3N0YXJ0IjoxNzAwMDAwMDAwLCJzdWJzY3JpcHRpb25fd2luZG93X2VuZCI6IjIwMjctMDItMDFUMDA6MDA6MDBaIn0sImV4cCI6MTgwMDAwMDAwMH0.sig\",\"account_id\":\"fallback-acc\",\"email\":\"fallback@x.com\",\"expired\":\"2027-03-01T00:00:00Z\"}",
+  "output": {
+   "success": true,
+   "error": null,
+   "fileName": "acc1.json",
+   "displayName": "user@example.com",
+   "typeInferred": false,
+   "accessToken": "at-1",
+   "refreshToken": "rt-1",
+   "idTokenPresent": true,
+   "accountId": "acc-123",
+   "email": "user@example.com",
+   "planType": "pro",
+   "tokenExpiresAt": 1803859200
+  }
+ },
+ {
+  "name": "codexcred_type_missing_inferred",
+  "kind": "cred",
+  "fileName": "noType.json",
+  "input": "{\"access_token\":\"at\",\"refresh_token\":\"rt\",\"id_token\":\"eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoiYWNjLW9ubHkifX0.sig\"}",
+  "output": {
+   "success": true,
+   "error": null,
+   "fileName": "noType.json",
+   "displayName": "noType",
+   "typeInferred": true,
+   "accessToken": "at",
+   "refreshToken": "rt",
+   "idTokenPresent": true,
+   "accountId": "acc-only",
+   "email": null,
+   "planType": null,
+   "tokenExpiresAt": null
+  }
+ },
+ {
+  "name": "codexcred_wrong_type",
+  "kind": "cred",
+  "fileName": "x.json",
+  "input": "{\"type\":\"gemini\",\"access_token\":\"at\",\"refresh_token\":\"rt\",\"id_token\":\"eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoiYWNjLW9ubHkifX0.sig\"}",
+  "output": {
+   "success": false,
+   "error": "非 Codex 类型凭证（type=gemini）",
+   "fileName": "x.json",
+   "displayName": null,
+   "typeInferred": false,
+   "accessToken": null,
+   "refreshToken": null,
+   "idTokenPresent": false,
+   "accountId": null,
+   "email": null,
+   "planType": null,
+   "tokenExpiresAt": null
+  }
+ },
+ {
+  "name": "codexcred_missing_refresh",
+  "kind": "cred",
+  "fileName": "x.json",
+  "input": "{\"type\":\"codex\",\"access_token\":\"at\",\"id_token\":\"eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoiYWNjLW9ubHkifX0.sig\"}",
+  "output": {
+   "success": false,
+   "error": "缺少 access_token / refresh_token / id_token 中的必填项",
+   "fileName": "x.json",
+   "displayName": null,
+   "typeInferred": false,
+   "accessToken": null,
+   "refreshToken": null,
+   "idTokenPresent": false,
+   "accountId": null,
+   "email": null,
+   "planType": null,
+   "tokenExpiresAt": null
+  }
+ },
+ {
+  "name": "codexcred_expired_unix",
+  "kind": "cred",
+  "fileName": "x.json",
+  "input": "{\"type\":\"codex\",\"access_token\":\"at\",\"refresh_token\":\"rt\",\"id_token\":\"eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoiYWNjLW9ubHkifX0.sig\",\"expired\":\"1893456000\"}",
+  "output": {
+   "success": true,
+   "error": null,
+   "fileName": "x.json",
+   "displayName": "x",
+   "typeInferred": false,
+   "accessToken": "at",
+   "refreshToken": "rt",
+   "idTokenPresent": true,
+   "accountId": "acc-only",
+   "email": null,
+   "planType": null,
+   "tokenExpiresAt": 1893456000
+  }
+ },
+ {
+  "name": "codexcred_expired_fallback_jwt_exp",
+  "kind": "cred",
+  "fileName": "x.json",
+  "input": "{\"type\":\"codex\",\"access_token\":\"at\",\"refresh_token\":\"rt\",\"id_token\":\"eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJlbWFpbCI6ImVAeC5jb20iLCJleHAiOjE4OTM0NTYwMDB9.sig\"}",
+  "output": {
+   "success": true,
+   "error": null,
+   "fileName": "x.json",
+   "displayName": "e@x.com",
+   "typeInferred": false,
+   "accessToken": "at",
+   "refreshToken": "rt",
+   "idTokenPresent": true,
+   "accountId": null,
+   "email": "e@x.com",
+   "planType": null,
+   "tokenExpiresAt": 1893456000
+  }
+ },
+ {
+  "name": "codexcred_jwt_unparseable_fallback_top_level",
+  "kind": "cred",
+  "fileName": "my-account.json",
+  "input": "{\"type\":\"codex\",\"access_token\":\"at\",\"refresh_token\":\"rt\",\"id_token\":\"garbage\",\"account_id\":\"top-acc\",\"email\":\"top@x.com\"}",
+  "output": {
+   "success": true,
+   "error": null,
+   "fileName": "my-account.json",
+   "displayName": "top@x.com",
+   "typeInferred": false,
+   "accessToken": "at",
+   "refreshToken": "rt",
+   "idTokenPresent": true,
+   "accountId": "top-acc",
+   "email": "top@x.com",
+   "planType": null,
+   "tokenExpiresAt": null
+  }
+ },
+ {
+  "name": "codexcred_displayname_no_email_no_file",
+  "kind": "cred",
+  "fileName": null,
+  "input": "{\"type\":\"codex\",\"access_token\":\"at\",\"refresh_token\":\"rt\",\"id_token\":\"eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoiYWNjLW9ubHkifX0.sig\"}",
+  "output": {
+   "success": true,
+   "error": null,
+   "fileName": null,
+   "displayName": "Codex 账号",
+   "typeInferred": false,
+   "accessToken": "at",
+   "refreshToken": "rt",
+   "idTokenPresent": true,
+   "accountId": "acc-only",
+   "email": null,
+   "planType": null,
+   "tokenExpiresAt": null
+  }
+ },
+ {
+  "name": "codexcred_invalid_json",
+  "kind": "cred",
+  "fileName": "x.json",
+  "input": "not json",
+  "output": {
+   "success": false,
+   "error": "JSON 格式非法",
+   "fileName": "x.json",
+   "displayName": null,
+   "typeInferred": false,
+   "accessToken": null,
+   "refreshToken": null,
+   "idTokenPresent": false,
+   "accountId": null,
+   "email": null,
+   "planType": null,
+   "tokenExpiresAt": null
+  }
+ },
+ {
+  "name": "codexcred_root_not_object",
+  "kind": "cred",
+  "fileName": "x.json",
+  "input": "[1,2,3]",
+  "output": {
+   "success": false,
+   "error": "JSON 顶层不是对象",
+   "fileName": "x.json",
+   "displayName": null,
+   "typeInferred": false,
+   "accessToken": null,
+   "refreshToken": null,
+   "idTokenPresent": false,
+   "accountId": null,
+   "email": null,
+   "planType": null,
+   "tokenExpiresAt": null
+  }
+ },
+ {
+  "name": "codexcred_blank_token_fields",
+  "kind": "cred",
+  "fileName": "x.json",
+  "input": "{\"type\":\"codex\",\"access_token\":\"  \",\"refresh_token\":\"rt\",\"id_token\":\"eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoiYWNjLW9ubHkifX0.sig\"}",
+  "output": {
+   "success": false,
+   "error": "缺少 access_token / refresh_token / id_token 中的必填项",
+   "fileName": "x.json",
+   "displayName": null,
+   "typeInferred": false,
+   "accessToken": null,
+   "refreshToken": null,
+   "idTokenPresent": false,
+   "accountId": null,
+   "email": null,
+   "planType": null,
+   "tokenExpiresAt": null
+  }
+ },
+ {
+  "name": "codexcred_type_case_insensitive",
+  "kind": "cred",
+  "fileName": "x.json",
+  "input": "{\"type\":\"CODEX\",\"access_token\":\"at\",\"refresh_token\":\"rt\",\"id_token\":\"eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoiYWNjLW9ubHkifX0.sig\"}",
+  "output": {
+   "success": true,
+   "error": null,
+   "fileName": "x.json",
+   "displayName": "x",
+   "typeInferred": false,
+   "accessToken": "at",
+   "refreshToken": "rt",
+   "idTokenPresent": true,
+   "accountId": "acc-only",
+   "email": null,
+   "planType": null,
+   "tokenExpiresAt": null
+  }
+ },
+ {
+  "name": "codexcred_jwt_empty_email_wins_over_top_level",
+  "kind": "cred",
+  "fileName": "x.json",
+  "input": "{\"access_token\":\"at\",\"refresh_token\":\"rt\",\"id_token\":\"eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJlbWFpbCI6IiIsImh0dHBzOi8vYXBpLm9wZW5haS5jb20vYXV0aCI6eyJjaGF0Z3B0X2FjY291bnRfaWQiOiIiLCJjaGF0Z3B0X3BsYW5fdHlwZSI6IiJ9fQ.sig\",\"email\":\"top@x.com\",\"account_id\":\"top-acc\"}",
+  "output": {
+   "success": true,
+   "error": null,
+   "fileName": "x.json",
+   "displayName": "x",
+   "typeInferred": true,
+   "accessToken": "at",
+   "refreshToken": "rt",
+   "idTokenPresent": true,
+   "accountId": "",
+   "email": "",
+   "planType": "",
+   "tokenExpiresAt": null
+  }
+ },
+ {
+  "name": "codexcred_type_null_inferred",
+  "kind": "cred",
+  "fileName": "x.json",
+  "input": "{\"type\":null,\"access_token\":\"at\",\"refresh_token\":\"rt\",\"id_token\":\"eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoiYWNjLW9ubHkifX0.sig\"}",
+  "output": {
+   "success": true,
+   "error": null,
+   "fileName": "x.json",
+   "displayName": "x",
+   "typeInferred": true,
+   "accessToken": "at",
+   "refreshToken": "rt",
+   "idTokenPresent": true,
+   "accountId": "acc-only",
+   "email": null,
+   "planType": null,
+   "tokenExpiresAt": null
+  }
+ },
+ {
+  "name": "codexcred_type_number_inferred",
+  "kind": "cred",
+  "fileName": "x.json",
+  "input": "{\"type\":5,\"access_token\":\"at\",\"refresh_token\":\"rt\",\"id_token\":\"eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoiYWNjLW9ubHkifX0.sig\"}",
+  "output": {
+   "success": true,
+   "error": null,
+   "fileName": "x.json",
+   "displayName": "x",
+   "typeInferred": true,
+   "accessToken": "at",
+   "refreshToken": "rt",
+   "idTokenPresent": true,
+   "accountId": "acc-only",
+   "email": null,
+   "planType": null,
+   "tokenExpiresAt": null
+  }
+ },
+ {
+  "name": "codexcred_root_null",
+  "kind": "cred",
+  "fileName": "x.json",
+  "input": "null",
+  "output": {
+   "success": false,
+   "error": "JSON 顶层不是对象",
+   "fileName": "x.json",
+   "displayName": null,
+   "typeInferred": false,
+   "accessToken": null,
+   "refreshToken": null,
+   "idTokenPresent": false,
+   "accountId": null,
+   "email": null,
+   "planType": null,
+   "tokenExpiresAt": null
+  }
+ },
+ {
+  "name": "codexcred_token_number_type",
+  "kind": "cred",
+  "fileName": "x.json",
+  "input": "{\"type\":\"codex\",\"access_token\":123,\"refresh_token\":\"rt\",\"id_token\":\"eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoiYWNjLW9ubHkifX0.sig\"}",
+  "output": {
+   "success": false,
+   "error": "缺少 access_token / refresh_token / id_token 中的必填项",
+   "fileName": "x.json",
+   "displayName": null,
+   "typeInferred": false,
+   "accessToken": null,
+   "refreshToken": null,
+   "idTokenPresent": false,
+   "accountId": null,
+   "email": null,
+   "planType": null,
+   "tokenExpiresAt": null
+  }
+ },
+ {
+  "name": "codexcred_expired_garbage_no_jwt_exp",
+  "kind": "cred",
+  "fileName": "x.json",
+  "input": "{\"type\":\"codex\",\"access_token\":\"at\",\"refresh_token\":\"rt\",\"id_token\":\"eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoiYWNjLW9ubHkifX0.sig\",\"expired\":\"soon\"}",
+  "output": {
+   "success": true,
+   "error": null,
+   "fileName": "x.json",
+   "displayName": "x",
+   "typeInferred": false,
+   "accessToken": "at",
+   "refreshToken": "rt",
+   "idTokenPresent": true,
+   "accountId": "acc-only",
+   "email": null,
+   "planType": null,
+   "tokenExpiresAt": null
+  }
+ },
+ {
+  "name": "codexcred_trailing_json_fails",
+  "kind": "cred",
+  "fileName": "x.json",
+  "input": "{\"type\":\"codex\"} {\"a\":1}",
+  "output": {
+   "success": false,
+   "error": "JSON 格式非法",
+   "fileName": "x.json",
+   "displayName": null,
+   "typeInferred": false,
+   "accessToken": null,
+   "refreshToken": null,
+   "idTokenPresent": false,
+   "accountId": null,
+   "email": null,
+   "planType": null,
+   "tokenExpiresAt": null
+  }
+ },
+ {
+  "name": "codexcred_filename_with_dots",
+  "kind": "cred",
+  "fileName": "my.account.v2.json",
+  "input": "{\"type\":\"codex\",\"access_token\":\"at\",\"refresh_token\":\"rt\",\"id_token\":\"eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoiYWNjLW9ubHkifX0.sig\"}",
+  "output": {
+   "success": true,
+   "error": null,
+   "fileName": "my.account.v2.json",
+   "displayName": "my.account.v2",
+   "typeInferred": false,
+   "accessToken": "at",
+   "refreshToken": "rt",
+   "idTokenPresent": true,
+   "accountId": "acc-only",
+   "email": null,
+   "planType": null,
+   "tokenExpiresAt": null
+  }
+ },
+ {
+  "name": "codexcred_empty_filename",
+  "kind": "cred",
+  "fileName": "",
+  "input": "{\"type\":\"codex\",\"access_token\":\"at\",\"refresh_token\":\"rt\",\"id_token\":\"eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoiYWNjLW9ubHkifX0.sig\"}",
+  "output": {
+   "success": true,
+   "error": null,
+   "fileName": "",
+   "displayName": "Codex 账号",
+   "typeInferred": false,
+   "accessToken": "at",
+   "refreshToken": "rt",
+   "idTokenPresent": true,
+   "accountId": "acc-only",
+   "email": null,
+   "planType": null,
+   "tokenExpiresAt": null
+  }
+ },
+ {
+  "name": "codexusage_snake",
+  "kind": "usage",
+  "observedAt": 1800000000,
+  "input": "{\"plan_type\":\"plus\",\"rate_limit\":{\"allowed\":true,\"limit_reached\":false,\"primary_window\":{\"used_percent\":42.5,\"limit_window_seconds\":18000,\"reset_after_seconds\":3600},\"secondary_window\":{\"used_percent\":10,\"limit_window_seconds\":604800,\"reset_at\":1800100000}}}",
+  "output": {
+   "planType": "Plus",
+   "windows": [
+    {
+     "id": "five-hour",
+     "label": "5 小时限额",
+     "usedPercent": 42.5,
+     "resetAtUtc": 1800003600,
+     "limitWindowSeconds": 18000
+    },
+    {
+     "id": "weekly",
+     "label": "周限额",
+     "usedPercent": 10,
+     "resetAtUtc": 1800100000,
+     "limitWindowSeconds": 604800
+    }
+   ]
+  }
+ },
+ {
+  "name": "codexusage_camel",
+  "kind": "usage",
+  "observedAt": 1800000000,
+  "input": "{\"planType\":\"Pro\",\"rateLimit\":{\"allowed\":true,\"limitReached\":false,\"primaryWindow\":{\"usedPercent\":5,\"limitWindowSeconds\":18000,\"resetAfterSeconds\":60},\"secondaryWindow\":{\"usedPercent\":99.9,\"limitWindowSeconds\":604800,\"resetAt\":1800200000}}}",
+  "output": {
+   "planType": "Unknown",
+   "windows": []
+  }
+ },
+ {
+  "name": "codexusage_code_review_and_additional",
+  "kind": "usage",
+  "observedAt": 1800000000,
+  "input": "{\"plan_type\":\"team\",\"rate_limit\":{\"primary_window\":{\"used_percent\":0,\"limit_window_seconds\":18000,\"reset_at\":1800300000}},\n \"code_review_rate_limit\":{\"primary_window\":{\"used_percent\":80,\"limit_window_seconds\":18000,\"reset_at\":1800400000}},\n \"additional_rate_limits\":[{\"limit_name\":\"premium\",\"rate_limit\":{\"primary_window\":{\"used_percent\":33,\"limit_window_seconds\":604800,\"reset_at\":1800500000}}]}",
+  "output": {
+   "planType": null,
+   "windows": []
+  }
+ },
+ {
+  "name": "codexusage_additional_no_name",
+  "kind": "usage",
+  "observedAt": 1800000000,
+  "input": "{\"additional_rate_limits\":[{\"rate_limit\":{\"primary_window\":{\"used_percent\":1,\"limit_window_seconds\":2592000,\"reset_at\":1800600000}}},{\"metered_feature\":\"mf\",\"rate_limit\":{\"secondary_window\":{\"used_percent\":2,\"limit_window_seconds\":2678400,\"reset_at\":1800700000}}}]}",
+  "output": {
+   "planType": "Unknown",
+   "windows": [
+    {
+     "id": "additional-0-monthly",
+     "label": "additional-1 月度限额",
+     "usedPercent": 1,
+     "resetAtUtc": 1800600000,
+     "limitWindowSeconds": 2592000
+    },
+    {
+     "id": "additional-1-monthly",
+     "label": "mf 月度限额",
+     "usedPercent": 2,
+     "resetAtUtc": 1800700000,
+     "limitWindowSeconds": 2678400
+    }
+   ]
+  }
+ },
+ {
+  "name": "codexusage_limit_reached",
+  "kind": "usage",
+  "observedAt": 1800000000,
+  "input": "{\"plan_type\":\"pro\",\"rate_limit\":{\"allowed\":false,\"limit_reached\":true,\"primary_window\":{\"limit_window_seconds\":18000,\"reset_at\":1800800000}}}",
+  "output": {
+   "planType": "Pro",
+   "windows": [
+    {
+     "id": "five-hour",
+     "label": "5 小时限额",
+     "usedPercent": 100,
+     "resetAtUtc": 1800800000,
+     "limitWindowSeconds": 18000
+    }
+   ]
+  }
+ },
+ {
+  "name": "codexusage_monthly_windows",
+  "kind": "usage",
+  "observedAt": 1800000000,
+  "input": "{\"rate_limit\":{\"primary_window\":{\"used_percent\":50,\"limit_window_seconds\":2419200},\"secondary_window\":{\"used_percent\":60,\"limit_window_seconds\":2678400}},\"code_review_rate_limit\":{\"primary_window\":{\"used_percent\":70,\"limit_window_seconds\":999}}}",
+  "output": {
+   "planType": "Unknown",
+   "windows": [
+    {
+     "id": "monthly",
+     "label": "4 周限额",
+     "usedPercent": 50,
+     "resetAtUtc": null,
+     "limitWindowSeconds": 2419200
+    },
+    {
+     "id": "monthly-2",
+     "label": "月度限额",
+     "usedPercent": 60,
+     "resetAtUtc": null,
+     "limitWindowSeconds": 2678400
+    },
+    {
+     "id": "code-review-window-1",
+     "label": "代码审查 其他额度窗口",
+     "usedPercent": 70,
+     "resetAtUtc": null,
+     "limitWindowSeconds": 999
+    }
+   ]
+  }
+ },
+ {
+  "name": "codexusage_invalid_json",
+  "kind": "usage",
+  "observedAt": 1800000000,
+  "input": "{not json",
+  "output": {
+   "planType": null,
+   "windows": []
+  }
+ },
+ {
+  "name": "codexusage_empty_object",
+  "kind": "usage",
+  "observedAt": 1800000000,
+  "input": "{}",
+  "output": {
+   "planType": "Unknown",
+   "windows": []
+  }
+ },
+ {
+  "name": "codexusage_plan_variants",
+  "kind": "usage",
+  "observedAt": 1800000000,
+  "input": "{\"plan_type\":\"pro-lite\",\"rate_limit\":{\"primary_window\":{\"used_percent\":1,\"limit_window_seconds\":18000}}}",
+  "output": {
+   "planType": "ProLite",
+   "windows": [
+    {
+     "id": "five-hour",
+     "label": "5 小时限额",
+     "usedPercent": 1,
+     "resetAtUtc": null,
+     "limitWindowSeconds": 18000
+    }
+   ]
+  }
+ },
+ {
+  "name": "codexusage_duplicate_window_ids",
+  "kind": "usage",
+  "observedAt": 1800000000,
+  "input": "{\"rate_limit\":{\"primary_window\":{\"used_percent\":1,\"limit_window_seconds\":18000},\"secondary_window\":{\"used_percent\":2,\"limit_window_seconds\":18000}}}",
+  "output": {
+   "planType": "Unknown",
+   "windows": [
+    {
+     "id": "five-hour",
+     "label": "5 小时限额",
+     "usedPercent": 1,
+     "resetAtUtc": null,
+     "limitWindowSeconds": 18000
+    },
+    {
+     "id": "five-hour-2",
+     "label": "5 小时限额",
+     "usedPercent": 2,
+     "resetAtUtc": null,
+     "limitWindowSeconds": 18000
+    }
+   ]
+  }
+ },
+ {
+  "name": "codexusage_allowed_snake_ignored",
+  "kind": "usage",
+  "observedAt": 1800000000,
+  "input": "{\"rate_limit\":{\"allowed\":false,\"primary_window\":{\"limit_window_seconds\":18000}}}",
+  "output": {
+   "planType": "Unknown",
+   "windows": [
+    {
+     "id": "five-hour",
+     "label": "5 小时限额",
+     "usedPercent": null,
+     "resetAtUtc": null,
+     "limitWindowSeconds": 18000
+    }
+   ]
+  }
+ },
+ {
+  "name": "codexusage_allowed_pascal_honored",
+  "kind": "usage",
+  "observedAt": 1800000000,
+  "input": "{\"rate_limit\":{\"Allowed\":false,\"primary_window\":{\"limit_window_seconds\":18000}}}",
+  "output": {
+   "planType": "Unknown",
+   "windows": [
+    {
+     "id": "five-hour",
+     "label": "5 小时限额",
+     "usedPercent": 100,
+     "resetAtUtc": null,
+     "limitWindowSeconds": 18000
+    }
+   ]
+  }
+ },
+ {
+  "name": "codexusage_allowed_wrong_type_ignored",
+  "kind": "usage",
+  "observedAt": 1800000000,
+  "input": "{\"rate_limit\":{\"allowed\":\"yes\",\"primary_window\":{\"used_percent\":3,\"limit_window_seconds\":18000}}}",
+  "output": {
+   "planType": "Unknown",
+   "windows": [
+    {
+     "id": "five-hour",
+     "label": "5 小时限额",
+     "usedPercent": 3,
+     "resetAtUtc": null,
+     "limitWindowSeconds": 18000
+    }
+   ]
+  }
+ },
+ {
+  "name": "codexusage_allowed_pascal_wrong_type_fails",
+  "kind": "usage",
+  "observedAt": 1800000000,
+  "input": "{\"rate_limit\":{\"Allowed\":\"yes\",\"primary_window\":{\"used_percent\":3,\"limit_window_seconds\":18000}}}",
+  "output": {
+   "planType": null,
+   "windows": []
+  }
+ },
+ {
+  "name": "codexusage_key_case_sensitive",
+  "kind": "usage",
+  "observedAt": 1800000000,
+  "input": "{\"Plan_Type\":\"plus\",\"Rate_Limit\":{\"Primary_Window\":{\"Used_Percent\":5,\"Limit_Window_Seconds\":18000}}}",
+  "output": {
+   "planType": "Unknown",
+   "windows": []
+  }
+ },
+ {
+  "name": "codexusage_type_mismatch_fails_whole",
+  "kind": "usage",
+  "observedAt": 1800000000,
+  "input": "{\"plan_type\":\"pro\",\"rate_limit\":{\"primary_window\":{\"used_percent\":\"abc\",\"limit_window_seconds\":18000}}}",
+  "output": {
+   "planType": null,
+   "windows": []
+  }
+ },
+ {
+  "name": "codexusage_plan_type_wrong_type_fails",
+  "kind": "usage",
+  "observedAt": 1800000000,
+  "input": "{\"plan_type\":123}",
+  "output": {
+   "planType": null,
+   "windows": []
+  }
+ },
+ {
+  "name": "codexusage_snake_null_falls_back_camel",
+  "kind": "usage",
+  "observedAt": 1800000000,
+  "input": "{\"plan_type\":null,\"PlanType\":\"team\",\"rate_limit\":null,\"RateLimit\":{\"primary_window\":null,\"PrimaryWindow\":{\"used_percent\":7,\"limit_window_seconds\":604800}}}",
+  "output": {
+   "planType": "Team",
+   "windows": [
+    {
+     "id": "weekly",
+     "label": "周限额",
+     "usedPercent": 7,
+     "resetAtUtc": null,
+     "limitWindowSeconds": 604800
+    }
+   ]
+  }
+ },
+ {
+  "name": "codexusage_snake_empty_string_wins",
+  "kind": "usage",
+  "observedAt": 1800000000,
+  "input": "{\"plan_type\":\"\",\"PlanType\":\"team\"}",
+  "output": {
+   "planType": "Unknown",
+   "windows": []
+  }
+ },
+ {
+  "name": "codexusage_truncated_json_fails",
+  "kind": "usage",
+  "observedAt": 1800000000,
+  "input": "{\"plan_type\":\"team\",\"rate_limit\":{\"primary_window\":{\"used_percent\":1,\"limit_window_seconds\":18000}}",
+  "output": {
+   "planType": null,
+   "windows": []
+  }
+ },
+ {
+  "name": "codexusage_root_null",
+  "kind": "usage",
+  "observedAt": 1800000000,
+  "input": "null",
+  "output": {
+   "planType": null,
+   "windows": []
+  }
+ },
+ {
+  "name": "codexusage_reset_at_fractional_truncated",
+  "kind": "usage",
+  "observedAt": 1800000000,
+  "input": "{\"rate_limit\":{\"primary_window\":{\"used_percent\":1,\"limit_window_seconds\":18000,\"reset_at\":1800000000.9}}}",
+  "output": {
+   "planType": "Unknown",
+   "windows": [
+    {
+     "id": "five-hour",
+     "label": "5 小时限额",
+     "usedPercent": 1,
+     "resetAtUtc": 1800000000,
+     "limitWindowSeconds": 18000
+    }
+   ]
+  }
+ },
+ {
+  "name": "codexusage_reset_zero_falls_to_after",
+  "kind": "usage",
+  "observedAt": 1800000000,
+  "input": "{\"rate_limit\":{\"primary_window\":{\"used_percent\":1,\"limit_window_seconds\":18000,\"reset_at\":0,\"reset_after_seconds\":90}}}",
+  "output": {
+   "planType": "Unknown",
+   "windows": [
+    {
+     "id": "five-hour",
+     "label": "5 小时限额",
+     "usedPercent": 1,
+     "resetAtUtc": 1800000090,
+     "limitWindowSeconds": 18000
+    }
+   ]
+  }
+ },
+ {
+  "name": "codexusage_limit_reached_without_percent_snake",
+  "kind": "usage",
+  "observedAt": 1800000000,
+  "input": "{\"rate_limit\":{\"limit_reached\":true,\"primary_window\":{\"limit_window_seconds\":604800}}}",
+  "output": {
+   "planType": "Unknown",
+   "windows": [
+    {
+     "id": "weekly",
+     "label": "周限额",
+     "usedPercent": 100,
+     "resetAtUtc": null,
+     "limitWindowSeconds": 604800
+    }
+   ]
+  }
+ },
+ {
+  "name": "codexusage_additional_null_entry",
+  "kind": "usage",
+  "observedAt": 1800000000,
+  "input": "{\"additional_rate_limits\":[null,{\"limit_name\":\"x\",\"rate_limit\":{\"primary_window\":{\"used_percent\":2,\"limit_window_seconds\":18000}}}]}",
+  "output": {
+   "planType": "Unknown",
+   "windows": [
+    {
+     "id": "additional-1-five-hour",
+     "label": "x 5 小时限额",
+     "usedPercent": 2,
+     "resetAtUtc": null,
+     "limitWindowSeconds": 18000
+    }
+   ]
+  }
+ },
+ {
+  "name": "codexlabel_zero",
+  "kind": "resetlabel",
+  "input": 0,
+  "output": "已重置"
+ },
+ {
+  "name": "codexlabel_negative",
+  "kind": "resetlabel",
+  "input": -5,
+  "output": "已重置"
+ },
+ {
+  "name": "codexlabel_sub_minute",
+  "kind": "resetlabel",
+  "input": 30,
+  "output": "1分后重置"
+ },
+ {
+  "name": "codexlabel_exactly_minute",
+  "kind": "resetlabel",
+  "input": 60,
+  "output": "1分后重置"
+ },
+ {
+  "name": "codexlabel_minutes",
+  "kind": "resetlabel",
+  "input": 660,
+  "output": "11分后重置"
+ },
+ {
+  "name": "codexlabel_hours",
+  "kind": "resetlabel",
+  "input": 11100,
+  "output": "3小时5分后重置"
+ },
+ {
+  "name": "codexlabel_days",
+  "kind": "resetlabel",
+  "input": 183840,
+  "output": "2天3小时4分后重置"
+ },
+ {
+  "name": "codexlabel_weeks",
+  "kind": "resetlabel",
+  "input": 698400,
+  "output": "1周1天2小时后重置"
+ },
+ {
+  "name": "codexlabel_months",
+  "kind": "resetlabel",
+  "input": 2685600,
+  "output": "1个月1天2小时后重置"
+ },
+ {
+  "name": "codexlabel_months_weeks_days",
+  "kind": "resetlabel",
+  "input": 5281620,
+  "output": "2个月1天3小时7分后重置"
+ },
+ {
+  "name": "codexrefuse_invalid_grant_400",
+  "kind": "refusal",
+  "status": 400,
+  "input": "{\"error\":\"invalid_grant\"}",
+  "output": true
+ },
+ {
+  "name": "codexrefuse_invalid_token_401",
+  "kind": "refusal",
+  "status": 401,
+  "input": "{\"error\":{\"code\":\"invalid_token\"}}",
+  "output": true
+ },
+ {
+  "name": "codexrefuse_refresh_token_expired_403",
+  "kind": "refusal",
+  "status": 403,
+  "input": "{\"error\":\"refresh_token_expired\"}",
+  "output": true
+ },
+ {
+  "name": "codexrefuse_reused",
+  "kind": "refusal",
+  "status": 400,
+  "input": "{\"error\":\"REFRESH_TOKEN_REUSED\"}",
+  "output": true
+ },
+ {
+  "name": "codexrefuse_revoked",
+  "kind": "refusal",
+  "status": 400,
+  "input": "{\"error\":\"refresh_token_revoked\"}",
+  "output": true
+ },
+ {
+  "name": "codexrefuse_server_error_500",
+  "kind": "refusal",
+  "status": 500,
+  "input": "{\"error\":\"invalid_grant\"}",
+  "output": false
+ },
+ {
+  "name": "codexrefuse_other_code_400",
+  "kind": "refusal",
+  "status": 400,
+  "input": "{\"error\":\"server_error\"}",
+  "output": false
+ },
+ {
+  "name": "codexrefuse_non_json",
+  "kind": "refusal",
+  "status": 400,
+  "input": "not json",
+  "output": false
+ },
+ {
+  "name": "codexrefuse_no_error_field",
+  "kind": "refusal",
+  "status": 400,
+  "input": "{\"message\":\"x\"}",
+  "output": false
+ },
+ {
+  "name": "codexrefuse_error_object_no_code",
+  "kind": "refusal",
+  "status": 400,
+  "input": "{\"error\":{\"message\":\"x\"}}",
+  "output": false
+ },
+ {
+  "name": "codexrefuse_error_not_string",
+  "kind": "refusal",
+  "status": 400,
+  "input": "{\"error\":123}",
+  "output": false
+ },
+ {
+  "name": "codexrefuse_success_200",
+  "kind": "refusal",
+  "status": 200,
+  "input": "{\"error\":\"invalid_grant\"}",
+  "output": false
+ },
+ {
+  "name": "codexoauth_authorize_url",
+  "kind": "authorize_url",
+  "state": "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY",
+  "verifier": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6",
+  "input": "https://auth.openai.com/oauth/authorize?client_id=app_EMoamEEZ73f0CkXaXp7hrann&response_type=code&redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback&scope=openid+email+profile+offline_access&state=MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY&code_challenge=ETG1ldW5cysRw-_OicoVW3G7GSIeA_-vczOEzHRnfWY&code_challenge_method=S256&prompt=login&id_token_add_organizations=true&codex_cli_simplified_flow=true",
+  "output": "https://auth.openai.com/oauth/authorize?client_id=app_EMoamEEZ73f0CkXaXp7hrann&response_type=code&redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback&scope=openid+email+profile+offline_access&state=MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY&code_challenge=ETG1ldW5cysRw-_OicoVW3G7GSIeA_-vczOEzHRnfWY&code_challenge_method=S256&prompt=login&id_token_add_organizations=true&codex_cli_simplified_flow=true"
+ }
+]

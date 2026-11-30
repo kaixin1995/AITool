@@ -8,6 +8,7 @@ package oauthcore
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -87,6 +88,40 @@ type RefreshProvider interface {
 type RefreshRefusedError struct{ Reason string }
 
 func (e *RefreshRefusedError) Error() string { return "oauth refresh refused: " + e.Reason }
+
+// IsCredentialRejection 对齐 .NET OAuthRefreshRefusedException.IsCredentialRejection：
+// 仅 400/401/403 且响应体 error（字符串或对象的 code）属于确定性凭据失效错误码。
+// 其余（5xx、其他错误码、非 JSON）不是凭据失效的证据，不得据此禁用账号。
+// 各专用厂商（Codex/Google/Kimi/xAI/设备 OAuth）刷新端点共用。
+func IsCredentialRejection(status int, body string) bool {
+	if status != 400 && status != 401 && status != 403 {
+		return false
+	}
+	var root map[string]any
+	if json.Unmarshal([]byte(body), &root) != nil || root == nil {
+		return false
+	}
+	raw, has := root["error"]
+	if !has {
+		return false
+	}
+	// error 为对象时取其 code；对象无 code → 非拒绝。
+	if obj, isObj := raw.(map[string]any); isObj {
+		raw, has = obj["code"]
+		if !has {
+			return false
+		}
+	}
+	code, isStr := raw.(string)
+	if !isStr {
+		return false
+	}
+	switch strings.ToLower(code) {
+	case "invalid_grant", "invalid_token", "refresh_token_expired", "refresh_token_revoked", "refresh_token_reused":
+		return true
+	}
+	return false
+}
 
 // KeyedLock 按键互斥锁（对齐 KeyedAsyncLock：同账号刷新/失效 single-flight，
 // 所有权转移信号量模型——同键严格串行，跨键并行）。
