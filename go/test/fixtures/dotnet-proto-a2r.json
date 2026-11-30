@@ -1,0 +1,97 @@
+[
+ {
+  "name": "a2resp_req_simple",
+  "kind": "req",
+  "client": "Anthropic",
+  "target": "Responses",
+  "model": "gpt-x",
+  "streaming": false,
+  "input": "{\"model\":\"c\",\"max_tokens\":100,\"messages\":[{\"role\":\"user\",\"content\":\"你好\"}]}",
+  "output": "{\"model\":\"gpt-x\",\"stream\":false,\"input\":[{\"type\":\"message\",\"id\":\"msg_8848be95c77e45cf83bb2756379ae792\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"\\u4F60\\u597D\"}]}],\"max_output_tokens\":100,\"store\":false}"
+ },
+ {
+  "name": "resp2a_req_simple",
+  "kind": "req",
+  "client": "Responses",
+  "target": "Anthropic",
+  "model": "claude-x",
+  "streaming": false,
+  "input": "{\"model\":\"g\",\"input\":\"你好\",\"max_output_tokens\":100}",
+  "output": "{\"model\":\"claude-x\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"\\u4F60\\u597D\"}]}],\"stream\":false,\"max_tokens\":100}"
+ },
+ {
+  "name": "resp2a_req_full",
+  "kind": "req",
+  "client": "Responses",
+  "target": "Anthropic",
+  "model": "claude-x",
+  "streaming": false,
+  "input": "{\"model\":\"g\",\"instructions\":\"系统指令\",\"reasoning\":{\"effort\":\"high\"},\"tools\":[{\"type\":\"function\",\"name\":\"get_weather\",\"description\":\"查天气\",\"parameters\":{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}},\"required\":[\"city\"]}},{\"type\":\"web_search\"}],\"tool_choice\":{\"type\":\"function\",\"name\":\"get_weather\"},\"parallel_tool_calls\":false,\"input\":[{\"type\":\"message\",\"role\":\"user\",\"content\":\"天气如何\"},{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_1\",\"name\":\"get_weather\",\"arguments\":\"{\\\"city\\\":\\\"北京\\\"}\"},{\"type\":\"function_call_output\",\"call_id\":\"call_1\",\"output\":\"晴天 25 度\"},{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"晴天\"}]},{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"谢谢\"}]}],\"max_output_tokens\":4000}",
+  "output": "{\"model\":\"claude-x\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"\\u5929\\u6C14\\u5982\\u4F55\"}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"call_1\",\"name\":\"get_weather\",\"input\":{\"city\":\"\\u5317\\u4EAC\"}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"call_1\",\"content\":\"\\u6674\\u5929 25 \\u5EA6\"}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"\\u6674\\u5929\"}]},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"\\u8C22\\u8C22\"}]}],\"stream\":false,\"max_tokens\":4000,\"system\":\"\\u7CFB\\u7EDF\\u6307\\u4EE4\",\"tools\":[{\"name\":\"get_weather\",\"description\":\"\\u67E5\\u5929\\u6C14\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}},\"required\":[\"city\"]}},{\"type\":\"web_search_20250305\",\"name\":\"web_search\"}],\"tool_choice\":{\"type\":\"tool\",\"name\":\"get_weather\",\"disable_parallel_tool_use\":true},\"output_config\":{\"effort\":\"high\"},\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":3999}}"
+ },
+ {
+  "name": "resp_a2resp_nonstream",
+  "kind": "resp",
+  "client": "Responses",
+  "target": "Anthropic",
+  "model": "gpt-x",
+  "streaming": false,
+  "inTokens": 10,
+  "cachedTokens": 0,
+  "outTokens": 3,
+  "input": "{\"content\":[{\"type\":\"text\",\"text\":\"回答\"}],\"stop_reason\":\"end_turn\",\"usage\":{\"input_tokens\":10,\"output_tokens\":3}}",
+  "output": "{\"id\":\"resp_9eba6e1a96b84aaa81fa19a52049d0fe\",\"object\":\"response\",\"created_at\":1796022304,\"status\":\"completed\",\"model\":\"\",\"output\":[{\"type\":\"message\",\"id\":\"msg_3b86d44adcf64e79bee2973ef84e5d83\",\"status\":\"completed\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"\\u56DE\\u7B54\"}]}],\"usage\":{\"input_tokens\":10,\"output_tokens\":3,\"total_tokens\":13,\"output_tokens_details\":{\"total_tokens\":3},\"input_tokens_details\":{\"cached_tokens\":0,\"cached_creation_tokens\":0}}}"
+ },
+ {
+  "name": "resp_a2resp_full",
+  "kind": "resp",
+  "client": "Responses",
+  "target": "Anthropic",
+  "model": "gpt-x",
+  "streaming": false,
+  "inTokens": 0,
+  "cachedTokens": 0,
+  "outTokens": 0,
+  "input": "{\"id\":\"msg_abc123\",\"model\":\"claude-3\",\"content\":[{\"type\":\"text\",\"text\":\"部分回答\"}],\"stop_reason\":\"max_tokens\",\"usage\":{\"input_tokens\":100,\"cache_read_input_tokens\":45,\"cache_creation_input_tokens\":5,\"output_tokens\":8}}",
+  "output": "{\"id\":\"resp_msg_abc123\",\"object\":\"response\",\"created_at\":1796022304,\"status\":\"incomplete\",\"model\":\"claude-3\",\"output\":[{\"type\":\"message\",\"id\":\"msg_204670bc05044f92a829e4311001a3a0\",\"status\":\"completed\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"\\u90E8\\u5206\\u56DE\\u7B54\"}]}],\"usage\":{\"input_tokens\":150,\"output_tokens\":8,\"total_tokens\":158,\"output_tokens_details\":{\"total_tokens\":8},\"input_tokens_details\":{\"cached_tokens\":45,\"cached_creation_tokens\":5}},\"incomplete_details\":{\"reason\":\"max_output_tokens\"}}"
+ },
+ {
+  "name": "resp_a2resp_thinking",
+  "kind": "resp",
+  "client": "Responses",
+  "target": "Anthropic",
+  "model": "gpt-x",
+  "streaming": false,
+  "inTokens": 10,
+  "cachedTokens": 0,
+  "outTokens": 3,
+  "input": "{\"model\":\"claude-3\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"内部思考\",\"signature\":\"sig-abc123\"},{\"type\":\"text\",\"text\":\"答案\"}],\"stop_reason\":\"end_turn\",\"usage\":{\"input_tokens\":10,\"output_tokens\":3}}",
+  "output": "{\"id\":\"resp_8abc033d8e5f4b6688d4bccf627b2925\",\"object\":\"response\",\"created_at\":1796022304,\"status\":\"completed\",\"model\":\"claude-3\",\"output\":[{\"type\":\"reasoning\",\"id\":\"rs_8c1abdb351784821aeecde4bf0b5077c\",\"status\":\"completed\",\"summary\":[{\"type\":\"summary_text\",\"text\":\"\\u5185\\u90E8\\u601D\\u8003\"}],\"encrypted_content\":\"aitool-anthropic-thinking-v1:eyJ0aGlua2luZyI6Ilx1NTE4NVx1OTBFOFx1NjAxRFx1ODAwMyIsInNpZ25hdHVyZSI6InNpZy1hYmMxMjMifQ==\"},{\"type\":\"message\",\"id\":\"msg_bc008c2ad9ae4760b110c9f6e80b9e62\",\"status\":\"completed\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"\\u7B54\\u6848\"}]}],\"usage\":{\"input_tokens\":10,\"output_tokens\":3,\"total_tokens\":13,\"output_tokens_details\":{\"total_tokens\":3},\"input_tokens_details\":{\"cached_tokens\":0,\"cached_creation_tokens\":0}}}"
+ },
+ {
+  "name": "resp_resp2a_nonstream",
+  "kind": "resp",
+  "client": "Anthropic",
+  "target": "Responses",
+  "model": "claude-x",
+  "streaming": false,
+  "inTokens": 10,
+  "cachedTokens": 0,
+  "outTokens": 3,
+  "input": "{\"id\":\"resp_up1\",\"object\":\"response\",\"created_at\":1796021183,\"status\":\"completed\",\"model\":\"gpt-x\",\"output\":[{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"回答\"}]},{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_1\",\"name\":\"get_weather\",\"arguments\":\"{\\\"city\\\":\\\"北京\\\"}\"}],\"usage\":{\"input_tokens\":110,\"output_tokens\":8,\"total_tokens\":118}}",
+  "output": "{\"id\":\"resp_up1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"gpt-x\",\"content\":[{\"type\":\"text\",\"text\":\"\\u56DE\\u7B54\"},{\"type\":\"tool_use\",\"id\":\"call_1\",\"name\":\"get_weather\",\"input\":{\"city\":\"\\u5317\\u4EAC\"}}],\"stop_reason\":\"tool_use\",\"stop_sequence\":null,\"usage\":{\"input_tokens\":110,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0,\"output_tokens\":8}}"
+ },
+ {
+  "name": "resp_resp2a_thinking",
+  "kind": "resp",
+  "client": "Anthropic",
+  "target": "Responses",
+  "model": "claude-x",
+  "streaming": false,
+  "inTokens": 10,
+  "cachedTokens": 0,
+  "outTokens": 3,
+  "input": "{\"id\":\"resp_think1\",\"object\":\"response\",\"created_at\":1796021183,\"status\":\"completed\",\"model\":\"gpt-x\",\"output\":[{\"type\":\"reasoning\",\"id\":\"rs_1\",\"status\":\"completed\",\"summary\":[],\"encrypted_content\":\"aitool-anthropic-thinking-v1:eyJ0aGlua2luZyI6Ilx1NTE4NVx1OTBFOFx1NjAxRFx1ODAwMyIsInNpZ25hdHVyZSI6InNpZy1hYmMxMjMifQ==\"},{\"type\":\"reasoning\",\"id\":\"rs_2\",\"status\":\"completed\",\"summary\":[],\"encrypted_content\":\"aitool-anthropic-redacted-v1:eyJ0eXBlIjoicmVkYWN0ZWRfdGhpbmtpbmciLCJkYXRhIjoiZW5jcnlwdGVkLWJsb2ItYmFzZTY0In0=\"},{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"\\u7B54\\u6848\\u6B63\\u6587\"}]}],\"usage\":{\"input_tokens\":100,\"output_tokens\":20,\"total_tokens\":120}}",
+  "output": "{\"id\":\"resp_think1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"gpt-x\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"\\u5185\\u90E8\\u601D\\u8003\",\"signature\":\"sig-abc123\"},{\"type\":\"redacted_thinking\",\"data\":\"encrypted-blob-base64\"},{\"type\":\"text\",\"text\":\"\\u7B54\\u6848\\u6B63\\u6587\"}],\"stop_reason\":\"end_turn\",\"stop_sequence\":null,\"usage\":{\"input_tokens\":100,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0,\"output_tokens\":20}}"
+ }
+]
