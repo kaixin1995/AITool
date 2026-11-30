@@ -639,13 +639,14 @@ func writeJSON(w http.ResponseWriter, status int, body any) {
 }
 
 func okData(w http.ResponseWriter, data any) {
-	writeJSON(w, http.StatusOK, domain.APIResponse[any]{Success: true, Data: data})
+	writeJSON(w, http.StatusOK, domain.OK[any](data))
 }
 
 func okMsg(w http.ResponseWriter, data any, message string) {
-	writeJSON(w, http.StatusOK, domain.APIResponse[any]{Success: true, Data: data, Message: message})
+	writeJSON(w, http.StatusOK, domain.OK[any](data, message))
 }
 
 func fail(w http.ResponseWriter, status int, message, code string) {
-	writeJSON(w, status, domain.APIResponse[any]{Success: false, Data: nil, Message: message, ErrorCode: code})
+	// .NET 的失败响应是非泛型 ApiResponse.Fail(...)：没有 data 键。
+	writeJSON(w, status, domain.Failure(message, code))
 }

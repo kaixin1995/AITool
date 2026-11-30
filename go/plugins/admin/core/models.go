@@ -1,15 +1,10 @@
 package core
 
-// G2.2 模型库管理（/api/admin/models）：CRUD/映射/并发/厂商目录/价格表。
-// 厂商目录与价格表存本地 JSON（对齐 .NET model-vendor-catalog.json /
-// model-pricing.json；热刷新语义）。source-fetch/ai-plan/ai-query 为 Phase 9
-//（ModelPriceSourceService/AiAssistantService）占位。
+// G2.2 模型库管理（/api/admin/models）：CRUD/映射/并发。厂商目录、价格表与列表分组见 models_catalog.go；
+// source-fetch/ai-plan/ai-query 为 Phase 9（ModelPriceSourceService/AiAssistantService）占位。
 
 import (
-	"encoding/json"
 	"net/http"
-	"os"
-	"sort"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
@@ -37,150 +32,6 @@ func (p *Plugin) mountModels(r chi.Router) {
 	r.Delete("/{id}/mappings/{mappingId}", p.deleteModelMapping)
 	r.Put("/mappings/{mappingId}", p.updateModelMapping)
 	r.Put("/mappings/{mappingId}/concurrency", p.updateMappingConcurrency)
-}
-
-// modelListItemDto 前端 ModelListItem（siteCount = 启用映射数）。
-func (p *Plugin) listModels(w http.ResponseWriter, r *http.Request) {
-	var models []domain.ModelLibraryItem
-	if err := storage.QueryAll(r.Context(), p.d.Reader, &models, `1=1`); err != nil {
-		fail(w, 500, err.Error(), domain.ErrInternal)
-		return
-	}
-	var mappings []domain.SiteModelMapping
-	if err := storage.QueryAll(r.Context(), p.d.Reader, &mappings, `IsEnabled = 1`); err != nil {
-		fail(w, 500, err.Error(), domain.ErrInternal)
-		return
-	}
-	countByModel := map[string]int{}
-	for _, m := range mappings {
-		countByModel[m.ModelLibraryItemId]++
-	}
-	catalog := p.loadVendorCatalog()
-	type groupOut struct {
-		VendorName       string           `json:"vendorName"`
-		IconSvgBody      string           `json:"iconSvgBody"`
-		HeaderBackground string           `json:"headerBackground"`
-		Models           []map[string]any `json:"models"`
-	}
-	groups := map[string]*groupOut{}
-	var order []string
-	unmatched := []*groupOut{}
-	for i := range models {
-		m := models[i]
-		vendor := matchVendor(catalog, m.ModelName)
-		g := groups[vendor]
-		if g == nil {
-			g = &groupOut{VendorName: vendor}
-			if v := catalogVendor(catalog, vendor); v != nil {
-				g.IconSvgBody = v.IconSvgBody
-				g.HeaderBackground = v.HeaderBackground
-			}
-			groups[vendor] = g
-			order = append(order, vendor)
-			_ = unmatched
-		}
-		g.Models = append(g.Models, map[string]any{
-			"id": m.Id, "modelName": m.ModelName, "displayName": m.DisplayName,
-			"isEnabled": m.IsEnabled, "overrideReasoningEffort": m.OverrideReasoningEffort,
-			"compatibilityProfileId": m.CompatibilityProfileId,
-			"siteCount":              countByModel[m.Id],
-		})
-	}
-	sort.SliceStable(order, func(i, j int) bool { return order[i] < order[j] })
-	out := make([]groupOut, 0, len(order))
-	for _, v := range order {
-		out = append(out, *groups[v])
-	}
-	ok(w, map[string]any{"vendorGroups": out}, "")
-}
-
-type vendorCatalogFile struct {
-	Vendors []struct {
-		VendorName       string `json:"vendorName"`
-		IconSvgBody      string `json:"iconSvgBody"`
-		HeaderBackground string `json:"headerBackground"`
-		SortOrder        int    `json:"sortOrder"`
-	} `json:"vendors"`
-	Rules []struct {
-		VendorName string `json:"vendorName"`
-		MatchType  string `json:"matchType"`
-		Pattern    string `json:"pattern"`
-		Priority   int    `json:"priority"`
-	} `json:"rules"`
-}
-
-func (p *Plugin) vendorCatalogPath() string { return "model-vendor-catalog.json" }
-
-func (p *Plugin) loadVendorCatalog() *vendorCatalogFile {
-	data, err := os.ReadFile(p.vendorCatalogPath())
-	if err != nil {
-		return &vendorCatalogFile{}
-	}
-	var c vendorCatalogFile
-	if json.Unmarshal(data, &c) != nil {
-		return &vendorCatalogFile{}
-	}
-	return &c
-}
-
-func catalogVendor(c *vendorCatalogFile, name string) *struct {
-	VendorName       string `json:"vendorName"`
-	IconSvgBody      string `json:"iconSvgBody"`
-	HeaderBackground string `json:"headerBackground"`
-	SortOrder        int    `json:"sortOrder"`
-} {
-	for i := range c.Vendors {
-		if c.Vendors[i].VendorName == name {
-			return &c.Vendors[i]
-		}
-	}
-	return nil
-}
-
-// matchVendor 厂商正则/前缀匹配（Priority 小者先；无匹配 → 模型名首段）。
-func matchVendor(c *vendorCatalogFile, modelName string) string {
-	for _, rule := range c.Rules {
-		switch strings.ToLower(rule.MatchType) {
-		case "prefix":
-			if strings.HasPrefix(strings.ToLower(modelName), strings.ToLower(rule.Pattern)) {
-				return rule.VendorName
-			}
-		case "regex", "contains":
-			// contains 简化实现（regex 引擎在 Phase 9 目录服务重构时统一）
-			if strings.Contains(strings.ToLower(modelName), strings.ToLower(strings.Trim(rule.Pattern, "^$.*"))) {
-				return rule.VendorName
-			}
-		}
-	}
-	if i := strings.Index(modelName, "/"); i > 0 {
-		return modelName[:i]
-	}
-	if i := strings.Index(modelName, "-"); i > 0 {
-		return modelName[:i]
-	}
-	return modelName
-}
-
-func (p *Plugin) getVendorCatalog(w http.ResponseWriter, r *http.Request) {
-	c := p.loadVendorCatalog()
-	ok(w, c, "")
-}
-
-func (p *Plugin) saveVendorCatalog(w http.ResponseWriter, r *http.Request) {
-	var in vendorCatalogFile
-	if !readBody(w, r, &in) {
-		return
-	}
-	data, err := json.MarshalIndent(in, "", "  ")
-	if err != nil {
-		fail(w, 500, err.Error(), domain.ErrInternal)
-		return
-	}
-	if err := atomicWriteJSON(p.vendorCatalogPath(), data); err != nil {
-		fail(w, 500, err.Error(), domain.ErrInternal)
-		return
-	}
-	ok(w, nil, "已保存")
 }
 
 // ---- 模型 CRUD ----
@@ -512,41 +363,6 @@ func (p *Plugin) deleteModelMapping(w http.ResponseWriter, r *http.Request) {
 	ok(w, nil, "已删除")
 }
 
-// ---- 价格表（本地 JSON 直存直取） ----
-
-func (p *Plugin) pricingPath() string { return "model-pricing.json" }
-
-func (p *Plugin) getModelPricing(w http.ResponseWriter, r *http.Request) {
-	data, err := os.ReadFile(p.pricingPath())
-	if err != nil {
-		ok(w, map[string]any{"usdToCny": 7.2, "models": []any{}}, "")
-		return
-	}
-	var raw map[string]any
-	if json.Unmarshal(data, &raw) != nil {
-		fail(w, 500, "价格表损坏", domain.ErrInternal)
-		return
-	}
-	ok(w, raw, "")
-}
-
-func (p *Plugin) saveModelPricing(w http.ResponseWriter, r *http.Request) {
-	var in map[string]any
-	if !readBody(w, r, &in) {
-		return
-	}
-	data, err := json.MarshalIndent(in, "", "  ")
-	if err != nil {
-		fail(w, 500, err.Error(), domain.ErrInternal)
-		return
-	}
-	if err := atomicWriteJSON(p.pricingPath(), data); err != nil {
-		fail(w, 500, err.Error(), domain.ErrInternal)
-		return
-	}
-	ok(w, nil, "已保存")
-}
-
 // ---- 价格源/AI 查价（Phase 9 接入 AiAssistantService/ModelPriceSourceService） ----
 
 func (p *Plugin) pricingSourceFetch(w http.ResponseWriter, r *http.Request) {
@@ -568,12 +384,4 @@ func orDefault(v, def string) string {
 		return def
 	}
 	return v
-}
-
-func atomicWriteJSON(path string, data []byte) error {
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
 }

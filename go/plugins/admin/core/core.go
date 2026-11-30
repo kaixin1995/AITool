@@ -11,12 +11,15 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 
 	"github.com/go-chi/chi/v5"
 
 	"github.com/kaixin1995/AITool/go/internal/domain"
 	"github.com/kaixin1995/AITool/go/internal/metadata"
+	"github.com/kaixin1995/AITool/go/internal/pricing"
 	"github.com/kaixin1995/AITool/go/internal/storage"
+	"github.com/kaixin1995/AITool/go/internal/vendorcatalog"
 	"github.com/kaixin1995/AITool/go/pkg/pluginsdk"
 )
 
@@ -28,6 +31,10 @@ type Deps struct {
 	Bus    busIface
 	// OnOAuthFeatureToggle OAuth 总开关变化回调（开关↔插件状态双向同步，G2.4）。
 	OnOAuthFeatureToggle func(enabled bool)
+	// Pricing 模型价格服务（nil = 以工作目录 + 内嵌模板懒创建）。
+	Pricing *pricing.Service
+	// VendorCatalog 模型厂商目录服务（nil = 以工作目录 + 内嵌模板懒创建）。
+	VendorCatalog *vendorcatalog.Service
 }
 
 type busIface interface {
@@ -36,7 +43,11 @@ type busIface interface {
 
 // Plugin 管理核心插件。
 type Plugin struct {
-	d Deps
+	d           Deps
+	pricingOnce sync.Once
+	pricingLazy *pricing.Service
+	vendorOnce  sync.Once
+	vendorLazy  *vendorcatalog.Service
 }
 
 func New(d Deps) *Plugin { return &Plugin{d: d} }
@@ -77,11 +88,12 @@ func writeJSON(w http.ResponseWriter, status int, body any) {
 }
 
 func ok(w http.ResponseWriter, data any, message string) {
-	writeJSON(w, http.StatusOK, domain.APIResponse[any]{Success: true, Data: data, Message: message})
+	writeJSON(w, http.StatusOK, domain.OK[any](data, message))
 }
 
 func fail(w http.ResponseWriter, status int, message, code string) {
-	writeJSON(w, status, domain.APIResponse[any]{Success: false, Data: nil, Message: message, ErrorCode: code})
+	// .NET 的失败响应是非泛型 ApiResponse.Fail(...)：没有 data 键。
+	writeJSON(w, status, domain.Failure(message, code))
 }
 
 func readBody(w http.ResponseWriter, r *http.Request, dest any) bool {
