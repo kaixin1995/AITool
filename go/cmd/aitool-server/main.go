@@ -1,0 +1,95 @@
+// aitool-server 宿主外壳：配置加载、微内核装配、SPA 托管、优雅停机。
+// Build Tags：
+//   默认（full）           —— 全功能 100% 复刻版
+//   -tags minimal_gateway  —— 仅核心网关 + 基础管理插件（Phase 2 起生效）
+//   -tags embed_frontend   —— go:embed 打包 wwwroot 单文件部署（发布脚本注入）
+//   -tags wasm_plugins     —— wazero Tier 3B 插件桥（默认 0 字节）
+package main
+
+import (
+	"time"
+	"context"
+	"flag"
+	"fmt"
+	"os"
+	"os/signal"
+	"path/filepath"
+
+	"github.com/kaixin1995/AITool/go/internal/config"
+	"github.com/kaixin1995/AITool/go/internal/kernel"
+	"github.com/kaixin1995/AITool/go/internal/logging"
+	"github.com/kaixin1995/AITool/go/internal/metrics"
+	"github.com/kaixin1995/AITool/go/internal/web"
+)
+
+func main() {
+	configPath := flag.String("config", "appsettings.json", "配置文件路径")
+	wwwroot := flag.String("wwwroot", "wwwroot", "前端静态资源目录")
+	port := flag.Int("port", 0, "覆盖监听端口（优先于配置/环境变量）")
+	flag.Parse()
+
+	// 可执行目录兜底：发布形态下配置与 wwwroot 随二进制同目录
+	exeDir := ""
+	if p, err := os.Executable(); err == nil {
+		exeDir = filepath.Dir(p)
+	}
+	resolvePath := func(p string) string {
+		if filepath.IsAbs(p) || p == "" {
+			return p
+		}
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
+		if exeDir != "" {
+			cand := filepath.Join(exeDir, p)
+			if _, err := os.Stat(cand); err == nil {
+				return cand
+			}
+		}
+		return p
+	}
+
+	cfg, err := config.Load(resolvePath(*configPath))
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "配置加载失败: %v\n", err)
+		os.Exit(1)
+	}
+	if *port > 0 {
+		cfg.Server.Port = *port
+	}
+
+	logger := logging.New(resolvePath(cfg.Logging.Dir), cfg.Logging.Level)
+	config.ApplyMemoryGuard(cfg, logger)
+
+	gauge := metrics.NewGauge(timeNowMillis())
+	idleCancel := config.StartIdleReleaser(context.Background(), cfg, gauge, logger)
+	defer idleCancel()
+
+	k := kernel.New(kernel.Options{Logger: logger})
+	defer k.Shutdown(context.Background())
+
+	web.SetAppVersion(config.Version, config.BuildTime)
+	srv := &web.Server{Kernel: k, WWWRoot: resolvePath(*wwwroot)}
+
+	if web.WWWRootExists(srv.WWWRoot) {
+		logger.Info("宿主: SPA 静态资源已挂载", "wwwroot", srv.WWWRoot)
+	} else {
+		logger.Warn("宿主: 未找到 wwwroot/index.html，仅提供 API", "wwwroot", srv.WWWRoot)
+	}
+
+	// Phase 1 起：在此装配各内置插件（storage/crypto/auth/admin/...）。
+	// Phase 0 仅内核 + 控制面。
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	addr := cfg.ListenAddr()
+	logger.Info("宿主: 启动", "addr", addr, "version", config.Version, "buildTime", config.BuildTime)
+	if err := srv.ListenAndServe(ctx, addr); err != nil {
+		logger.Error("宿主: HTTP 服务异常退出", "error", err)
+		k.Shutdown(context.Background())
+		os.Exit(1)
+	}
+	logger.Info("宿主: 已优雅退出")
+}
+
+func timeNowMillis() int64 { return time.Now().UnixMilli() }

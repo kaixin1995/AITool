@@ -22,7 +22,7 @@ export default defineConfig({
     }
   },
   build: {
-    outDir: '../src/AITool.Web/wwwroot',
+    outDir: '../go/wwwroot',
     emptyOutDir: true,
     sourcemap: false
   },

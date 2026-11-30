@@ -77,7 +77,7 @@ func (h *flagHook) OnRequestReceived(ctx context.Context, hc *pluginsdk.HookCont
 
 func newTestKernel(t *testing.T) *Kernel {
 	t.Helper()
-	k := New(Options{Logger: discardLogger()})
+	k := New(Options{Logger: discardLogger(), Guard: PassthroughGuard()})
 	t.Cleanup(func() { k.Shutdown(context.Background()) })
 	return k
 }
@@ -379,17 +379,14 @@ func TestRouterRebuildAddsRemovesAdminMounts(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 守卫白名单外 401
+	// 内核测试用透传守卫：激活后端点可达 200（401 语义由 web 层 parity 测试锁定）
 	rec := httptest.NewRecorder()
 	k.Router().ServeHTTP(rec, httptest.NewRequest("GET", "/api/admin/mod/ping", nil))
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("受守卫路由应 401, got %d", rec.Code)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("激活后端点应 200（透传守卫）, got %d", rec.Code)
 	}
-	// 白名单路径放行（/api/auth/status 占位宿主尚未挂载 → 404，但绝不是 401）
-	rec = httptest.NewRecorder()
-	k.Router().ServeHTTP(rec, httptest.NewRequest("GET", "/api/auth/status", nil))
-	if rec.Code == http.StatusUnauthorized {
-		t.Fatal("白名单路径不应 401")
+	if hits.Load() != 1 {
+		t.Fatal("端点未被真正执行")
 	}
 
 	// 停用插件 → 路由整体消失（404 而非 200）
@@ -417,13 +414,13 @@ func TestControlPlaneEnableDisableReloadConfig(t *testing.T) {
 	p := &testPlugin{id: "ctl", enabled: true}
 	_ = k.Register(p)
 
-	// list
+	// list（透传守卫下经完整路由可达；401 语义在 parity 层用默认守卫锁定）
 	rec := httptest.NewRecorder()
 	k.Router().ServeHTTP(rec, httptest.NewRequest("GET", "/api/admin/plugins/", nil))
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatal("控制面应受守卫保护")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("透传守卫下控制面应 200, got %d", rec.Code)
 	}
-	// 直接经控制面 router 测试（守卫已在别处覆盖）
+	// 直接经控制面 router 测试
 	rec = httptest.NewRecorder()
 	k.controlPlaneRouter().ServeHTTP(rec, httptest.NewRequest("GET", "/", nil))
 	var list struct {
@@ -529,3 +526,25 @@ func (d discardHandler) WithAttrs([]slog.Attr) slog.Handler      { return d }
 func (d discardHandler) WithGroup(string) slog.Handler           { return d }
 
 func newBytesReader(b []byte) io.Reader { return bytes.NewReader(b) }
+
+// 默认占位守卫语义（对齐 .NET：未认证 /api/admin/* 一律 401，先于 404；
+// 未知管理路径也不得绕过守卫）。
+func TestDefaultStubGuardBlocksAdminNamespace(t *testing.T) {
+	k := New(Options{Logger: discardLogger()}) // 默认守卫
+	t.Cleanup(func() { k.Shutdown(context.Background()) })
+	rec := httptest.NewRecorder()
+	k.Router().ServeHTTP(rec, httptest.NewRequest("GET", "/api/admin/plugins", nil))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("默认守卫应 401, got %d", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	k.Router().ServeHTTP(rec, httptest.NewRequest("GET", "/api/admin/ghost/unknown", nil))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("未知管理路径也应 401（守卫先于 404）, got %d", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	k.Router().ServeHTTP(rec, httptest.NewRequest("GET", "/health", nil))
+	if rec.Code != 200 {
+		t.Fatalf("/health 应 200, got %d", rec.Code)
+	}
+}

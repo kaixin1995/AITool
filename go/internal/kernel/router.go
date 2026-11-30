@@ -2,6 +2,7 @@ package kernel
 
 import (
 	"net/http"
+	"strings"
 	"sync/atomic"
 
 	"github.com/go-chi/chi/v5"
@@ -12,6 +13,11 @@ import (
 // GuardFunc /api 守卫中间件签名（宿主注入 JWT 校验；Phase 0 为占位 401）。
 // next 表示通过校验后的处理链。
 type GuardFunc func(next http.Handler) http.Handler
+
+// PassthroughGuard 透传守卫：内核级路由生命周期测试用（401 语义由 web 层测试锁定）。
+func PassthroughGuard() GuardFunc {
+	return func(next http.Handler) http.Handler { return next }
+}
 
 // UnauthenticatedGuard Phase 0 占位守卫：除白名单外全部 401 JSON
 // （对齐 .NET：{success:false, message, errorCode:"unauthenticated"}）。
@@ -26,11 +32,21 @@ func UnauthenticatedGuard(whitelist []string) GuardFunc {
 				next.ServeHTTP(w, r)
 				return
 			}
-			w.Header().Set("Content-Type", "application/json; charset=utf-8")
-			w.WriteHeader(http.StatusUnauthorized)
-			_, _ = w.Write([]byte(`{"success":false,"data":null,"message":"未认证","errorCode":"unauthenticated"}`))
+			writeUnauthorized(w)
 		})
 	}
+}
+
+func writeUnauthorized(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(http.StatusUnauthorized)
+	_, _ = w.Write([]byte(`{"success":false,"data":null,"message":"未认证","errorCode":"unauthenticated"}`))
+}
+
+func writeNotFoundJSON(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(http.StatusNotFound)
+	_, _ = w.Write([]byte(`{"success":false,"data":null,"message":"接口不存在","errorCode":"not_found"}`))
 }
 
 // ApiAuthWhitelist /api 守卫匿名白名单（与 .NET Program.cs 口径一致）。
@@ -124,6 +140,18 @@ func (k *Kernel) rebuildRouter() {
 			}
 		}
 	}
+
+	// 5) NotFound 兜底：/api/admin 未知路径同样先过守卫（对齐 .NET「认证中间件先于
+	// 路由匹配」，杜绝未知管理路径绕过守卫；透传守卫下表现为 JSON 404）。
+	root.NotFound(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/admin/") || r.URL.Path == "/api/admin" {
+			k.guard(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				writeNotFoundJSON(w)
+			})).ServeHTTP(w, r)
+			return
+		}
+		writeNotFoundJSON(w)
+	})
 
 	k.router.Store(root)
 }

@@ -1,0 +1,1067 @@
+[
+  {
+    "verb": "GET",
+    "path": "/api/admin/access-keys/{keyId}/plain",
+    "file": "AccessKeysApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/access-keys/create",
+    "file": "AccessKeysApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/access-keys/toggle/{keyId}",
+    "file": "AccessKeysApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/access-keys/delete/{keyId}",
+    "file": "AccessKeysApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/access-keys/update-routes/{keyId}",
+    "file": "AccessKeysApiController.cs"
+  },
+  {
+    "verb": "GET",
+    "path": "/api/admin/oauth/network-policies/capabilities",
+    "file": "AccountNetworkPoliciesApiController.cs"
+  },
+  {
+    "verb": "GET",
+    "path": "/api/admin/oauth/network-policies/proxy-options",
+    "file": "AccountNetworkPoliciesApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/oauth/network-policies/summary",
+    "file": "AccountNetworkPoliciesApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/oauth/network-policies/batch",
+    "file": "AccountNetworkPoliciesApiController.cs"
+  },
+  {
+    "verb": "GET",
+    "path": "/api/admin/account-pools/sync-status",
+    "file": "AccountPoolsApiController.cs"
+  },
+  {
+    "verb": "GET",
+    "path": "/api/admin/account-pools/candidates",
+    "file": "AccountPoolsApiController.cs"
+  },
+  {
+    "verb": "PUT",
+    "path": "/api/admin/account-pools/{id}/members",
+    "file": "AccountPoolsApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/account-pools/{id}/sync",
+    "file": "AccountPoolsApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/account-pools/{id}/claim-legacy-entry",
+    "file": "AccountPoolsApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/account-pools/models-preview",
+    "file": "AccountPoolsApiController.cs"
+  },
+  {
+    "verb": "PUT",
+    "path": "/api/admin/account-pools/{id}/models",
+    "file": "AccountPoolsApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/account-pools/sync-all",
+    "file": "AccountPoolsApiController.cs"
+  },
+  {
+    "verb": "DELETE",
+    "path": "/api/admin/account-pools/{id}",
+    "file": "AccountPoolsApiController.cs"
+  },
+  {
+    "verb": "GET",
+    "path": "/api/admin/analytics/options",
+    "file": "AnalyticsApiController.cs"
+  },
+  {
+    "verb": "GET",
+    "path": "/api/admin/analytics/dashboard",
+    "file": "AnalyticsApiController.cs"
+  },
+  {
+    "verb": "GET",
+    "path": "/api/auth/status",
+    "file": "AuthApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/auth/login",
+    "file": "AuthApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/auth/refresh",
+    "file": "AuthApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/auth/logout",
+    "file": "AuthApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/auth/setup",
+    "file": "AuthApiController.cs"
+  },
+  {
+    "verb": "GET",
+    "path": "/api/admin/chat/models",
+    "file": "ChatApiController.cs"
+  },
+  {
+    "verb": "GET",
+    "path": "/api/admin/chat/targets",
+    "file": "ChatApiController.cs"
+  },
+  {
+    "verb": "GET",
+    "path": "/api/admin/chat/models/{modelId}/targets",
+    "file": "ChatApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/chat/send",
+    "file": "ChatApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/chat/send-stream",
+    "file": "ChatApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/oauth/start-oauth",
+    "file": "CodexApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/oauth/complete-oauth",
+    "file": "CodexApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/oauth/import-credential",
+    "file": "CodexApiController.cs"
+  },
+  {
+    "verb": "GET",
+    "path": "/api/admin/oauth/accounts",
+    "file": "CodexApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/oauth/accounts/{id}/refresh-quota",
+    "file": "CodexApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/oauth/accounts/{id}/reset-quota",
+    "file": "CodexApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/oauth/accounts/{id}/toggle",
+    "file": "CodexApiController.cs"
+  },
+  {
+    "verb": "DELETE",
+    "path": "/api/admin/oauth/accounts/{id}",
+    "file": "CodexApiController.cs"
+  },
+  {
+    "verb": "PUT",
+    "path": "/api/admin/oauth/accounts/{id}",
+    "file": "CodexApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/oauth/accounts/{id}/refresh-token",
+    "file": "CodexApiController.cs"
+  },
+  {
+    "verb": "GET",
+    "path": "/api/admin/oauth/accounts/{id}/fetch-models",
+    "file": "CodexApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/oauth/accounts/{id}/import-selected-models",
+    "file": "CodexApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/oauth/accounts/batch-apply-models",
+    "file": "CodexApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/oauth/inspection/run",
+    "file": "CodexApiController.cs"
+  },
+  {
+    "verb": "GET",
+    "path": "/api/admin/oauth/inspection/status",
+    "file": "CodexApiController.cs"
+  },
+  {
+    "verb": "GET",
+    "path": "/api/admin/oauth/inspection/last-run",
+    "file": "CodexApiController.cs"
+  },
+  {
+    "verb": "GET",
+    "path": "/api/admin/oauth/inspection/logs",
+    "file": "CodexApiController.cs"
+  },
+  {
+    "verb": "GET",
+    "path": "/api/admin/oauth/accounts/{id}/reset-credits",
+    "file": "CodexApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/oauth/accounts/{id}/consume-reset-credit",
+    "file": "CodexApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/oauth/accounts/export-credentials",
+    "file": "CodexApiController.cs"
+  },
+  {
+    "verb": "GET",
+    "path": "/api/admin/oauth/accounts/{id}/quota-periods",
+    "file": "CodexApiController.cs"
+  },
+  {
+    "verb": "GET",
+    "path": "/api/admin/oauth/accounts/{id}/quota-usage",
+    "file": "CodexApiController.cs"
+  },
+  {
+    "verb": "GET",
+    "path": "/api/admin/compatibility-profiles/{id}",
+    "file": "CompatibilityProfilesApiController.cs"
+  },
+  {
+    "verb": "PUT",
+    "path": "/api/admin/compatibility-profiles/{id}",
+    "file": "CompatibilityProfilesApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/compatibility-profiles/{id}/toggle",
+    "file": "CompatibilityProfilesApiController.cs"
+  },
+  {
+    "verb": "DELETE",
+    "path": "/api/admin/compatibility-profiles/{id}",
+    "file": "CompatibilityProfilesApiController.cs"
+  },
+  {
+    "verb": "GET",
+    "path": "/api/admin/dashboard/stats",
+    "file": "DashboardApiController.cs"
+  },
+  {
+    "verb": "GET",
+    "path": "/api/admin/detection/matrix",
+    "file": "DetectionApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/detection/probe/{mappingId}",
+    "file": "DetectionApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/detection/probe-model/{modelId}",
+    "file": "DetectionApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/detection/probe-all",
+    "file": "DetectionApiController.cs"
+  },
+  {
+    "verb": "GET",
+    "path": "/api/admin/detection/progress/{taskId}",
+    "file": "DetectionApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/detection-tasks/{id}/toggle",
+    "file": "DetectionTasksApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/detection-tasks/{id}/execute",
+    "file": "DetectionTasksApiController.cs"
+  },
+  {
+    "verb": "DELETE",
+    "path": "/api/admin/detection-tasks/{id}",
+    "file": "DetectionTasksApiController.cs"
+  },
+  {
+    "verb": "GET",
+    "path": "/api/admin/developer/invocations/init",
+    "file": "DeveloperInvocationsApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/developer/invocations/protocol-diagnostics",
+    "file": "DeveloperInvocationsApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/developer/invocations/ai-diagnose",
+    "file": "DeveloperInvocationsApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/developer/invocations/auto-diagnose-loop",
+    "file": "DeveloperInvocationsApiController.cs"
+  },
+  {
+    "verb": "GET",
+    "path": "/api/admin/developer/invocations/list",
+    "file": "DeveloperInvocationsApiController.cs"
+  },
+  {
+    "verb": "GET",
+    "path": "/api/admin/developer/invocations/{traceId}",
+    "file": "DeveloperInvocationsApiController.cs"
+  },
+  {
+    "verb": "GET",
+    "path": "/api/admin/developer/invocations/concurrency",
+    "file": "DeveloperInvocationsApiController.cs"
+  },
+  {
+    "verb": "GET",
+    "path": "/api/admin/developer/invocations/circuit-breaker",
+    "file": "DeveloperInvocationsApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/developer/invocations/circuit-breaker/{circuitKey}/reset",
+    "file": "DeveloperInvocationsApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/developer/invocations/circuit-breaker/reset-all",
+    "file": "DeveloperInvocationsApiController.cs"
+  },
+  {
+    "verb": "GET",
+    "path": "/api/admin/developer/invocations/diagnostic-sampling",
+    "file": "DeveloperInvocationsApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/developer/invocations/diagnostic-sampling/enable",
+    "file": "DeveloperInvocationsApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/developer/invocations/diagnostic-sampling/disable",
+    "file": "DeveloperInvocationsApiController.cs"
+  },
+  {
+    "verb": "GET",
+    "path": "/api/admin/developer/invocations/diagnostic-config",
+    "file": "DeveloperInvocationsApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/developer/invocations/diagnostic-config",
+    "file": "DeveloperInvocationsApiController.cs"
+  },
+  {
+    "verb": "GET",
+    "path": "/api/admin/developer/invocations/diagnostic-dumps",
+    "file": "DeveloperInvocationsApiController.cs"
+  },
+  {
+    "verb": "GET",
+    "path": "/api/admin/developer/invocations/diagnostic-dumps/{fileName}",
+    "file": "DeveloperInvocationsApiController.cs"
+  },
+  {
+    "verb": "DELETE",
+    "path": "/api/admin/developer/invocations/diagnostic-dumps",
+    "file": "DeveloperInvocationsApiController.cs"
+  },
+  {
+    "verb": "GET",
+    "path": "/api/admin/device-oauth/vendors",
+    "file": "DeviceOAuthAccountsApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/device-oauth/sign-in/start",
+    "file": "DeviceOAuthAccountsApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/device-oauth/sign-in/poll",
+    "file": "DeviceOAuthAccountsApiController.cs"
+  },
+  {
+    "verb": "GET",
+    "path": "/api/admin/device-oauth/accounts",
+    "file": "DeviceOAuthAccountsApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/device-oauth/accounts/{id}/toggle",
+    "file": "DeviceOAuthAccountsApiController.cs"
+  },
+  {
+    "verb": "PUT",
+    "path": "/api/admin/device-oauth/accounts/{id}",
+    "file": "DeviceOAuthAccountsApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/device-oauth/accounts/{id}/refresh-quota",
+    "file": "DeviceOAuthAccountsApiController.cs"
+  },
+  {
+    "verb": "GET",
+    "path": "/api/admin/device-oauth/accounts/{id}/fetch-models",
+    "file": "DeviceOAuthAccountsApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/device-oauth/accounts/{id}/import-models",
+    "file": "DeviceOAuthAccountsApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/device-oauth/accounts/batch-apply-models",
+    "file": "DeviceOAuthAccountsApiController.cs"
+  },
+  {
+    "verb": "DELETE",
+    "path": "/api/admin/device-oauth/accounts/{id}",
+    "file": "DeviceOAuthAccountsApiController.cs"
+  },
+  {
+    "verb": "GET",
+    "path": "/api/admin/gateway-enhancements/status",
+    "file": "GatewayEnhancementsApiController.cs"
+  },
+  {
+    "verb": "GET",
+    "path": "/api/admin/gateway-enhancements/budgets",
+    "file": "GatewayEnhancementsApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/google-accounts/start-oauth",
+    "file": "GoogleAccountsApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/google-accounts/complete-oauth",
+    "file": "GoogleAccountsApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/google-accounts/import-credential",
+    "file": "GoogleAccountsApiController.cs"
+  },
+  {
+    "verb": "GET",
+    "path": "/api/admin/google-accounts/accounts",
+    "file": "GoogleAccountsApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/google-accounts/accounts/{id}/refresh-quota",
+    "file": "GoogleAccountsApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/google-accounts/accounts/{id}/toggle",
+    "file": "GoogleAccountsApiController.cs"
+  },
+  {
+    "verb": "DELETE",
+    "path": "/api/admin/google-accounts/accounts/{id}",
+    "file": "GoogleAccountsApiController.cs"
+  },
+  {
+    "verb": "PUT",
+    "path": "/api/admin/google-accounts/accounts/{id}",
+    "file": "GoogleAccountsApiController.cs"
+  },
+  {
+    "verb": "GET",
+    "path": "/api/admin/google-accounts/accounts/{id}/fetch-models",
+    "file": "GoogleAccountsApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/google-accounts/accounts/{id}/import-selected-models",
+    "file": "GoogleAccountsApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/google-accounts/accounts/batch-apply-models",
+    "file": "GoogleAccountsApiController.cs"
+  },
+  {
+    "verb": "GET",
+    "path": "/api/admin/developer/header-profiles/{id}",
+    "file": "HeaderProfilesApiController.cs"
+  },
+  {
+    "verb": "PUT",
+    "path": "/api/admin/developer/header-profiles/{id}",
+    "file": "HeaderProfilesApiController.cs"
+  },
+  {
+    "verb": "DELETE",
+    "path": "/api/admin/developer/header-profiles/{id}",
+    "file": "HeaderProfilesApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/developer/header-profiles/reset-builtins",
+    "file": "HeaderProfilesApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/developer/header-profiles/preview",
+    "file": "HeaderProfilesApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/developer/header-profiles/{id}/ai-latest-version",
+    "file": "HeaderProfilesApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/kimi-accounts/start-device-flow",
+    "file": "KimiAccountsApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/kimi-accounts/poll-token",
+    "file": "KimiAccountsApiController.cs"
+  },
+  {
+    "verb": "GET",
+    "path": "/api/admin/kimi-accounts/accounts",
+    "file": "KimiAccountsApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/kimi-accounts/accounts/{id}/toggle",
+    "file": "KimiAccountsApiController.cs"
+  },
+  {
+    "verb": "PUT",
+    "path": "/api/admin/kimi-accounts/accounts/{id}",
+    "file": "KimiAccountsApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/kimi-accounts/accounts/{id}/refresh-token",
+    "file": "KimiAccountsApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/kimi-accounts/accounts/{id}/refresh-quota",
+    "file": "KimiAccountsApiController.cs"
+  },
+  {
+    "verb": "DELETE",
+    "path": "/api/admin/kimi-accounts/accounts/{id}",
+    "file": "KimiAccountsApiController.cs"
+  },
+  {
+    "verb": "GET",
+    "path": "/api/admin/kimi-accounts/accounts/{id}/fetch-models",
+    "file": "KimiAccountsApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/kimi-accounts/accounts/{id}/import-selected-models",
+    "file": "KimiAccountsApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/kimi-accounts/accounts/batch-apply-models",
+    "file": "KimiAccountsApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/kimi-accounts/import-credential",
+    "file": "KimiAccountsApiController.cs"
+  },
+  {
+    "verb": "GET",
+    "path": "/api/admin/kimi-accounts/export-credential",
+    "file": "KimiAccountsApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/model-health/{modelId}/monitor",
+    "file": "ModelHealthApiController.cs"
+  },
+  {
+    "verb": "DELETE",
+    "path": "/api/admin/model-health/{modelId}/monitor",
+    "file": "ModelHealthApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/models/clear-all",
+    "file": "ModelsApiController.cs"
+  },
+  {
+    "verb": "PUT",
+    "path": "/api/admin/models/mappings/{mappingId}",
+    "file": "ModelsApiController.cs"
+  },
+  {
+    "verb": "PUT",
+    "path": "/api/admin/models/mappings/{mappingId}/concurrency",
+    "file": "ModelsApiController.cs"
+  },
+  {
+    "verb": "GET",
+    "path": "/api/admin/models/{id}",
+    "file": "ModelsApiController.cs"
+  },
+  {
+    "verb": "PUT",
+    "path": "/api/admin/models/{id}",
+    "file": "ModelsApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/models/{id}/toggle",
+    "file": "ModelsApiController.cs"
+  },
+  {
+    "verb": "DELETE",
+    "path": "/api/admin/models/{id}",
+    "file": "ModelsApiController.cs"
+  },
+  {
+    "verb": "GET",
+    "path": "/api/admin/models/vendor-catalog",
+    "file": "ModelsApiController.cs"
+  },
+  {
+    "verb": "PUT",
+    "path": "/api/admin/models/vendor-catalog",
+    "file": "ModelsApiController.cs"
+  },
+  {
+    "verb": "GET",
+    "path": "/api/admin/models/pricing",
+    "file": "ModelsApiController.cs"
+  },
+  {
+    "verb": "PUT",
+    "path": "/api/admin/models/pricing",
+    "file": "ModelsApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/models/pricing/source-fetch",
+    "file": "ModelsApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/models/pricing/ai-plan",
+    "file": "ModelsApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/models/pricing/ai-query",
+    "file": "ModelsApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/models/{id}/mappings",
+    "file": "ModelsApiController.cs"
+  },
+  {
+    "verb": "DELETE",
+    "path": "/api/admin/models/{id}/mappings/{mappingId}",
+    "file": "ModelsApiController.cs"
+  },
+  {
+    "verb": "GET",
+    "path": "/api/admin/developer/proxy-profiles/{id}",
+    "file": "ProxyProfilesApiController.cs"
+  },
+  {
+    "verb": "PUT",
+    "path": "/api/admin/developer/proxy-profiles/{id}",
+    "file": "ProxyProfilesApiController.cs"
+  },
+  {
+    "verb": "DELETE",
+    "path": "/api/admin/developer/proxy-profiles/{id}",
+    "file": "ProxyProfilesApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/developer/proxy-profiles/test",
+    "file": "ProxyProfilesApiController.cs"
+  },
+  {
+    "verb": "GET",
+    "path": "/api/admin/route-fallback/list",
+    "file": "RouteFallbackApiController.cs"
+  },
+  {
+    "verb": "GET",
+    "path": "/api/admin/route-fallback/summary",
+    "file": "RouteFallbackApiController.cs"
+  },
+  {
+    "verb": "GET",
+    "path": "/api/admin/route-rules/entries",
+    "file": "RouteRulesApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/route-rules/entries",
+    "file": "RouteRulesApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/route-rules/entries/enabled",
+    "file": "RouteRulesApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/route-rules/entries/delete",
+    "file": "RouteRulesApiController.cs"
+  },
+  {
+    "verb": "GET",
+    "path": "/api/admin/route-rules/site-instances",
+    "file": "RouteRulesApiController.cs"
+  },
+  {
+    "verb": "GET",
+    "path": "/api/admin/route-rules/models",
+    "file": "RouteRulesApiController.cs"
+  },
+  {
+    "verb": "GET",
+    "path": "/api/admin/route-rules/discover-sites",
+    "file": "RouteRulesApiController.cs"
+  },
+  {
+    "verb": "GET",
+    "path": "/api/admin/route-rules/list",
+    "file": "RouteRulesApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/route-rules/save",
+    "file": "RouteRulesApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/route-rules/pool-queue",
+    "file": "RouteRulesApiController.cs"
+  },
+  {
+    "verb": "GET",
+    "path": "/api/admin/route-rules/reference-targets",
+    "file": "RouteRulesApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/route-rules/toggle/{ruleId}",
+    "file": "RouteRulesApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/route-rules/delete/{ruleId}",
+    "file": "RouteRulesApiController.cs"
+  },
+  {
+    "verb": "GET",
+    "path": "/api/admin/site-catalog/fetch-models/{siteId}",
+    "file": "SiteCatalogApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/site-catalog/fetch-all-models",
+    "file": "SiteCatalogApiController.cs"
+  },
+  {
+    "verb": "GET",
+    "path": "/api/admin/site-catalog/fetch-all-progress/{taskId}",
+    "file": "SiteCatalogApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/site-catalog/import-selected",
+    "file": "SiteCatalogApiController.cs"
+  },
+  {
+    "verb": "GET",
+    "path": "/api/admin/sites/quota/overview",
+    "file": "SitesApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/sites/{id}/quota/refresh",
+    "file": "SitesApiController.cs"
+  },
+  {
+    "verb": "GET",
+    "path": "/api/admin/sites/{id}",
+    "file": "SitesApiController.cs"
+  },
+  {
+    "verb": "PUT",
+    "path": "/api/admin/sites/{id}",
+    "file": "SitesApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/sites/{id}/toggle",
+    "file": "SitesApiController.cs"
+  },
+  {
+    "verb": "GET",
+    "path": "/api/admin/sites/{id}/keys",
+    "file": "SitesApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/sites/{id}/keys",
+    "file": "SitesApiController.cs"
+  },
+  {
+    "verb": "PUT",
+    "path": "/api/admin/sites/{id}/keys/{keyId}",
+    "file": "SitesApiController.cs"
+  },
+  {
+    "verb": "DELETE",
+    "path": "/api/admin/sites/{id}/keys/{keyId}",
+    "file": "SitesApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/sites/{id}/keys/{keyId}/toggle",
+    "file": "SitesApiController.cs"
+  },
+  {
+    "verb": "DELETE",
+    "path": "/api/admin/sites/{id}",
+    "file": "SitesApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/sites/bulk-delete",
+    "file": "SitesApiController.cs"
+  },
+  {
+    "verb": "GET",
+    "path": "/api/admin/sites/export",
+    "file": "SitesApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/sites/import",
+    "file": "SitesApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/sql-migrations/{fileName}/execute",
+    "file": "SqlMigrationsApiController.cs"
+  },
+  {
+    "verb": "GET",
+    "path": "/api/admin/system/settings",
+    "file": "SystemSettingsApiController.cs"
+  },
+  {
+    "verb": "PUT",
+    "path": "/api/admin/system/settings",
+    "file": "SystemSettingsApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/system/clear-usage-logs",
+    "file": "SystemSettingsApiController.cs"
+  },
+  {
+    "verb": "GET",
+    "path": "/api/admin/usage-logs/filters",
+    "file": "UsageLogsApiController.cs"
+  },
+  {
+    "verb": "GET",
+    "path": "/api/admin/usage-logs/list",
+    "file": "UsageLogsApiController.cs"
+  },
+  {
+    "verb": "GET",
+    "path": "/api/admin/usage-logs/request-detail/{requestId}",
+    "file": "UsageLogsApiController.cs"
+  },
+  {
+    "verb": "GET",
+    "path": "/api/admin/usage-logs/summary",
+    "file": "UsageLogsApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/xai-accounts/start-device-flow",
+    "file": "XaiAccountsApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/xai-accounts/poll-token",
+    "file": "XaiAccountsApiController.cs"
+  },
+  {
+    "verb": "GET",
+    "path": "/api/admin/xai-accounts/accounts",
+    "file": "XaiAccountsApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/xai-accounts/accounts/{id}/toggle",
+    "file": "XaiAccountsApiController.cs"
+  },
+  {
+    "verb": "PUT",
+    "path": "/api/admin/xai-accounts/accounts/{id}",
+    "file": "XaiAccountsApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/xai-accounts/accounts/{id}/refresh-token",
+    "file": "XaiAccountsApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/xai-accounts/accounts/{id}/refresh-quota",
+    "file": "XaiAccountsApiController.cs"
+  },
+  {
+    "verb": "DELETE",
+    "path": "/api/admin/xai-accounts/accounts/{id}",
+    "file": "XaiAccountsApiController.cs"
+  },
+  {
+    "verb": "GET",
+    "path": "/api/admin/xai-accounts/accounts/{id}/fetch-models",
+    "file": "XaiAccountsApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/xai-accounts/accounts/{id}/import-selected-models",
+    "file": "XaiAccountsApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/xai-accounts/accounts/batch-apply-models",
+    "file": "XaiAccountsApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/api/admin/xai-accounts/import-credential",
+    "file": "XaiAccountsApiController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/v1/messages/count_tokens",
+    "file": "AnthropicProxyController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/v1/messages",
+    "file": "AnthropicProxyController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/v1/tools/search",
+    "file": "GatewayToolsController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/v1/tools/describe-image",
+    "file": "GatewayToolsController.cs"
+  },
+  {
+    "verb": "GET",
+    "path": "/v1/models",
+    "file": "OpenAiProxyController.cs"
+  },
+  {
+    "verb": "GET",
+    "path": "/v1/models/{modelId}",
+    "file": "OpenAiProxyController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/v1/completions",
+    "file": "OpenAiProxyController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/v1/chat/completions",
+    "file": "OpenAiProxyController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/v1/embeddings",
+    "file": "OpenAiProxyController.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/v1/responses/compact",
+    "file": "OpenAiProxyController.cs"
+  },
+  {
+    "verb": "GET",
+    "path": "/v1/responses",
+    "file": "OpenAiProxyController.Responses.cs"
+  },
+  {
+    "verb": "POST",
+    "path": "/v1/responses",
+    "file": "OpenAiProxyController.Responses.cs"
+  }
+]
