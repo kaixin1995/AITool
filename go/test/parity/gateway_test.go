@@ -19,6 +19,8 @@ import (
 	"github.com/kaixin1995/AITool/go/internal/kernel"
 	"github.com/kaixin1995/AITool/go/internal/logging"
 	"github.com/kaixin1995/AITool/go/internal/metadata"
+	"github.com/kaixin1995/AITool/go/internal/pricing"
+	"github.com/kaixin1995/AITool/go/internal/vendorcatalog"
 	"github.com/kaixin1995/AITool/go/internal/web"
 	"github.com/kaixin1995/AITool/go/pkg/pluginsdk"
 	admincore "github.com/kaixin1995/AITool/go/plugins/admin/core"
@@ -82,7 +84,8 @@ func newGatewayHarness(t *testing.T, upstreamURL string) *gatewayHarness {
 
 	in := inbound.New(inbound.Deps{Cache: cache, Circuits: circuits, Concurrency: limiter,
 		Forwarder: forwarder, Telemetry: telemetry})
-	ac := admincore.New(admincore.Deps{Reader: backend.Reader(), Writer: backend.Writer(), Cache: cache})
+	ac := admincore.New(admincore.Deps{Reader: backend.Reader(), Writer: backend.Writer(), Cache: cache,
+		Pricing: pricing.NewDefault(dir, nil), VendorCatalog: vendorcatalog.NewDefault(dir)})
 	for _, pl := range []pluginsdk.Plugin{ap, in, ac} {
 		if err := k.Register(pl); err != nil {
 			t.Fatal(err)

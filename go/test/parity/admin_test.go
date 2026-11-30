@@ -14,6 +14,8 @@ import (
 	"github.com/kaixin1995/AITool/go/internal/kernel"
 	"github.com/kaixin1995/AITool/go/internal/logging"
 	"github.com/kaixin1995/AITool/go/internal/metadata"
+	"github.com/kaixin1995/AITool/go/internal/pricing"
+	"github.com/kaixin1995/AITool/go/internal/vendorcatalog"
 	"github.com/kaixin1995/AITool/go/internal/web"
 	"github.com/kaixin1995/AITool/go/pkg/pluginsdk"
 	admincore "github.com/kaixin1995/AITool/go/plugins/admin/core"
@@ -63,7 +65,8 @@ func newAdminHarness(t *testing.T) *adminHarness {
 		return nil
 	})
 	t.Cleanup(unsub)
-	core := admincore.New(admincore.Deps{Reader: backend.Reader(), Writer: backend.Writer(), Cache: cache})
+	core := admincore.New(admincore.Deps{Reader: backend.Reader(), Writer: backend.Writer(), Cache: cache,
+		Pricing: pricing.NewDefault(dir, nil), VendorCatalog: vendorcatalog.NewDefault(dir)})
 	if err := k.Register(ap); err != nil {
 		t.Fatal(err)
 	}
@@ -449,4 +452,77 @@ func extractNestedID(body []byte, field string) string {
 func init() {
 	orig := jsonPathString
 	_ = orig
+}
+
+// G2.2 厂商目录 / 价格表端点（经内核路由 + JWT 守卫）：裸对象响应、业务失败 HTTP 200 + success=false、
+// 保存后价格表条目带 vendorName、模型列表按真实厂商规则分组。
+func TestAdminVendorPricingEndpoints(t *testing.T) {
+	h := newAdminHarness(t)
+	// 守卫生效：无 token → 401。
+	code, _ := DoJSON(t, h.Client, "GET", h.URL+"/api/admin/models/vendor-catalog", nil, nil)
+	if code != http.StatusUnauthorized {
+		t.Fatalf("无 token 应 401: %d", code)
+	}
+	// GET：裸对象（无 success/data 包装），全新目录仅「未分类」。
+	code, body := h.do(t, "GET", "/api/admin/models/vendor-catalog", nil)
+	if code != 200 || !strings.HasPrefix(string(body), `{"vendors":[`) || strings.Contains(string(body), `"success"`) {
+		t.Fatalf("GET vendor-catalog: %d %s", code, body)
+	}
+	// PUT：合法目录 → 非泛型 Ok（无 data 键）。
+	code, body = h.do(t, "PUT", "/api/admin/models/vendor-catalog",
+		[]byte(`{"vendors":[{"vendorName":"OpenAI","sortOrder":1,"iconSvgBody":"<svg viewBox=\"0 0 1 1\"><p/></svg>"}],"rules":[{"vendorName":"openai","pattern":"gpt*","priority":1}]}`))
+	if code != 200 || !strings.HasPrefix(string(body), `{"success":true,"message":"厂商规则已保存","errorCode":null}`) {
+		t.Fatalf("PUT vendor-catalog: %d %s", code, body)
+	}
+	// PUT：引用不存在的厂商 → 200 + success=false（文案逐字对齐 .NET）。
+	code, body = h.do(t, "PUT", "/api/admin/models/vendor-catalog",
+		[]byte(`{"vendors":[{"vendorName":"A"}],"rules":[{"vendorName":"B","pattern":"x*"}]}`))
+	if code != 200 || !strings.Contains(string(body), `"message":"保存失败：匹配规则引用了不存在的厂商：B"`) ||
+		!strings.Contains(string(body), `"errorCode":"save_failed"`) || strings.Contains(string(body), `"data"`) {
+		t.Fatalf("PUT 校验失败: %d %s", code, body)
+	}
+	// PUT pricing：规范化（去重、汇率钳制）→ GET：裸对象、decimal 标度、vendorName。
+	code, body = h.do(t, "PUT", "/api/admin/models/pricing", []byte(`{"usdToCny":500,"models":[
+		{"id":"gpt-x","input":5,"output":25,"cacheRead":0.5},
+		{"id":"other","input":1.50}]}`))
+	if code != 200 || !strings.Contains(string(body), `"模型价格已保存"`) {
+		t.Fatalf("PUT pricing: %d %s", code, body)
+	}
+	code, body = h.do(t, "GET", "/api/admin/models/pricing", nil)
+	if code != 200 || !strings.HasPrefix(string(body), `{"usdToCny":100,"models":[`) || strings.Contains(string(body), `"success"`) {
+		t.Fatalf("GET pricing: %d %s", code, body)
+	}
+	if !strings.Contains(string(body), `"vendorName":"OpenAI"`) || !strings.Contains(string(body), `"vendorName":"未分类"`) ||
+		!strings.Contains(string(body), `"input":1.50`) || !strings.Contains(string(body), `"offPeak":null`) {
+		t.Fatalf("GET pricing 内容: %s", body)
+	}
+	// PUT pricing：JSON null → 400 empty_input。
+	code, body = h.do(t, "PUT", "/api/admin/models/pricing", []byte(`null`))
+	if code != http.StatusBadRequest || !strings.Contains(string(body), `"价格数据不能为空"`) {
+		t.Fatalf("PUT pricing null: %d %s", code, body)
+	}
+	// 模型列表：gpt-x 归 OpenAI（带图标），自定义模型归未分类。
+	for _, name := range []string{"gpt-x", "my-model"} {
+		if code, _ = h.do(t, "POST", "/api/admin/models", []byte(`{"modelName":"`+name+`"}`)); code != 200 {
+			t.Fatalf("create %s: %d", name, code)
+		}
+	}
+	code, body = h.do(t, "GET", "/api/admin/models", nil)
+	if code != 200 || !strings.HasPrefix(string(body), `{"success":true,"message":null,"errorCode":null,"data":{"vendorGroups":[`) {
+		t.Fatalf("models list: %d %s", code, body)
+	}
+	// Go 的 encoding/json 会把 < > & 转义成 \u003c 等（.NET 转义更多），按解码后的值断言。
+	groups, _ := jsonPathValue(body, []string{"data", "vendorGroups"}).([]any)
+	if len(groups) != 2 {
+		t.Fatalf("models list 分组数 %d: %s", len(groups), body)
+	}
+	first, _ := groups[0].(map[string]any)
+	last, _ := groups[1].(map[string]any)
+	firstModels, _ := first["models"].([]any)
+	lastModels, _ := last["models"].([]any)
+	if first["vendorName"] != "OpenAI" || first["iconSvgBody"] != `<svg viewBox="0 0 1 1"><p/></svg>` ||
+		len(firstModels) != 1 || firstModels[0].(map[string]any)["modelName"] != "gpt-x" ||
+		last["vendorName"] != "未分类" || len(lastModels) != 1 || lastModels[0].(map[string]any)["modelName"] != "my-model" {
+		t.Fatalf("models list 分组: %s", body)
+	}
 }

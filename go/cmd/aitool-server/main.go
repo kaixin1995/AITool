@@ -23,6 +23,8 @@ import (
 	"github.com/kaixin1995/AITool/go/internal/logging"
 	"github.com/kaixin1995/AITool/go/internal/metadata"
 	"github.com/kaixin1995/AITool/go/internal/metrics"
+	"github.com/kaixin1995/AITool/go/internal/pricing"
+	"github.com/kaixin1995/AITool/go/internal/vendorcatalog"
 	"github.com/kaixin1995/AITool/go/internal/web"
 	"github.com/kaixin1995/AITool/go/pkg/pluginsdk"
 	admincore "github.com/kaixin1995/AITool/go/plugins/admin/core"
@@ -138,8 +140,14 @@ func main() {
 		return nil
 	})
 	defer unsubMeta()
+	// 本地 JSON 文件（价格表 / 厂商目录）以工作目录为准：已存在的运行时文件优先，全新部署用内嵌 .NET 模板兜底。
+	pricingSvc := pricing.NewDefault(".", logger)
+	pricingSvc.SetEmbeddedTemplate(pricing.DefaultTemplate)
+	vendorSvc := vendorcatalog.NewDefault(".")
+	vendorSvc.SetEmbeddedTemplate(vendorcatalog.DefaultTemplate)
 	adminCore := admincore.New(admincore.Deps{
 		Reader: backend.Reader(), Writer: backend.Writer(), Cache: metaCache,
+		Pricing: pricingSvc, VendorCatalog: vendorSvc,
 		OnOAuthFeatureToggle: func(enabled bool) {
 			// OAuth 总开关 ↔ oauth-* 插件组启停（Phase 6 装配后生效）
 			logger.Info("开关同步: OAuth 总开关", "enabled", enabled)
