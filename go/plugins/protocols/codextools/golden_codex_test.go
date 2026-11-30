@@ -34,11 +34,13 @@ func TestGoldenCodexTools(t *testing.T) {
 	if err := json.Unmarshal(data, &all); err != nil {
 		t.Fatal(err)
 	}
+	goldenRan := 0
 	for _, fx := range all {
 		if !strings.HasPrefix(fx.Name, "codex_") {
 			continue
 		}
 		fx := fx
+		goldenRan++
 		t.Run(fx.Name, func(t *testing.T) {
 			switch fx.Kind {
 			case "req":
@@ -86,6 +88,9 @@ func TestGoldenCodexTools(t *testing.T) {
 				compareCodexSSE(t, fx.Output, string(got))
 			}
 		})
+	}
+	if goldenRan != 6 {
+		t.Fatalf("样本数不符: 期望 %d，实际 %d（过滤条件写错会静默少测）", 6, goldenRan)
 	}
 }
 

@@ -34,6 +34,7 @@ func TestGoldenA2R(t *testing.T) {
 	if err := json.Unmarshal(data, &all); err != nil {
 		t.Fatal(err)
 	}
+	goldenRan := 0
 	for _, fx := range all {
 		name := fx.Name
 		isA2R := strings.Contains(name, "a2resp") || strings.Contains(name, "resp2a")
@@ -41,6 +42,7 @@ func TestGoldenA2R(t *testing.T) {
 			continue
 		}
 		fx := fx
+		goldenRan++
 		t.Run(name, func(t *testing.T) {
 			var got []byte
 			var gotEvents []string
@@ -122,6 +124,9 @@ func TestGoldenA2R(t *testing.T) {
 				t.Fatalf("语义不一致:\n want = %s\n got  = %s", wb, gb)
 			}
 		})
+	}
+	if goldenRan != 11 {
+		t.Fatalf("样本数不符: 期望 %d，实际 %d（过滤条件写错会静默少测）", 11, goldenRan)
 	}
 }
 

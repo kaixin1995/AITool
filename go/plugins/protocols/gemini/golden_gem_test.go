@@ -36,11 +36,13 @@ func TestGoldenGemini(t *testing.T) {
 		t.Fatal(err)
 	}
 	reg := Registry()
+	goldenRan := 0
 	for _, fx := range all {
 		if !strings.HasPrefix(fx.Name, "gem_") {
 			continue
 		}
 		fx := fx
+		goldenRan++
 		t.Run(fx.Name, func(t *testing.T) {
 			switch fx.Kind {
 			case "req":
@@ -97,6 +99,9 @@ func TestGoldenGemini(t *testing.T) {
 				compareSSEStreams(t, fx.Output, string(got))
 			}
 		})
+	}
+	if goldenRan != 13 {
+		t.Fatalf("样本数不符: 期望 %d，实际 %d（过滤条件写错会静默少测）", 13, goldenRan)
 	}
 }
 

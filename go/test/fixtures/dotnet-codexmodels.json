@@ -1,0 +1,1090 @@
+[
+ {
+  "name": "cvtext_codex_desktop",
+  "kind": "cvtext_extract",
+  "input": "Codex Desktop/0.153.3 (Windows 10.0.19045; x86_64) unknown",
+  "output": "0.153.3"
+ },
+ {
+  "name": "cvtext_codex_cli",
+  "kind": "cvtext_extract",
+  "input": "codex_cli_rs/0.149.0 (Windows 11) WindowsTerminal",
+  "output": "0.149.0"
+ },
+ {
+  "name": "cvtext_prerelease",
+  "kind": "cvtext_extract",
+  "input": "codex/0.171.0-alpha.4.3 something",
+  "output": "0.171.0-alpha.4.3"
+ },
+ {
+  "name": "cvtext_space_form",
+  "kind": "cvtext_extract",
+  "input": "MyClient 1.2.3 extra",
+  "output": "1.2.3"
+ },
+ {
+  "name": "cvtext_leading_version",
+  "kind": "cvtext_extract",
+  "input": "0.153.3 rest",
+  "output": "0.153.3"
+ },
+ {
+  "name": "cvtext_v_prefix",
+  "kind": "cvtext_extract",
+  "input": "app/v2.0.1",
+  "output": "2.0.1"
+ },
+ {
+  "name": "cvtext_workbuddy_three_segments",
+  "kind": "cvtext_extract",
+  "input": "WorkBuddy/5.9.3 WorkBuddy/5.9.3 CLI/2.165.0",
+  "output": "5.9.3"
+ },
+ {
+  "name": "cvtext_windows_version_only",
+  "kind": "cvtext_extract",
+  "input": "Windows 10.0.19045 (no product version)",
+  "output": "10.0.19045"
+ },
+ {
+  "name": "cvtext_no_version",
+  "kind": "cvtext_extract",
+  "input": "no version here",
+  "output": null
+ },
+ {
+  "name": "cvtext_empty",
+  "kind": "cvtext_extract",
+  "input": "",
+  "output": null
+ },
+ {
+  "name": "cvtext_null",
+  "kind": "cvtext_extract",
+  "input": null,
+  "output": null
+ },
+ {
+  "name": "cvtext_whitespace",
+  "kind": "cvtext_extract",
+  "input": "   ",
+  "output": null
+ },
+ {
+  "name": "cvtext_replace_basic",
+  "kind": "cvtext_replace",
+  "input": {
+   "text": "Codex Desktop/0.153.3 (Windows 10.0.19045; x86_64)",
+   "next": "0.160.0"
+  },
+  "output": "Codex Desktop/0.160.0 (Windows 10.0.19045; x86_64)"
+ },
+ {
+  "name": "cvtext_replace_prerelease",
+  "kind": "cvtext_replace",
+  "input": {
+   "text": "codex/0.171.0-alpha.4.3 x",
+   "next": "0.172.0"
+  },
+  "output": "codex/0.172.0 x"
+ },
+ {
+  "name": "cvtext_replace_leading_ws",
+  "kind": "cvtext_replace",
+  "input": {
+   "text": "   app/1.0 x",
+   "next": "2.0"
+  },
+  "output": "app/2.0 x"
+ },
+ {
+  "name": "cvtext_replace_not_found",
+  "kind": "cvtext_replace",
+  "input": {
+   "text": "no version",
+   "next": "9.9.9"
+  },
+  "output": "no version"
+ },
+ {
+  "name": "cvtext_replace_v_prefix",
+  "kind": "cvtext_replace",
+  "input": {
+   "text": "app/v1.5",
+   "next": "2.5"
+  },
+  "output": "app/v2.5"
+ },
+ {
+  "name": "cvtext_replace_empty_text",
+  "kind": "cvtext_replace",
+  "input": {
+   "text": "",
+   "next": "1.0"
+  },
+  "output": ""
+ },
+ {
+  "name": "cvtext_replaceproduct_workbuddy",
+  "kind": "cvtext_replaceproduct",
+  "input": {
+   "text": "WorkBuddy/5.9.3 WorkBuddy/5.9.3 CLI/2.165.0",
+   "current": "5.9.3",
+   "next": "5.10.0"
+  },
+  "output": "WorkBuddy/5.10.0 WorkBuddy/5.10.0 CLI/2.165.0"
+ },
+ {
+  "name": "cvtext_replaceproduct_no_match",
+  "kind": "cvtext_replaceproduct",
+  "input": {
+   "text": "WorkBuddy/5.9.3 CLI/2.165.0",
+   "current": "9.9.9",
+   "next": "5.10.0"
+  },
+  "output": "WorkBuddy/5.9.3 CLI/2.165.0"
+ },
+ {
+  "name": "cvtext_replaceproduct_empty_current",
+  "kind": "cvtext_replaceproduct",
+  "input": {
+   "text": "app/1.0",
+   "current": "",
+   "next": "2.0"
+  },
+  "output": "app/1.0"
+ },
+ {
+  "name": "cvtext_replaceproduct_leading_ws",
+  "kind": "cvtext_replaceproduct",
+  "input": {
+   "text": "  WorkBuddy/5.9.3 CLI/2.165.0 WorkBuddy/5.9.3",
+   "current": "5.9.3",
+   "next": "6.0.0"
+  },
+  "output": "WorkBuddy/6.0.0 CLI/2.165.0 WorkBuddy/6.0.0"
+ },
+ {
+  "name": "cvtext_replaceproduct_os_version_untouched",
+  "kind": "cvtext_replaceproduct",
+  "input": {
+   "text": "Codex Desktop/0.153.3 (Windows 10.0.19045; x86_64)",
+   "current": "10.0.19045",
+   "next": "11.0"
+  },
+  "output": "Codex Desktop/0.153.3 (Windows 11.0; x86_64)"
+ },
+ {
+  "name": "cvtext_compare_equal",
+  "kind": "cvtext_compare",
+  "input": {
+   "a": "0.153.3",
+   "b": "0.153.3"
+  },
+  "output": 0
+ },
+ {
+  "name": "cvtext_compare_minor",
+  "kind": "cvtext_compare",
+  "input": {
+   "a": "0.153.3",
+   "b": "0.154.0"
+  },
+  "output": -1
+ },
+ {
+  "name": "cvtext_compare_patch",
+  "kind": "cvtext_compare",
+  "input": {
+   "a": "1.2.3",
+   "b": "1.2.10"
+  },
+  "output": -1
+ },
+ {
+  "name": "cvtext_compare_major",
+  "kind": "cvtext_compare",
+  "input": {
+   "a": "2.0",
+   "b": "10.0"
+  },
+  "output": -1
+ },
+ {
+  "name": "cvtext_compare_shorter",
+  "kind": "cvtext_compare",
+  "input": {
+   "a": "1.2",
+   "b": "1.2.0"
+  },
+  "output": 0
+ },
+ {
+  "name": "cvtext_compare_prerelease_lower",
+  "kind": "cvtext_compare",
+  "input": {
+   "a": "1.0.0-beta",
+   "b": "1.0.0"
+  },
+  "output": -1
+ },
+ {
+  "name": "cvtext_compare_both_prerelease",
+  "kind": "cvtext_compare",
+  "input": {
+   "a": "1.0.0-alpha",
+   "b": "1.0.0-beta"
+  },
+  "output": -1
+ },
+ {
+  "name": "cvtext_compare_v_prefix",
+  "kind": "cvtext_compare",
+  "input": {
+   "a": "v1.2.3",
+   "b": "1.2.3"
+  },
+  "output": 0
+ },
+ {
+  "name": "cvtext_compare_empty_a",
+  "kind": "cvtext_compare",
+  "input": {
+   "a": "",
+   "b": "1.0"
+  },
+  "output": -1
+ },
+ {
+  "name": "cvtext_compare_both_empty",
+  "kind": "cvtext_compare",
+  "input": {
+   "a": "",
+   "b": "  "
+  },
+  "output": 0
+ },
+ {
+  "name": "cvtext_compare_garbage",
+  "kind": "cvtext_compare",
+  "input": {
+   "a": "abc",
+   "b": "1.0"
+  },
+  "output": -1
+ },
+ {
+  "name": "cvtext_compare_leading_number_segment",
+  "kind": "cvtext_compare",
+  "input": {
+   "a": "1.2.3b1",
+   "b": "1.2.3"
+  },
+  "output": 0
+ },
+ {
+  "name": "codexcatalog_builtin_pro",
+  "kind": "catalog_plan",
+  "input": "pro",
+  "output": [
+   "gpt-5.3-codex-spark",
+   "gpt-5.5",
+   "gpt-6-astra",
+   "gpt-5.6-sol",
+   "gpt-5.6-terra",
+   "gpt-5.6-luna",
+   "codex-auto-review",
+   "gpt-image-1.5",
+   "gpt-image-2"
+  ]
+ },
+ {
+  "name": "codexcatalog_builtin_plus",
+  "kind": "catalog_plan",
+  "input": "plus",
+  "output": [
+   "gpt-5.3-codex-spark",
+   "gpt-5.5",
+   "gpt-6-astra",
+   "gpt-5.6-sol",
+   "gpt-5.6-terra",
+   "gpt-5.6-luna",
+   "codex-auto-review",
+   "gpt-image-1.5",
+   "gpt-image-2"
+  ]
+ },
+ {
+  "name": "codexcatalog_builtin_team",
+  "kind": "catalog_plan",
+  "input": "team",
+  "output": [
+   "gpt-5.5",
+   "gpt-6-astra",
+   "gpt-5.6-sol",
+   "gpt-5.6-terra",
+   "gpt-5.6-luna",
+   "codex-auto-review",
+   "gpt-image-1.5",
+   "gpt-image-2"
+  ]
+ },
+ {
+  "name": "codexcatalog_builtin_business",
+  "kind": "catalog_plan",
+  "input": "business",
+  "output": [
+   "gpt-5.5",
+   "gpt-6-astra",
+   "gpt-5.6-sol",
+   "gpt-5.6-terra",
+   "gpt-5.6-luna",
+   "codex-auto-review",
+   "gpt-image-1.5",
+   "gpt-image-2"
+  ]
+ },
+ {
+  "name": "codexcatalog_builtin_go",
+  "kind": "catalog_plan",
+  "input": "go",
+  "output": [
+   "gpt-5.5",
+   "gpt-6-astra",
+   "gpt-5.6-sol",
+   "gpt-5.6-terra",
+   "gpt-5.6-luna",
+   "codex-auto-review",
+   "gpt-image-1.5",
+   "gpt-image-2"
+  ]
+ },
+ {
+  "name": "codexcatalog_builtin_free",
+  "kind": "catalog_plan",
+  "input": "free",
+  "output": [
+   "gpt-5.5",
+   "gpt-5.6-terra",
+   "gpt-5.6-luna",
+   "codex-auto-review",
+   "gpt-image-1.5",
+   "gpt-image-2"
+  ]
+ },
+ {
+  "name": "codexcatalog_builtin_pro",
+  "kind": "catalog_plan",
+  "input": "Pro",
+  "output": [
+   "gpt-5.3-codex-spark",
+   "gpt-5.5",
+   "gpt-6-astra",
+   "gpt-5.6-sol",
+   "gpt-5.6-terra",
+   "gpt-5.6-luna",
+   "codex-auto-review",
+   "gpt-image-1.5",
+   "gpt-image-2"
+  ]
+ },
+ {
+  "name": "codexcatalog_builtin_free",
+  "kind": "catalog_plan",
+  "input": "FREE",
+  "output": [
+   "gpt-5.5",
+   "gpt-5.6-terra",
+   "gpt-5.6-luna",
+   "codex-auto-review",
+   "gpt-image-1.5",
+   "gpt-image-2"
+  ]
+ },
+ {
+  "name": "codexcatalog_builtin_",
+  "kind": "catalog_plan",
+  "input": "",
+  "output": [
+   "gpt-5.3-codex-spark",
+   "gpt-5.5",
+   "gpt-6-astra",
+   "gpt-5.6-sol",
+   "gpt-5.6-terra",
+   "gpt-5.6-luna",
+   "codex-auto-review",
+   "gpt-image-1.5",
+   "gpt-image-2"
+  ]
+ },
+ {
+  "name": "codexcatalog_builtin_null",
+  "kind": "catalog_plan",
+  "input": null,
+  "output": [
+   "gpt-5.3-codex-spark",
+   "gpt-5.5",
+   "gpt-6-astra",
+   "gpt-5.6-sol",
+   "gpt-5.6-terra",
+   "gpt-5.6-luna",
+   "codex-auto-review",
+   "gpt-image-1.5",
+   "gpt-image-2"
+  ]
+ },
+ {
+  "name": "codexcatalog_builtin_unknown",
+  "kind": "catalog_plan",
+  "input": "unknown",
+  "output": [
+   "gpt-5.3-codex-spark",
+   "gpt-5.5",
+   "gpt-6-astra",
+   "gpt-5.6-sol",
+   "gpt-5.6-terra",
+   "gpt-5.6-luna",
+   "codex-auto-review",
+   "gpt-image-1.5",
+   "gpt-image-2"
+  ]
+ },
+ {
+  "name": "codexcatalog_builtin_enterprise",
+  "kind": "catalog_plan",
+  "input": "enterprise",
+  "output": [
+   "gpt-5.3-codex-spark",
+   "gpt-5.5",
+   "gpt-6-astra",
+   "gpt-5.6-sol",
+   "gpt-5.6-terra",
+   "gpt-5.6-luna",
+   "codex-auto-review",
+   "gpt-image-1.5",
+   "gpt-image-2"
+  ]
+ },
+ {
+  "name": "codexcatalog_refresh_primary_ok",
+  "kind": "catalog_refresh",
+  "input": "{\"codex-free\":[{\"id\":\"gpt-7-free\"},{\"id\":\" gpt-7-free-2 \"}],\"codex-team\":[\"gpt-7-team\"],\"codex-plus\":[{\"id\":\"gpt-7-plus\"},\"gpt-7-free\"],\"codex-pro\":[\"gpt-7-pro\",\"gpt-image-2\"]}",
+  "output": {
+   "success": true,
+   "changed": true,
+   "source": "models.router-for.me"
+  }
+ },
+ {
+  "name": "codexcatalog_after_refresh_pro",
+  "kind": "catalog_plan_after",
+  "input": "pro",
+  "output": [
+   "gpt-7-pro",
+   "gpt-image-2",
+   "gpt-image-1.5"
+  ]
+ },
+ {
+  "name": "codexcatalog_after_refresh_free",
+  "kind": "catalog_plan_after",
+  "input": "free",
+  "output": [
+   "gpt-7-free",
+   "gpt-7-free-2",
+   "gpt-image-1.5",
+   "gpt-image-2"
+  ]
+ },
+ {
+  "name": "codexcatalog_refresh_no_change",
+  "kind": "catalog_refresh",
+  "input": "{\"codex-free\":[{\"id\":\"gpt-7-free\"},{\"id\":\" gpt-7-free-2 \"}],\"codex-team\":[\"gpt-7-team\"],\"codex-plus\":[{\"id\":\"gpt-7-plus\"},\"gpt-7-free\"],\"codex-pro\":[\"gpt-7-pro\",\"gpt-image-2\"]}",
+  "output": {
+   "success": true,
+   "changed": false
+  }
+ },
+ {
+  "name": "codexcatalog_reject_empty_tier",
+  "kind": "catalog_refresh_reject",
+  "input": "{\"codex-free\":[\"gpt-7\"],\"codex-team\":[\"gpt-7\"],\"codex-plus\":[],\"codex-pro\":[\"gpt-7\"]}",
+  "output": {
+   "success": false,
+   "changed": false,
+   "error": "远端模型目录拉取失败（所有来源均不可达或数据无效），沿用本地目录",
+   "before": [
+    "gpt-7-free",
+    "gpt-7-free-2",
+    "gpt-image-1.5",
+    "gpt-image-2"
+   ],
+   "after": [
+    "gpt-7-free",
+    "gpt-7-free-2",
+    "gpt-image-1.5",
+    "gpt-image-2"
+   ],
+   "hits": 2
+  }
+ },
+ {
+  "name": "codexcatalog_reject_duplicates",
+  "kind": "catalog_refresh_reject",
+  "input": "{\"codex-free\":[\"gpt-7\",\"gpt-7\"],\"codex-team\":[\"gpt-7\"],\"codex-plus\":[\"gpt-7\"],\"codex-pro\":[\"gpt-7\"]}",
+  "output": {
+   "success": false,
+   "changed": false,
+   "error": "远端模型目录拉取失败（所有来源均不可达或数据无效），沿用本地目录",
+   "before": [
+    "gpt-7-free",
+    "gpt-7-free-2",
+    "gpt-image-1.5",
+    "gpt-image-2"
+   ],
+   "after": [
+    "gpt-7-free",
+    "gpt-7-free-2",
+    "gpt-image-1.5",
+    "gpt-image-2"
+   ],
+   "hits": 2
+  }
+ },
+ {
+  "name": "codexcatalog_reject_no_generation_model",
+  "kind": "catalog_refresh_reject",
+  "input": "{\"codex-free\":[\"gpt-image-1.5\",\"other\"],\"codex-team\":[\"x\"],\"codex-plus\":[\"y\"],\"codex-pro\":[\"z\"]}",
+  "output": {
+   "success": false,
+   "changed": false,
+   "error": "远端模型目录拉取失败（所有来源均不可达或数据无效），沿用本地目录",
+   "before": [
+    "gpt-7-free",
+    "gpt-7-free-2",
+    "gpt-image-1.5",
+    "gpt-image-2"
+   ],
+   "after": [
+    "gpt-7-free",
+    "gpt-7-free-2",
+    "gpt-image-1.5",
+    "gpt-image-2"
+   ],
+   "hits": 2
+  }
+ },
+ {
+  "name": "codexcatalog_reject_not_json",
+  "kind": "catalog_refresh_reject",
+  "input": "not json",
+  "output": {
+   "success": false,
+   "changed": false,
+   "error": "远端模型目录拉取失败（所有来源均不可达或数据无效），沿用本地目录",
+   "before": [
+    "gpt-7-free",
+    "gpt-7-free-2",
+    "gpt-image-1.5",
+    "gpt-image-2"
+   ],
+   "after": [
+    "gpt-7-free",
+    "gpt-7-free-2",
+    "gpt-image-1.5",
+    "gpt-image-2"
+   ],
+   "hits": 2
+  }
+ },
+ {
+  "name": "codexcatalog_reject_missing_sections",
+  "kind": "catalog_refresh_reject",
+  "input": "{\"other\":[]}",
+  "output": {
+   "success": false,
+   "changed": false,
+   "error": "远端模型目录拉取失败（所有来源均不可达或数据无效），沿用本地目录",
+   "before": [
+    "gpt-7-free",
+    "gpt-7-free-2",
+    "gpt-image-1.5",
+    "gpt-image-2"
+   ],
+   "after": [
+    "gpt-7-free",
+    "gpt-7-free-2",
+    "gpt-image-1.5",
+    "gpt-image-2"
+   ],
+   "hits": 2
+  }
+ },
+ {
+  "name": "codexcatalog_reject_image_prefix_not_generation",
+  "kind": "catalog_refresh_reject",
+  "input": "{\"codex-free\":[\"gpt-image-2\"],\"codex-team\":[\"gpt-x\"],\"codex-plus\":[\"a\"],\"codex-pro\":[\"b\"]}",
+  "output": {
+   "success": false,
+   "changed": false,
+   "error": "远端模型目录拉取失败（所有来源均不可达或数据无效），沿用本地目录",
+   "before": [
+    "gpt-7-free",
+    "gpt-7-free-2",
+    "gpt-image-1.5",
+    "gpt-image-2"
+   ],
+   "after": [
+    "gpt-7-free",
+    "gpt-7-free-2",
+    "gpt-image-1.5",
+    "gpt-image-2"
+   ],
+   "hits": 2
+  }
+ },
+ {
+  "name": "codexcatalog_fallback_secondary",
+  "kind": "catalog_sources",
+  "input": {
+   "primary": {
+    "status": 500,
+    "body": "x"
+   },
+   "secondary": {
+    "status": 200,
+    "body": "{\"codex-free\":[\"gpt-8-f\"],\"codex-team\":[\"gpt-8-t\"],\"codex-plus\":[\"gpt-8-p\"],\"codex-pro\":[\"gpt-8-pr\"]}"
+   }
+  },
+  "output": {
+   "success": true,
+   "changed": true,
+   "error": null,
+   "source": "secondary",
+   "hits": 2
+  }
+ },
+ {
+  "name": "codexcatalog_all_sources_fail",
+  "kind": "catalog_sources",
+  "input": {
+   "primary": {
+    "status": 500,
+    "body": "x"
+   },
+   "secondary": {
+    "status": 500,
+    "body": "x"
+   }
+  },
+  "output": {
+   "success": false,
+   "changed": false,
+   "error": "远端模型目录拉取失败（所有来源均不可达或数据无效），沿用本地目录",
+   "source": null,
+   "hits": 2
+  }
+ },
+ {
+  "name": "codexcatalog_primary_404_falls_back",
+  "kind": "catalog_sources",
+  "input": {
+   "primary": {
+    "status": 404,
+    "body": "nf"
+   },
+   "secondary": {
+    "status": 200,
+    "body": "{\"codex-free\":[\"gpt-9-f\"],\"codex-team\":[\"gpt-9-t\"],\"codex-plus\":[\"gpt-9-p\"],\"codex-pro\":[\"gpt-9-pr\"]}"
+   }
+  },
+  "output": {
+   "success": true,
+   "changed": true,
+   "error": null,
+   "source": "secondary",
+   "hits": 2
+  }
+ },
+ {
+  "name": "codexcatalog_primary_ok_secondary_unused",
+  "kind": "catalog_sources",
+  "input": {
+   "primary": {
+    "status": 200,
+    "body": "{\"codex-free\":[\"gpt-10-f\"],\"codex-team\":[\"gpt-10-t\"],\"codex-plus\":[\"gpt-10-p\"],\"codex-pro\":[\"gpt-10-pr\"]}"
+   },
+   "secondary": {
+    "status": 200,
+    "body": "{\"codex-free\":[\"bad\"]}"
+   }
+  },
+  "output": {
+   "success": true,
+   "changed": true,
+   "error": null,
+   "source": "primary",
+   "hits": 1
+  }
+ },
+ {
+  "name": "codexmodels_array_slug",
+  "kind": "models_fetch",
+  "accountId": "acc-1",
+  "token": "tok-1",
+  "clientVersion": "0.153.3",
+  "userAgent": "Codex Desktop/0.153.3 (Windows 10.0.19045; x86_64)",
+  "input": "[{\"slug\":\"gpt-5.5\",\"display_name\":\"GPT-5.5\"},{\"slug\":\"gpt-6\",\"display_name\":\"GPT-6\"}]",
+  "output": [
+   {
+    "slug": "gpt-5.5",
+    "displayName": "GPT-5.5"
+   },
+   {
+    "slug": "gpt-6",
+    "displayName": "GPT-6"
+   }
+  ],
+  "request": {
+   "method": "GET",
+   "path": "/backend-api/codex/models?client_version=0.153.3",
+   "accept": "application/json",
+   "authorization": "Bearer tok-1",
+   "originator": "Codex Desktop",
+   "userAgent": "Codex|Desktop/0.153.3|(Windows 10.0.19045; x86_64)",
+   "accountId": "acc-1"
+  }
+ },
+ {
+  "name": "codexmodels_models_envelope",
+  "kind": "models_fetch",
+  "accountId": "acc-1",
+  "token": "tok-1",
+  "clientVersion": "0.153.3",
+  "userAgent": "Codex Desktop/0.153.3 (Windows 10.0.19045; x86_64)",
+  "input": "{\"models\":[{\"id\":\"m-1\",\"name\":\"M One\"},{\"model\":\"m-2\"}]}",
+  "output": [
+   {
+    "slug": "m-1",
+    "displayName": "M One"
+   },
+   {
+    "slug": "m-2",
+    "displayName": "m-2"
+   }
+  ],
+  "request": {
+   "method": "GET",
+   "path": "/backend-api/codex/models?client_version=0.153.3",
+   "accept": "application/json",
+   "authorization": "Bearer tok-1",
+   "originator": "Codex Desktop",
+   "userAgent": "Codex|Desktop/0.153.3|(Windows 10.0.19045; x86_64)",
+   "accountId": "acc-1"
+  }
+ },
+ {
+  "name": "codexmodels_data_envelope",
+  "kind": "models_fetch",
+  "accountId": "",
+  "token": "tok-1",
+  "clientVersion": "0.153.3",
+  "userAgent": "Codex Desktop/0.153.3 (Windows 10.0.19045; x86_64)",
+  "input": "{\"data\":[{\"displayName\":\"D\",\"slug\":\"s-1\"},{\"name\":\"n-1\"}]}",
+  "output": [
+   {
+    "slug": "s-1",
+    "displayName": "D"
+   },
+   {
+    "slug": "n-1",
+    "displayName": "n-1"
+   }
+  ],
+  "request": {
+   "method": "GET",
+   "path": "/backend-api/codex/models?client_version=0.153.3",
+   "accept": "application/json",
+   "authorization": "Bearer tok-1",
+   "originator": "Codex Desktop",
+   "userAgent": "Codex|Desktop/0.153.3|(Windows 10.0.19045; x86_64)",
+   "accountId": ""
+  }
+ },
+ {
+  "name": "codexmodels_unknown_shape",
+  "kind": "models_fetch",
+  "accountId": "acc-1",
+  "token": "tok-1",
+  "clientVersion": "0.153.3",
+  "userAgent": "Codex Desktop/0.153.3 (Windows 10.0.19045; x86_64)",
+  "input": "{\"items\":[]}",
+  "output": [],
+  "request": {
+   "method": "GET",
+   "path": "/backend-api/codex/models?client_version=0.153.3",
+   "accept": "application/json",
+   "authorization": "Bearer tok-1",
+   "originator": "Codex Desktop",
+   "userAgent": "Codex|Desktop/0.153.3|(Windows 10.0.19045; x86_64)",
+   "accountId": "acc-1"
+  }
+ },
+ {
+  "name": "codexmodels_skips_blank_slug",
+  "kind": "models_fetch",
+  "accountId": "acc-1",
+  "token": "tok-1",
+  "clientVersion": "0.153.3",
+  "userAgent": "Codex Desktop/0.153.3 (Windows 10.0.19045; x86_64)",
+  "input": "[{\"slug\":\"  \"},{\"slug\":\"ok\",\"display_name\":\"\"},{\"slug\":\"x\",\"display_name\":null}]",
+  "output": [
+   {
+    "slug": "ok",
+    "displayName": ""
+   },
+   {
+    "slug": "x",
+    "displayName": "x"
+   }
+  ],
+  "request": {
+   "method": "GET",
+   "path": "/backend-api/codex/models?client_version=0.153.3",
+   "accept": "application/json",
+   "authorization": "Bearer tok-1",
+   "originator": "Codex Desktop",
+   "userAgent": "Codex|Desktop/0.153.3|(Windows 10.0.19045; x86_64)",
+   "accountId": "acc-1"
+  }
+ },
+ {
+  "name": "codexmodels_non_string_fields",
+  "kind": "models_fetch",
+  "accountId": "acc-1",
+  "token": "tok-1",
+  "clientVersion": "0.153.3",
+  "userAgent": "Codex Desktop/0.153.3 (Windows 10.0.19045; x86_64)",
+  "input": "[{\"slug\":123,\"id\":\"id-1\"},{\"id\":5,\"model\":\"m\"}]",
+  "output": [
+   {
+    "slug": "id-1",
+    "displayName": "id-1"
+   },
+   {
+    "slug": "m",
+    "displayName": "m"
+   }
+  ],
+  "request": {
+   "method": "GET",
+   "path": "/backend-api/codex/models?client_version=0.153.3",
+   "accept": "application/json",
+   "authorization": "Bearer tok-1",
+   "originator": "Codex Desktop",
+   "userAgent": "Codex|Desktop/0.153.3|(Windows 10.0.19045; x86_64)",
+   "accountId": "acc-1"
+  }
+ },
+ {
+  "name": "codexmodels_version_escaped",
+  "kind": "models_fetch",
+  "accountId": "",
+  "token": "t",
+  "clientVersion": "0.153.3 beta+1",
+  "userAgent": "UA/0.153.3",
+  "input": "[]",
+  "output": [],
+  "request": {
+   "method": "GET",
+   "path": "/backend-api/codex/models?client_version=0.153.3%20beta%2B1",
+   "accept": "application/json",
+   "authorization": "Bearer t",
+   "originator": "Codex Desktop",
+   "userAgent": "UA/0.153.3",
+   "accountId": ""
+  }
+ },
+ {
+  "name": "codexmodels_401",
+  "kind": "models_fetch_error",
+  "input": 401,
+  "output": "unauthorized"
+ },
+ {
+  "name": "codexmodels_500",
+  "kind": "models_fetch_error",
+  "input": 500,
+  "output": "http_error"
+ },
+ {
+  "name": "codexversion_profile_enabled",
+  "kind": "codexversion",
+  "input": {
+   "profileJson": "{\"Id\":\"10000000-0000-0000-0000-000000000003\",\"Key\":\"CodexCli\",\"Name\":\"Codex Desktop 官方客户端 (默认)\",\"HeadersJson\":\"{\\\"User-Agent\\\":\\\"Codex Desktop/0.160.1 (Windows 10.0.19045; x86_64) unknown (Codex Desktop; 26.818.61809)\\\",\\\"Originator\\\":\\\"Codex Desktop\\\"}\",\"IsBuiltIn\":true,\"IsEnabled\":true,\"SortOrder\":3,\"CreatedAt\":\"2026-11-30T00:00:00+00:00\"}",
+   "configured": ""
+  },
+  "output": {
+   "clientVersion": "0.160.1",
+   "userAgent": "Codex Desktop/0.160.1 (Windows 10.0.19045; x86_64) unknown (Codex Desktop; 26.818.61809)",
+   "source": "profile:CodexCli"
+  }
+ },
+ {
+  "name": "codexversion_profile_disabled",
+  "kind": "codexversion",
+  "input": {
+   "profileJson": "{\"Id\":\"10000000-0000-0000-0000-000000000003\",\"Key\":\"CodexCli\",\"Name\":\"Codex Desktop 官方客户端 (默认)\",\"HeadersJson\":\"{\\\"User-Agent\\\":\\\"Codex Desktop/0.160.1 (x)\\\"}\",\"IsBuiltIn\":true,\"IsEnabled\":false,\"SortOrder\":3,\"CreatedAt\":\"2026-11-30T00:00:00+00:00\"}",
+   "configured": "0.155.0"
+  },
+  "output": {
+   "clientVersion": "0.155.0",
+   "userAgent": "Codex Desktop/0.155.0 (Windows 10.0.19045; x86_64) unknown (Codex Desktop; 26.818.61809)",
+   "source": "fallback"
+  }
+ },
+ {
+  "name": "codexversion_profile_no_ua",
+  "kind": "codexversion",
+  "input": {
+   "profileJson": "{\"Id\":\"10000000-0000-0000-0000-000000000003\",\"Key\":\"CodexCli\",\"Name\":\"Codex Desktop 官方客户端 (默认)\",\"HeadersJson\":\"{\\\"Originator\\\":\\\"Codex Desktop\\\"}\",\"IsBuiltIn\":true,\"IsEnabled\":true,\"SortOrder\":3,\"CreatedAt\":\"2026-11-30T00:00:00+00:00\"}",
+   "configured": ""
+  },
+  "output": {
+   "clientVersion": "0.153.3",
+   "userAgent": "Codex Desktop/0.153.3 (Windows 10.0.19045; x86_64) unknown (Codex Desktop; 26.818.61809)",
+   "source": "fallback"
+  }
+ },
+ {
+  "name": "codexversion_profile_ua_no_version",
+  "kind": "codexversion",
+  "input": {
+   "profileJson": "{\"Id\":\"10000000-0000-0000-0000-000000000003\",\"Key\":\"CodexCli\",\"Name\":\"Codex Desktop 官方客户端 (默认)\",\"HeadersJson\":\"{\\\"User-Agent\\\":\\\"Codex Desktop unknown\\\"}\",\"IsBuiltIn\":true,\"IsEnabled\":true,\"SortOrder\":3,\"CreatedAt\":\"2026-11-30T00:00:00+00:00\"}",
+   "configured": "  0.157.0  "
+  },
+  "output": {
+   "clientVersion": "0.157.0",
+   "userAgent": "Codex Desktop/0.157.0 (Windows 10.0.19045; x86_64) unknown (Codex Desktop; 26.818.61809)",
+   "source": "fallback"
+  }
+ },
+ {
+  "name": "codexversion_profile_bad_headers_json",
+  "kind": "codexversion",
+  "input": {
+   "profileJson": "{\"Id\":\"10000000-0000-0000-0000-000000000003\",\"Key\":\"CodexCli\",\"Name\":\"Codex Desktop 官方客户端 (默认)\",\"HeadersJson\":\"not json\",\"IsBuiltIn\":true,\"IsEnabled\":true,\"SortOrder\":3,\"CreatedAt\":\"2026-11-30T00:00:00+00:00\"}",
+   "configured": ""
+  },
+  "output": {
+   "clientVersion": "0.153.3",
+   "userAgent": "Codex Desktop/0.153.3 (Windows 10.0.19045; x86_64) unknown (Codex Desktop; 26.818.61809)",
+   "source": "fallback"
+  }
+ },
+ {
+  "name": "codexversion_profile_empty_headers",
+  "kind": "codexversion",
+  "input": {
+   "profileJson": "{\"Id\":\"10000000-0000-0000-0000-000000000003\",\"Key\":\"CodexCli\",\"Name\":\"Codex Desktop 官方客户端 (默认)\",\"HeadersJson\":\"{}\",\"IsBuiltIn\":true,\"IsEnabled\":true,\"SortOrder\":3,\"CreatedAt\":\"2026-11-30T00:00:00+00:00\"}",
+   "configured": ""
+  },
+  "output": {
+   "clientVersion": "0.153.3",
+   "userAgent": "Codex Desktop/0.153.3 (Windows 10.0.19045; x86_64) unknown (Codex Desktop; 26.818.61809)",
+   "source": "fallback"
+  }
+ },
+ {
+  "name": "codexversion_profile_lower_case_ua_key",
+  "kind": "codexversion",
+  "input": {
+   "profileJson": "{\"Id\":\"10000000-0000-0000-0000-000000000003\",\"Key\":\"CodexCli\",\"Name\":\"Codex Desktop 官方客户端 (默认)\",\"HeadersJson\":\"{\\\"user-agent\\\":\\\"Codex Desktop/0.160.1 (x)\\\"}\",\"IsBuiltIn\":true,\"IsEnabled\":true,\"SortOrder\":3,\"CreatedAt\":\"2026-11-30T00:00:00+00:00\"}",
+   "configured": ""
+  },
+  "output": {
+   "clientVersion": "0.153.3",
+   "userAgent": "Codex Desktop/0.153.3 (Windows 10.0.19045; x86_64) unknown (Codex Desktop; 26.818.61809)",
+   "source": "fallback"
+  }
+ },
+ {
+  "name": "codexversion_profile_ua_surrounding_ws",
+  "kind": "codexversion",
+  "input": {
+   "profileJson": "{\"Id\":\"10000000-0000-0000-0000-000000000003\",\"Key\":\"CodexCli\",\"Name\":\"Codex Desktop 官方客户端 (默认)\",\"HeadersJson\":\"{\\\"User-Agent\\\":\\\"  Codex Desktop/0.160.1 (x)  \\\"}\",\"IsBuiltIn\":true,\"IsEnabled\":true,\"SortOrder\":3,\"CreatedAt\":\"2026-11-30T00:00:00+00:00\"}",
+   "configured": ""
+  },
+  "output": {
+   "clientVersion": "0.160.1",
+   "userAgent": "Codex Desktop/0.160.1 (x)",
+   "source": "profile:CodexCli"
+  }
+ },
+ {
+  "name": "codexversion_profile_headers_value_not_string",
+  "kind": "codexversion",
+  "input": {
+   "profileJson": "{\"Id\":\"10000000-0000-0000-0000-000000000003\",\"Key\":\"CodexCli\",\"Name\":\"Codex Desktop 官方客户端 (默认)\",\"HeadersJson\":\"{\\\"User-Agent\\\":123}\",\"IsBuiltIn\":true,\"IsEnabled\":true,\"SortOrder\":3,\"CreatedAt\":\"2026-11-30T00:00:00+00:00\"}",
+   "configured": ""
+  },
+  "output": {
+   "clientVersion": "0.153.3",
+   "userAgent": "Codex Desktop/0.153.3 (Windows 10.0.19045; x86_64) unknown (Codex Desktop; 26.818.61809)",
+   "source": "fallback"
+  }
+ },
+ {
+  "name": "codexversion_profile_prerelease_ua",
+  "kind": "codexversion",
+  "input": {
+   "profileJson": "{\"Id\":\"10000000-0000-0000-0000-000000000003\",\"Key\":\"CodexCli\",\"Name\":\"Codex Desktop 官方客户端 (默认)\",\"HeadersJson\":\"{\\\"User-Agent\\\":\\\"Codex Desktop/0.161.0-alpha.2 (x)\\\"}\",\"IsBuiltIn\":true,\"IsEnabled\":true,\"SortOrder\":3,\"CreatedAt\":\"2026-11-30T00:00:00+00:00\"}",
+   "configured": ""
+  },
+  "output": {
+   "clientVersion": "0.161.0-alpha.2",
+   "userAgent": "Codex Desktop/0.161.0-alpha.2 (x)",
+   "source": "profile:CodexCli"
+  }
+ },
+ {
+  "name": "codexversion_no_profile_trim_config",
+  "kind": "codexversion",
+  "input": {
+   "profileJson": null,
+   "configured": "  0.159.0 "
+  },
+  "output": {
+   "clientVersion": "0.159.0",
+   "userAgent": "Codex Desktop/0.159.0 (Windows 10.0.19045; x86_64) unknown (Codex Desktop; 26.818.61809)",
+   "source": "fallback"
+  }
+ },
+ {
+  "name": "codexversion_no_profile_blank_config",
+  "kind": "codexversion",
+  "input": {
+   "profileJson": null,
+   "configured": ""
+  },
+  "output": {
+   "clientVersion": "0.153.3",
+   "userAgent": "Codex Desktop/0.153.3 (Windows 10.0.19045; x86_64) unknown (Codex Desktop; 26.818.61809)",
+   "source": "fallback"
+  }
+ },
+ {
+  "name": "codexversion_catalog_throws_fallback",
+  "kind": "codexversion",
+  "input": {
+   "profileJson": null,
+   "configured": ""
+  },
+  "output": {
+   "clientVersion": "0.153.3",
+   "userAgent": "Codex Desktop/0.153.3 (Windows 10.0.19045; x86_64) unknown (Codex Desktop; 26.818.61809)",
+   "source": "fallback"
+  }
+ }
+]

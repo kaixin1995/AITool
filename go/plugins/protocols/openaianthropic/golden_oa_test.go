@@ -159,6 +159,7 @@ func TestGoldenOA(t *testing.T) {
 		t.Fatal(err)
 	}
 	reg := Registry()
+	goldenRan := 0
 	for _, fx := range all {
 		name := fx.Name
 		isOA := strings.Contains(name, "o2a") || strings.Contains(name, "a2o") ||
@@ -168,6 +169,7 @@ func TestGoldenOA(t *testing.T) {
 			continue
 		}
 		fx := fx
+		goldenRan++
 		t.Run(name, func(t *testing.T) {
 			switch fx.Kind {
 			case "req":
@@ -211,6 +213,9 @@ func TestGoldenOA(t *testing.T) {
 				compareEventSequences(t, fx.Outputs, gotEvents)
 			}
 		})
+	}
+	if goldenRan != 13 {
+		t.Fatalf("样本数不符: 期望 %d，实际 %d（过滤条件写错会静默少测）", 13, goldenRan)
 	}
 }
 

@@ -34,6 +34,7 @@ func TestGoldenResponses(t *testing.T) {
 	if err := json.Unmarshal(data, &all); err != nil {
 		t.Fatal(err)
 	}
+	goldenRan := 0
 	for _, fx := range all {
 		name := fx.Name
 		isResp := strings.Contains(name, "c2r") || strings.Contains(name, "r2c") ||
@@ -43,6 +44,7 @@ func TestGoldenResponses(t *testing.T) {
 			continue
 		}
 		fx := fx
+		goldenRan++
 		t.Run(name, func(t *testing.T) {
 			switch fx.Kind {
 			case "req":
@@ -102,6 +104,9 @@ func TestGoldenResponses(t *testing.T) {
 				compareStreamEvents(t, fx.Output, got)
 			}
 		})
+	}
+	if goldenRan != 8 {
+		t.Fatalf("样本数不符: 期望 %d，实际 %d（过滤条件写错会静默少测）", 8, goldenRan)
 	}
 }
 
