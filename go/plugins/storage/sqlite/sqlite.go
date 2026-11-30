@@ -194,7 +194,7 @@ func (p *StoragePlugin) Register(reg pluginsdk.Registrar) error {
 	return reg.ProvideStorage(p.backend)
 }
 
-func (p *StoragePlugin) Start(context.Context, pluginsdk.Runtime) error { return nil }
+func (p *StoragePlugin) Start(context.Context, pluginsdk.Runtime) error    { return nil }
 func (p *StoragePlugin) Reload(_ context.Context, _ json.RawMessage) error { return nil }
 func (p *StoragePlugin) Stop(ctx context.Context) error {
 	// 优雅停机：WAL checkpoint 后关闭

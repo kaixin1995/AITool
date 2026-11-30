@@ -405,11 +405,11 @@ func (c *Cache) expandAll(ctx context.Context) (map[string][]*RouteTarget, map[s
 				SupportsResponses: SupportsResponses(site.SupportsOpenAi, site.SupportsAnthropic, site.SupportsResponses, site.ProtocolType),
 				EndpointPathMode:  site.EndpointPathMode, BaseUrl: site.BaseUrl,
 				ExternalModelName: r.ExternalModelName, UpstreamModelName: r.UpstreamModelName,
-				SiteModelName: r.SiteModelName,
-				ExtraHeadersJson:   mergeExtraHeaders(site.ExtraHeadersJson, modelItem, mapping),
-				ClientEmulation:    clientEmulation,
-				EgressProxyUrl:     egress,
-				ModelPriority:      r.ModelPriority, InstancePriority: r.InstancePriority, Priority: r.Priority,
+				SiteModelName:    r.SiteModelName,
+				ExtraHeadersJson: mergeExtraHeaders(site.ExtraHeadersJson, modelItem, mapping),
+				ClientEmulation:  clientEmulation,
+				EgressProxyUrl:   egress,
+				ModelPriority:    r.ModelPriority, InstancePriority: r.InstancePriority, Priority: r.Priority,
 				OverrideReasoningEffort: override,
 				CompatibilityRulesJson:  compatRules,
 				AvailabilityMode:        NormalizeAvailabilityMode(r.AvailabilityMode),
@@ -529,8 +529,8 @@ func sortTargets(ts []*RouteTarget) []*RouteTarget {
 }
 
 type keyCandidate struct {
-	id     string
-	apiKey string
+	id             string
+	apiKey         string
 	EgressProxyUrl *string
 }
 
@@ -584,7 +584,6 @@ func selectEgress(mappingEgress, keyEgress, siteEgress *string) string {
 	}
 	return ""
 }
-
 
 // mergeExtraHeaders 三层合并（站点 → 模型 → 映射，后者覆盖前者）。
 func mergeExtraHeaders(siteHeaders *string, model *domain.ModelLibraryItem, mapping domain.SiteModelMapping) string {

@@ -1,12 +1,12 @@
 package kernel
 
 import (
-	"log/slog"
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"io"
+	"log/slog"
+	"net/http"
 	"net/http/httptest"
 	"sync"
 	"sync/atomic"

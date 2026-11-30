@@ -2,8 +2,8 @@ package migrate
 
 import (
 	"context"
-	"os"
 	"encoding/base64"
+	"os"
 	"path/filepath"
 	"testing"
 

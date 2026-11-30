@@ -126,7 +126,7 @@ func ConvertAnthropicResponseToResponses(body []byte, requestBody []byte, model 
 			}
 			reasoningItem := map[string]any{
 				"type": "reasoning", "id": "rs_" + randHex(32),
-				"status": "completed",
+				"status":  "completed",
 				"summary": []any{map[string]any{"type": "summary_text", "text": thinkingText}},
 			}
 			if strings.TrimSpace(signature) != "" {
@@ -195,8 +195,8 @@ func ConvertAnthropicResponseToResponses(body []byte, requestBody []byte, model 
 				"total_tokens": outputTokens,
 			},
 			"input_tokens_details": map[string]any{
-				"cached_tokens":           cacheRead,
-				"cached_creation_tokens":  cacheCreation,
+				"cached_tokens":          cacheRead,
+				"cached_creation_tokens": cacheCreation,
 			},
 		},
 	}
@@ -317,9 +317,9 @@ func ConvertResponsesResponseToAnthropic(body []byte, model string, in, cached, 
 				restoredName = mapped
 			}
 			content = append(content, map[string]any{
-				"type": "tool_use",
-				"id":   sanitizeAnthropicToolUseId(str(item["call_id"])),
-				"name": restoredName,
+				"type":  "tool_use",
+				"id":    sanitizeAnthropicToolUseId(str(item["call_id"])),
+				"name":  restoredName,
 				"input": toolInput,
 			})
 		}
@@ -372,11 +372,11 @@ func ConvertResponsesResponseToAnthropic(body []byte, model string, in, cached, 
 		responseID = "msg_" + randHex(32)
 	}
 	return json.Marshal(map[string]any{
-		"id":     responseID,
-		"type":   "message",
-		"role":   "assistant",
-		"model":  modelOf(root, model),
-		"content": content,
+		"id":            responseID,
+		"type":          "message",
+		"role":          "assistant",
+		"model":         modelOf(root, model),
+		"content":       content,
 		"stop_reason":   stopReason,
 		"stop_sequence": nil,
 		"usage": map[string]any{

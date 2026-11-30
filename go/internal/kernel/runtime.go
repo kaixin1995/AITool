@@ -54,15 +54,15 @@ func (p *pluginRuntime) ScheduleJob(spec pluginsdk.JobSpec) error {
 	return p.kernel.scheduler.Add(p.pluginID, spec)
 }
 
-func (p *pluginRuntime) Storage() pluginsdk.StorageBackend  { return p.kernel.Storage() }
-func (p *pluginRuntime) Vault() pluginsdk.SecretVault       { return p.kernel.Vault() }
+func (p *pluginRuntime) Storage() pluginsdk.StorageBackend { return p.kernel.Storage() }
+func (p *pluginRuntime) Vault() pluginsdk.SecretVault      { return p.kernel.Vault() }
 
 // ---- Registrar 实现：Register 期间收集贡献 ----
 
 type registrar struct {
-	id        string
-	kernel    *Kernel
-	contribs  contributions
+	id       string
+	kernel   *Kernel
+	contribs contributions
 }
 
 func newRegistrar(id string, k *Kernel) *registrar {

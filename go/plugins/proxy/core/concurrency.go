@@ -15,7 +15,7 @@ import (
 type AcquireMode int
 
 const (
-	ModeSkipOnFull AcquireMode = 0
+	ModeSkipOnFull  AcquireMode = 0
 	ModeWaitForSlot AcquireMode = 1
 )
 

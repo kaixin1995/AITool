@@ -72,12 +72,12 @@ func (s *KeyStore) TryReadCurrentGeneration(ctx context.Context) (string, error)
 }
 
 type keyRow struct {
-	Version     int
+	Version      int
 	ProtectedKey string
 }
 
 type metadataRow struct {
-	Version               int
+	Version                 int
 	ProtectedKeyFingerprint string
 }
 

@@ -31,10 +31,10 @@ type Plugin struct {
 func (p *Plugin) Manifest() pluginsdk.PluginManifest {
 	return pluginsdk.PluginManifest{
 		ID: "aitool.admin.auth", Name: "认证管理", Version: "1.0.0",
-		Category:   pluginsdk.CategoryAdmin,
-		Capabilities: []pluginsdk.Capability{pluginsdk.CapAdminRoutes, pluginsdk.CapStorageRead},
+		Category:       pluginsdk.CategoryAdmin,
+		Capabilities:   []pluginsdk.Capability{pluginsdk.CapAdminRoutes, pluginsdk.CapStorageRead},
 		DefaultEnabled: true,
-		Description: "后台登录/JWT/首次设置/IP 防爆破",
+		Description:    "后台登录/JWT/首次设置/IP 防爆破",
 	}
 }
 
@@ -92,11 +92,11 @@ func (p *Plugin) handleStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	feats := p.loadFeatureFlags(r.Context())
 	writeJSON(w, http.StatusOK, map[string]any{
-		"hasPassword":      hasPassword,
-		"isAuthenticated":  isAuthenticated,
-		"version":          config.Version,
-		"buildTime":        config.BuildTime,
-		"features":         feats,
+		"hasPassword":     hasPassword,
+		"isAuthenticated": isAuthenticated,
+		"version":         config.Version,
+		"buildTime":       config.BuildTime,
+		"features":        feats,
 	})
 }
 
@@ -131,10 +131,10 @@ func (p *Plugin) loadFeatureFlags(ctx context.Context) map[string]any {
 }
 
 type credentials struct {
-	Password       string `json:"password"`
+	Password        string `json:"password"`
 	ConfirmPassword string `json:"confirmPassword"`
-	RefreshToken   string `json:"refreshToken"`
-	BootstrapToken string `json:"bootstrapToken"`
+	RefreshToken    string `json:"refreshToken"`
+	BootstrapToken  string `json:"bootstrapToken"`
 }
 
 // tokenPayload 对齐 .NET tokens 匿名对象形状。

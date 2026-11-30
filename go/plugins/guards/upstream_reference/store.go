@@ -40,8 +40,8 @@ func NewOwnerStore(writer, reader *sql.DB, ttl *time.Duration, gen GenerationRea
 	}
 	return &OwnerStore{
 		Writer: writer, Reader: reader, TTL: effective,
-		Now:                time.Now,
-		GenerationReader:   gen,
+		Now:              time.Now,
+		GenerationReader: gen,
 	}, nil
 }
 

@@ -346,20 +346,20 @@ func (s *SecretService) TryApplyForSave(ctx context.Context, profileID string, e
 
 // ProxyProfileRow ProxyProfiles 表行（凭据受保护字段经 SecretService 读写）。
 type ProxyProfileRow struct {
-	ID                            string   `db:"Id" json:"id"`
-	Key                           string   `db:"Key" json:"key"`
-	Name                          string   `db:"Name" json:"name"`
-	ProxyURL                      string   `db:"ProxyUrl" json:"proxyUrl"`
-	Revision                      int64    `db:"Revision" json:"revision"`
-	ProtectedUsername             *string  `db:"ProtectedUsername" json:"-"`
-	ProtectedPassword             *string  `db:"ProtectedPassword" json:"-"`
-	ConfigurationError            *string  `db:"ConfigurationError" json:"configurationError"`
-	ProtectedLegacyConfiguration  *string  `db:"ProtectedLegacyConfiguration" json:"-"`
-	Description                   *string  `db:"Description" json:"description"`
-	IsEnabled                     bool     `db:"IsEnabled" json:"isEnabled"`
-	SortOrder                     int      `db:"SortOrder" json:"sortOrder"`
-	CreatedAt                     string   `db:"CreatedAt" json:"createdAt"`
-	UpdatedAt                     *string  `db:"UpdatedAt" json:"updatedAt,omitempty"`
+	ID                           string  `db:"Id" json:"id"`
+	Key                          string  `db:"Key" json:"key"`
+	Name                         string  `db:"Name" json:"name"`
+	ProxyURL                     string  `db:"ProxyUrl" json:"proxyUrl"`
+	Revision                     int64   `db:"Revision" json:"revision"`
+	ProtectedUsername            *string `db:"ProtectedUsername" json:"-"`
+	ProtectedPassword            *string `db:"ProtectedPassword" json:"-"`
+	ConfigurationError           *string `db:"ConfigurationError" json:"configurationError"`
+	ProtectedLegacyConfiguration *string `db:"ProtectedLegacyConfiguration" json:"-"`
+	Description                  *string `db:"Description" json:"description"`
+	IsEnabled                    bool    `db:"IsEnabled" json:"isEnabled"`
+	SortOrder                    int     `db:"SortOrder" json:"sortOrder"`
+	CreatedAt                    string  `db:"CreatedAt" json:"createdAt"`
+	UpdatedAt                    *string `db:"UpdatedAt" json:"updatedAt,omitempty"`
 }
 
 // TableName 表名（dbutil 反射映射）。

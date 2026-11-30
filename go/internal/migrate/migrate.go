@@ -7,9 +7,9 @@ package migrate
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/hex"
 	"database/sql"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -27,9 +27,9 @@ type ExportPackage struct {
 }
 
 type ProxyProfileSecrets struct {
-	ID        string  `json:"id"` // ProxyProfiles.Id
-	Username  *string `json:"username"`
-	Password  *string `json:"password"`
+	ID           string  `json:"id"` // ProxyProfiles.Id
+	Username     *string `json:"username"`
+	Password     *string `json:"password"`
 	LegacyConfig *string `json:"legacyConfiguration"`
 }
 

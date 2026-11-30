@@ -6,8 +6,8 @@ package gemini
 // 以 bytes.Buffer 手工按序拼接（字节级对齐，防上游键序指纹检测）；labels 九键由 map 序列化天然字母序。
 
 import (
-	"encoding/json"
 	crand "crypto/rand"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -158,15 +158,15 @@ func applyAntigravityCliWrap(inner map[string]any, model, trajectoryID string, s
 	}
 	// labels 全量 9 键（map 序列化天然字母序，与官方抓包键序一致）。
 	inner["labels"] = map[string]any{
-		"cascade_id":              trajectoryID,
-		"last_step_index":         fmt.Sprintf("%d", step-1),
-		"model_enum":              MapAntigravityModelEnum(model),
-		"request_id":              fmt.Sprintf("%s-%d", trajectoryID, step-1),
-		"root_cascade_id":         trajectoryID,
-		"trajectory_id":           trajectoryID,
-		"used_claude":             usedClaude,
+		"cascade_id":               trajectoryID,
+		"last_step_index":          fmt.Sprintf("%d", step-1),
+		"model_enum":               MapAntigravityModelEnum(model),
+		"request_id":               fmt.Sprintf("%s-%d", trajectoryID, step-1),
+		"root_cascade_id":          trajectoryID,
+		"trajectory_id":            trajectoryID,
+		"used_claude":              usedClaude,
 		"used_claude_conservative": usedClaude,
-		"used_non_gemini_model":   usedNonGemini,
+		"used_non_gemini_model":    usedNonGemini,
 	}
 
 	// toolConfig：客户端显式 tool_choice 映射出的配置保留，缺 mode 时补 VALIDATED。

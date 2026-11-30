@@ -45,26 +45,26 @@ func (ModelHealthMonitor) TableName() string { return "ModelHealthMonitors" }
 
 // DetectionTask Cron 自动巡检任务。
 type DetectionTask struct {
-	Id                string  `db:"Id"                json:"id"`
-	Name              string  `db:"Name"              json:"name"`
-	CronExpression    string  `db:"CronExpression"    json:"cronExpression"`
-	IntervalSeconds   int     `db:"IntervalSeconds"   json:"intervalSeconds"`
+	Id                 string  `db:"Id"                json:"id"`
+	Name               string  `db:"Name"              json:"name"`
+	CronExpression     string  `db:"CronExpression"    json:"cronExpression"`
+	IntervalSeconds    int     `db:"IntervalSeconds"   json:"intervalSeconds"`
 	SiteModelMappingId *string `db:"SiteModelMappingId" json:"siteModelMappingId"`
-	IsEnabled         bool    `db:"IsEnabled"         json:"isEnabled"`
+	IsEnabled          bool    `db:"IsEnabled"         json:"isEnabled"`
 	ModelLibraryItemId *string `db:"ModelLibraryItemId" json:"modelLibraryItemId"`
-	CreatedAt         DbTime  `db:"CreatedAt"         json:"createdAt"`
+	CreatedAt          DbTime  `db:"CreatedAt"         json:"createdAt"`
 }
 
 func (DetectionTask) TableName() string { return "DetectionTasks" }
 
 // DetectionTaskExecution 巡检执行记录。
 type DetectionTaskExecution struct {
-	Id             string  `db:"Id"             json:"id"`
-	DetectionTaskId string `db:"DetectionTaskId" json:"detectionTaskId"`
-	Status         string  `db:"Status"         json:"status"` // running/completed/failed
-	Summary        string  `db:"Summary"        json:"summary"`
-	StartedAt      DbTime  `db:"StartedAt"      json:"startedAt"`
-	FinishedAt     *DbTime `db:"FinishedAt"     json:"finishedAt"`
+	Id              string  `db:"Id"             json:"id"`
+	DetectionTaskId string  `db:"DetectionTaskId" json:"detectionTaskId"`
+	Status          string  `db:"Status"         json:"status"` // running/completed/failed
+	Summary         string  `db:"Summary"        json:"summary"`
+	StartedAt       DbTime  `db:"StartedAt"      json:"startedAt"`
+	FinishedAt      *DbTime `db:"FinishedAt"     json:"finishedAt"`
 }
 
 func (DetectionTaskExecution) TableName() string { return "DetectionTaskExecutions" }

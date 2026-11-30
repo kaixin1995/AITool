@@ -11,22 +11,22 @@ import (
 
 // geminiToAnthropicStreamState Gemini → Anthropic 流式状态。
 type geminiToAnthropicStreamState struct {
-	MessageID               string
-	MessageStartSent        bool
-	CurrentBlockType        string // thinking / text / ""（无打开块）
-	CurrentBlockIndex       int
+	MessageID                string
+	MessageStartSent         bool
+	CurrentBlockType         string // thinking / text / ""（无打开块）
+	CurrentBlockIndex        int
 	CurrentThinkingSignature string
-	HasToolUse              bool
-	FinishReason            string
-	Completed               bool
-	InputTokens             int // 不含缓存
-	PromptTokens            *int
-	HasUsage                bool
-	CachedTokens            int
-	OutputTokens            int // candidates + thoughts
-	CandidatesTokens        int
-	ThoughtsTokens          int
-	ConversionFailed        bool
+	HasToolUse               bool
+	FinishReason             string
+	Completed                bool
+	InputTokens              int // 不含缓存
+	PromptTokens             *int
+	HasUsage                 bool
+	CachedTokens             int
+	OutputTokens             int // candidates + thoughts
+	CandidatesTokens         int
+	ThoughtsTokens           int
+	ConversionFailed         bool
 }
 
 func newGeminiToAnthropicStreamState() *geminiToAnthropicStreamState {
@@ -35,18 +35,18 @@ func newGeminiToAnthropicStreamState() *geminiToAnthropicStreamState {
 
 // geminiToOpenAiStreamState Gemini → OpenAI 流式共享状态。
 type geminiToOpenAiStreamState struct {
-	InputTokens      int
-	PromptTokens     *int
-	HasUsage         bool
-	CachedTokens     int
-	OutputTokens     int
-	CandidatesTokens int
-	ThoughtsTokens   int
-	FinishReason     string
-	Completed        bool
+	InputTokens       int
+	PromptTokens      *int
+	HasUsage          bool
+	CachedTokens      int
+	OutputTokens      int
+	CandidatesTokens  int
+	ThoughtsTokens    int
+	FinishReason      string
+	Completed         bool
 	NextToolCallIndex int
-	HasToolUse       bool
-	ConversionFailed bool
+	HasToolUse        bool
+	ConversionFailed  bool
 }
 
 func newGeminiToOpenAiStreamState() *geminiToOpenAiStreamState {
@@ -193,7 +193,7 @@ func ConvertGeminiSseChunkToAnthropic(dataPayload, modelName string, state *gemi
 					"type": "content_block_start", "index": state.CurrentBlockIndex,
 					"content_block": map[string]any{
 						"type": "tool_use", "id": toolID,
-						"name": orDef(str(functionCall["name"]), ""),
+						"name":  orDef(str(functionCall["name"]), ""),
 						"input": map[string]any{},
 					},
 				})

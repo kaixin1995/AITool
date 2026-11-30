@@ -5,7 +5,7 @@ import "sync/atomic"
 
 // Gauge 通用在飞计数器；ActivityAt 供闲时内存归还判定。
 type Gauge struct {
-	count     atomic.Int64
+	count      atomic.Int64
 	lastActive atomic.Int64 // UnixMilli
 }
 

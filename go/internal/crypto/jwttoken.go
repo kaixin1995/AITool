@@ -169,11 +169,11 @@ func (s *JWTService) buildAccessToken(subject string, notBefore, expires time.Ti
 		"sub":  subject,
 		"name": "admin",
 		"http://schemas.xmlsoap.org/ws/2005/05/identity/claims/name": "admin",
-		"jti":  newGuidN(),
-		"nbf":  notBefore.Unix(),
-		"exp":  expires.Unix(),
-		"iss":  s.opts.Issuer,
-		"aud":  s.opts.Audience,
+		"jti": newGuidN(),
+		"nbf": notBefore.Unix(),
+		"exp": expires.Unix(),
+		"iss": s.opts.Issuer,
+		"aud": s.opts.Audience,
 	}
 	return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(s.keyBytes)
 }

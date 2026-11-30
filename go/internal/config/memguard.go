@@ -22,7 +22,7 @@ func ApplyMemoryGuard(s *Settings, logger *slog.Logger) {
 }
 
 // StartIdleReleaser 在飞数 0 且静默达阈值时调用 debug.FreeOSMemory() 归还空闲堆页
-//（纯 Go 跨平台，替代 .NET 的 LOH 压缩 + Linux malloc_trim 组合）。
+// （纯 Go 跨平台，替代 .NET 的 LOH 压缩 + Linux malloc_trim 组合）。
 func StartIdleReleaser(ctx context.Context, s *Settings, gauge *metrics.Gauge, logger *slog.Logger) context.CancelFunc {
 	idleSec := s.NativeMemory.FreeOSMemoryIdleSeconds
 	if idleSec <= 0 {

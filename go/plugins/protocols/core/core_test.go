@@ -11,17 +11,17 @@ import (
 )
 
 type protoFixture struct {
-	Name           string `json:"name"`
-	Client         string `json:"client"`
-	Target         string `json:"target"`
-	Model          string `json:"model"`
-	Streaming      bool   `json:"streaming"`
-	OverrideEffort string `json:"overrideEffort"`
+	Name           string              `json:"name"`
+	Client         string              `json:"client"`
+	Target         string              `json:"target"`
+	Model          string              `json:"model"`
+	Streaming      bool                `json:"streaming"`
+	OverrideEffort string              `json:"overrideEffort"`
 	Rules          []CompatibilityRule `json:"rules"`
-	BaseURL        string `json:"baseUrl"`
-	IsPassthrough  bool   `json:"isPassthrough"`
-	Input          string `json:"input"`
-	Output         string `json:"output"`
+	BaseURL        string              `json:"baseUrl"`
+	IsPassthrough  bool                `json:"isPassthrough"`
+	Input          string              `json:"input"`
+	Output         string              `json:"output"`
 }
 
 func loadProtoFixtures(t *testing.T) []protoFixture {
@@ -110,15 +110,15 @@ func TestGoldenProtoCore(t *testing.T) {
 	for _, fx := range loadProtoFixtures(t) {
 		t.Run(fx.Name, func(t *testing.T) {
 			got := PrepareRequestBody(&TransformRequestInput{
-				ClientProtocol:  fx.Client,
-				TargetProtocol:  fx.Target,
-				RequestBody:     []byte(fx.Input),
-				TargetModelName: fx.Model,
-				EnableStreaming:      fx.Streaming,
+				ClientProtocol:          fx.Client,
+				TargetProtocol:          fx.Target,
+				RequestBody:             []byte(fx.Input),
+				TargetModelName:         fx.Model,
+				EnableStreaming:         fx.Streaming,
 				OverrideReasoningEffort: fx.OverrideEffort,
-				TargetBaseURL:        fx.BaseURL,
-				CompatibilityRules:   fx.Rules,
-				IsPassthrough:        fx.IsPassthrough,
+				TargetBaseURL:           fx.BaseURL,
+				CompatibilityRules:      fx.Rules,
+				IsPassthrough:           fx.IsPassthrough,
 			})
 			want := canonicalJSON(t, fx.Output)
 			gotCanonical := canonicalJSON(t, string(got))
@@ -203,4 +203,3 @@ func TestReasoningBudgetClamp(t *testing.T) {
 		t.Fatalf("max_tokens 不足应拒绝注入 thinking: %s", out2)
 	}
 }
-

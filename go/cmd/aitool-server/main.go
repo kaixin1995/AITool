@@ -1,30 +1,31 @@
 // aitool-server 宿主外壳：配置加载、微内核装配、SPA 托管、优雅停机。
 // Build Tags：
-//   默认（full）           —— 全功能 100% 复刻版
-//   -tags minimal_gateway  —— 仅核心网关 + 基础管理插件（Phase 2 起生效）
-//   -tags embed_frontend   —— go:embed 打包 wwwroot 单文件部署（发布脚本注入）
-//   -tags wasm_plugins     —— wazero Tier 3B 插件桥（默认 0 字节）
+//
+//	默认（full）           —— 全功能 100% 复刻版
+//	-tags minimal_gateway  —— 仅核心网关 + 基础管理插件（Phase 2 起生效）
+//	-tags embed_frontend   —— go:embed 打包 wwwroot 单文件部署（发布脚本注入）
+//	-tags wasm_plugins     —— wazero Tier 3B 插件桥（默认 0 字节）
 package main
 
 import (
-	"time"
 	"context"
 	"flag"
 	"fmt"
+	"net/http"
 	"os"
 	"os/signal"
-	"net/http"
 	"path/filepath"
+	"time"
 
 	"github.com/kaixin1995/AITool/go/internal/config"
 	"github.com/kaixin1995/AITool/go/internal/crypto"
 	"github.com/kaixin1995/AITool/go/internal/kernel"
-	"github.com/kaixin1995/AITool/go/internal/metadata"
-	admincore "github.com/kaixin1995/AITool/go/plugins/admin/core"
 	"github.com/kaixin1995/AITool/go/internal/logging"
+	"github.com/kaixin1995/AITool/go/internal/metadata"
 	"github.com/kaixin1995/AITool/go/internal/metrics"
 	"github.com/kaixin1995/AITool/go/internal/web"
 	"github.com/kaixin1995/AITool/go/pkg/pluginsdk"
+	admincore "github.com/kaixin1995/AITool/go/plugins/admin/core"
 	"github.com/kaixin1995/AITool/go/plugins/auth"
 	coreproxy "github.com/kaixin1995/AITool/go/plugins/proxy/core"
 	"github.com/kaixin1995/AITool/go/plugins/proxy/inbound"

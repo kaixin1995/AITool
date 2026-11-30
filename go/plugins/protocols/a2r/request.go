@@ -380,7 +380,7 @@ func ResponsesToAnthropic(body []byte, model string, streaming bool) ([]byte, er
 	// Anthropic 要求第一条消息是 user 角色；缺失时补占位。
 	if len(claudeMessages) == 0 {
 		claudeMessages = append(claudeMessages, map[string]any{
-			"role": "user",
+			"role":    "user",
 			"content": []any{map[string]any{"type": "text", "text": "..."}},
 		})
 	} else {
@@ -391,7 +391,7 @@ func ResponsesToAnthropic(body []byte, model string, streaming bool) ([]byte, er
 		}
 		if !strings.EqualFold(firstRole, "user") {
 			newMessages := []any{map[string]any{
-				"role": "user",
+				"role":    "user",
 				"content": []any{map[string]any{"type": "text", "text": "..."}},
 			}}
 			newMessages = append(newMessages, claudeMessages...)

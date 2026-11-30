@@ -24,18 +24,18 @@ type Options struct {
 
 // Kernel 微内核核心引擎。
 type Kernel struct {
-	opts       Options
-	logger     *slog.Logger
-	registry   *Registry
-	bus        *ServiceBus
-	events     *EventBus
-	scheduler  *JobScheduler
-	pipeline   PipelineHolder
+	opts        Options
+	logger      *slog.Logger
+	registry    *Registry
+	bus         *ServiceBus
+	events      *EventBus
+	scheduler   *JobScheduler
+	pipeline    PipelineHolder
 	pipelineGen atomic.Int64
-	router     DynamicRouter
-	guard      func(http.Handler) http.Handler
-	stopOnce   sync.Once
-	stopped    atomic.Bool
+	router      DynamicRouter
+	guard       func(http.Handler) http.Handler
+	stopOnce    sync.Once
+	stopped     atomic.Bool
 }
 
 // New 构建内核并装配初始快照。
@@ -47,13 +47,13 @@ func New(opts Options) *Kernel {
 		opts.Guard = UnauthenticatedGuard(ApiAuthWhitelist())
 	}
 	k := &Kernel{
-		opts:     opts,
-		logger:   opts.Logger,
-		registry: newRegistry(),
-		bus:      newServiceBus(),
-		events:   newEventBus(opts.Logger),
+		opts:      opts,
+		logger:    opts.Logger,
+		registry:  newRegistry(),
+		bus:       newServiceBus(),
+		events:    newEventBus(opts.Logger),
 		scheduler: newJobScheduler(opts.Logger),
-		guard:    opts.Guard,
+		guard:     opts.Guard,
 	}
 	k.rebuildPipelineAndRouter()
 	k.scheduler.Start()
@@ -207,12 +207,12 @@ func (k *Kernel) Shutdown(ctx context.Context) {
 
 // ---- 访问器 ----
 
-func (k *Kernel) Pipeline() *CompiledPipeline      { return k.pipeline.Load() }
-func (k *Kernel) Router() chi.Router               { return k.router.Load() }
-func (k *Kernel) Events() *EventBus                { return k.events }
-func (k *Kernel) Services() *ServiceBus            { return k.bus }
-func (k *Kernel) Scheduler() *JobScheduler         { return k.scheduler }
-func (k *Kernel) Logger() *slog.Logger             { return k.logger }
+func (k *Kernel) Pipeline() *CompiledPipeline { return k.pipeline.Load() }
+func (k *Kernel) Router() chi.Router          { return k.router.Load() }
+func (k *Kernel) Events() *EventBus           { return k.events }
+func (k *Kernel) Services() *ServiceBus       { return k.bus }
+func (k *Kernel) Scheduler() *JobScheduler    { return k.scheduler }
+func (k *Kernel) Logger() *slog.Logger        { return k.logger }
 func (k *Kernel) Storage() pluginsdk.StorageBackend {
 	for _, id := range k.registry.ids() {
 		e, _ := k.registry.get(id)
@@ -368,7 +368,7 @@ type apiResponse struct {
 
 // ---- 时间小工具 ----
 
-func nowUTC() time.Time          { return time.Now().UTC() }
+func nowUTC() time.Time { return time.Now().UTC() }
 func nowPtr() *time.Time {
 	t := time.Now()
 	return &t

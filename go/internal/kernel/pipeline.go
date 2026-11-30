@@ -65,7 +65,7 @@ type PipelineHolder struct {
 	ptr atomic.Pointer[CompiledPipeline]
 }
 
-func (h *PipelineHolder) Load() *CompiledPipeline  { return h.ptr.Load() }
+func (h *PipelineHolder) Load() *CompiledPipeline   { return h.ptr.Load() }
 func (h *PipelineHolder) Store(p *CompiledPipeline) { h.ptr.Store(p) }
 
 // buildPipeline 从注册表收集全部 Active 插件的贡献构建新快照。

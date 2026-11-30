@@ -19,21 +19,21 @@ type anthropicToolCallBlockState struct {
 
 // anthropicCoreState 块管理 / usage / 收尾共享状态（对齐 AnthropicOpenAiStreamState）。
 type anthropicCoreState struct {
-	MessageID         string
-	NextContentIndex  int
-	ThinkingIndex     int
-	TextIndex         int
-	ThinkingClosed    bool
-	TextClosed        bool
-	HadAnyContent     bool
-	ReceivedDoneEvent bool
-	ConversionFailed  bool
-	InputTokens       int
-	CachedTokens      int
+	MessageID           string
+	NextContentIndex    int
+	ThinkingIndex       int
+	TextIndex           int
+	ThinkingClosed      bool
+	TextClosed          bool
+	HadAnyContent       bool
+	ReceivedDoneEvent   bool
+	ConversionFailed    bool
+	InputTokens         int
+	CachedTokens        int
 	CacheCreationTokens int
-	OutputTokens      int
-	StopReason        string
-	ToolCalls         map[int]*anthropicToolCallBlockState
+	OutputTokens        int
+	StopReason          string
+	ToolCalls           map[int]*anthropicToolCallBlockState
 }
 
 func newAnthropicCoreState() *anthropicCoreState {
@@ -146,7 +146,7 @@ func buildAnthropicStreamStart(modelName string, state *anthropicCoreState) stri
 }
 
 // completeAnthropicStream 流收尾：关闭未关块 + message_delta（三桶口径）+ message_stop
-//（对齐 CompleteAnthropicStream）。
+// （对齐 CompleteAnthropicStream）。
 func completeAnthropicStream(state *anthropicCoreState) string {
 	var sb strings.Builder
 	if state.ThinkingIndex >= 0 && !state.ThinkingClosed {

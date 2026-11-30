@@ -68,7 +68,7 @@ func buildGeminiInnerFromAnthropicNode(anthropic map[string]any) (map[string]any
 		return nil, err
 	}
 	inner := map[string]any{
-		"contents":        contents,
+		"contents":         contents,
 		"generationConfig": buildGeminiGenerationConfigFromAnthropic(anthropic),
 	}
 	if systemInstruction := buildGeminiSystemInstructionFromAnthropic(anthropic["system"]); systemInstruction != nil {
@@ -1240,7 +1240,7 @@ func GetGeminiBaseModelName(modelName string) string {
 func mapOf(v any) map[string]any { m, _ := v.(map[string]any); return m }
 func arrOf(v any) []any          { a, _ := v.([]any); return a }
 func str(v any) string           { s, _ := v.(string); return s }
-func boolV(v any) bool            { b, _ := v.(bool); return b }
+func boolV(v any) bool           { b, _ := v.(bool); return b }
 func orDef(v, d string) string {
 	if strings.TrimSpace(v) == "" {
 		return d

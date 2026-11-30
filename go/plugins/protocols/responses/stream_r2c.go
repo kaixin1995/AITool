@@ -11,29 +11,29 @@ import (
 
 // responsesToChatStreamState 流式聚合共享状态。
 type responsesToChatStreamState struct {
-	RoleChunkSent     bool
-	Completed         bool
-	ConversionFailed  bool
-	Model             string
-	ContentText       strings.Builder
-	ReasoningText     strings.Builder
-	MessageItemDeltaByID   map[string]bool
-	MessageItemDeltaByIdx  map[int]bool
-	MessageItemDoneByID    map[string]bool
-	MessageItemDoneByIdx   map[int]bool
-	SawUnkeyedTextDelta    bool
-	ReasoningItemDeltaByID map[string]bool
-	ReasoningItemDeltaByIdx map[int]bool
-	ReasoningItemDoneByID  map[string]bool
-	ReasoningItemDoneByIdx  map[int]bool
+	RoleChunkSent            bool
+	Completed                bool
+	ConversionFailed         bool
+	Model                    string
+	ContentText              strings.Builder
+	ReasoningText            strings.Builder
+	MessageItemDeltaByID     map[string]bool
+	MessageItemDeltaByIdx    map[int]bool
+	MessageItemDoneByID      map[string]bool
+	MessageItemDoneByIdx     map[int]bool
+	SawUnkeyedTextDelta      bool
+	ReasoningItemDeltaByID   map[string]bool
+	ReasoningItemDeltaByIdx  map[int]bool
+	ReasoningItemDoneByID    map[string]bool
+	ReasoningItemDoneByIdx   map[int]bool
 	SawUnkeyedReasoningDelta bool
-	ToolCalls              map[int]*responsesToolCallState
-	ToolCallChatIndices    map[int]int
-	InputTokens            int
-	CachedTokens           int
-	CacheWriteTokens       int
-	OutputTokens           int
-	ReverseToolNames       map[string]string
+	ToolCalls                map[int]*responsesToolCallState
+	ToolCallChatIndices      map[int]int
+	InputTokens              int
+	CachedTokens             int
+	CacheWriteTokens         int
+	OutputTokens             int
+	ReverseToolNames         map[string]string
 }
 
 // responsesToolCallState 单个工具调用增量状态。
@@ -47,24 +47,24 @@ type responsesToolCallState struct {
 }
 
 // ConvertResponsesStreamingToChat 完整 Responses SSE 聚合为 Chat SSE chunks
-//（对齐 .NET 公开重载；reverse 工具名映射可空）。
+// （对齐 .NET 公开重载；reverse 工具名映射可空）。
 func ConvertResponsesStreamingToChat(sseBody, modelName string, in, cached, out int64, reverseToolNames map[string]string) string {
 	state := &responsesToChatStreamState{
-		Model:                     modelName,
-		InputTokens:               int(in),
-		CachedTokens:              int(cached),
-		OutputTokens:              int(out),
-		MessageItemDeltaByID:      map[string]bool{},
-		MessageItemDeltaByIdx:     map[int]bool{},
-		MessageItemDoneByID:       map[string]bool{},
-		MessageItemDoneByIdx:      map[int]bool{},
-		ReasoningItemDeltaByID:    map[string]bool{},
-		ReasoningItemDeltaByIdx:   map[int]bool{},
-		ReasoningItemDoneByID:     map[string]bool{},
-		ReasoningItemDoneByIdx:    map[int]bool{},
-		ToolCalls:                 map[int]*responsesToolCallState{},
-		ToolCallChatIndices:       map[int]int{},
-		ReverseToolNames:          map[string]string{},
+		Model:                   modelName,
+		InputTokens:             int(in),
+		CachedTokens:            int(cached),
+		OutputTokens:            int(out),
+		MessageItemDeltaByID:    map[string]bool{},
+		MessageItemDeltaByIdx:   map[int]bool{},
+		MessageItemDoneByID:     map[string]bool{},
+		MessageItemDoneByIdx:    map[int]bool{},
+		ReasoningItemDeltaByID:  map[string]bool{},
+		ReasoningItemDeltaByIdx: map[int]bool{},
+		ReasoningItemDoneByID:   map[string]bool{},
+		ReasoningItemDoneByIdx:  map[int]bool{},
+		ToolCalls:               map[int]*responsesToolCallState{},
+		ToolCallChatIndices:     map[int]int{},
+		ReverseToolNames:        map[string]string{},
 	}
 	for k, v := range reverseToolNames {
 		state.ReverseToolNames[k] = v
@@ -465,7 +465,7 @@ func convertResponsesStreamingToChat(sseBody string, state *responsesToChatStrea
 				ensureRoleChunk()
 				builder.WriteString(buildChatCompletionChunk(state.Model, map[string]any{
 					"tool_calls": []any{map[string]any{
-						"index": chatIndex,
+						"index":    chatIndex,
 						"function": map[string]any{"arguments": deltaText},
 					}},
 				}, "", nil))
@@ -491,7 +491,7 @@ func convertResponsesStreamingToChat(sseBody string, state *responsesToChatStrea
 					ensureRoleChunk()
 					builder.WriteString(buildChatCompletionChunk(state.Model, map[string]any{
 						"tool_calls": []any{map[string]any{
-							"index": chatIndex,
+							"index":    chatIndex,
 							"function": map[string]any{"arguments": normalizedArgs},
 						}},
 					}, "", nil))
@@ -538,7 +538,7 @@ func convertResponsesStreamingToChat(sseBody string, state *responsesToChatStrea
 					ensureRoleChunk()
 					builder.WriteString(buildChatCompletionChunk(state.Model, map[string]any{
 						"tool_calls": []any{map[string]any{
-							"index": chatIndex,
+							"index":    chatIndex,
 							"function": map[string]any{"arguments": string(jsonArgs)},
 						}},
 					}, "", nil))
@@ -693,7 +693,7 @@ func (state *responsesToChatStreamState) handleToolCallDone(
 			toolCall.ArgumentsEmitted = true
 			builder.WriteString(buildChatCompletionChunk(state.Model, map[string]any{
 				"tool_calls": []any{map[string]any{
-					"index": chatIndex,
+					"index":    chatIndex,
 					"function": map[string]any{"arguments": fallbackArgs},
 				}},
 			}, "", nil))
@@ -846,7 +846,7 @@ func (state *responsesToChatStreamState) handleCompleted(
 					toolCall.ArgumentsEmitted = true
 					builder.WriteString(buildChatCompletionChunk(state.Model, map[string]any{
 						"tool_calls": []any{map[string]any{
-							"index": chatIndex,
+							"index":    chatIndex,
 							"function": map[string]any{"arguments": arguments},
 						}},
 					}, "", nil))

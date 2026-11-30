@@ -82,7 +82,7 @@ type gzipResponseWriter struct {
 type syncOnce struct{ done atomic.Bool }
 
 // maybeCompress 首次 WriteHeader/Write 时判定：Content-Type 已定 → 立即决定是否压缩
-//（必须在 WriteHeader 透传前置好 Content-Encoding，否则头已固化）。
+// （必须在 WriteHeader 透传前置好 Content-Encoding，否则头已固化）。
 func (g *gzipResponseWriter) maybeCompress() {
 	if !g.headerOnce.done.CompareAndSwap(false, true) {
 		return

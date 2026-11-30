@@ -13,23 +13,23 @@ import (
 )
 
 type oaFixture struct {
-	Name      string `json:"name"`
-	Kind      string `json:"kind"`
-	Client    string `json:"client"`
-	Target    string `json:"target"`
-	Model     string `json:"model"`
-	Streaming bool   `json:"streaming"`
-	InTokens  int64  `json:"inTokens"`
-	Cached    int64  `json:"cachedTokens"`
-	OutTokens int64  `json:"outTokens"`
-	Override  string `json:"overrideEffort"`
-	BaseURL   string `json:"baseUrl"`
+	Name      string                   `json:"name"`
+	Kind      string                   `json:"kind"`
+	Client    string                   `json:"client"`
+	Target    string                   `json:"target"`
+	Model     string                   `json:"model"`
+	Streaming bool                     `json:"streaming"`
+	InTokens  int64                    `json:"inTokens"`
+	Cached    int64                    `json:"cachedTokens"`
+	OutTokens int64                    `json:"outTokens"`
+	Override  string                   `json:"overrideEffort"`
+	BaseURL   string                   `json:"baseUrl"`
 	Rules     []core.CompatibilityRule `json:"rules"`
-	IsPass    bool   `json:"isPassthrough"`
-	Input     string `json:"input"`
-	Output    string `json:"output"`
-	Inputs    []string `json:"inputs"`
-	Outputs   []string `json:"outputs"`
+	IsPass    bool                     `json:"isPassthrough"`
+	Input     string                   `json:"input"`
+	Output    string                   `json:"output"`
+	Inputs    []string                 `json:"inputs"`
+	Outputs   []string                 `json:"outputs"`
 }
 
 // jsonEqual 解析两段 JSON（UseNumber 保精度）→ 深度相等比较（消除编码歧义）。
@@ -112,26 +112,37 @@ func deepEqualNorm(a, b any) bool {
 	na, aIsNum := a.(json.Number)
 	nb, bIsNum := b.(json.Number)
 	if aIsNum && bIsNum {
-		fa, e1 := na.Float64(); fb, e2 := nb.Float64()
-		if e1 == nil && e2 == nil { return fa == fb }
+		fa, e1 := na.Float64()
+		fb, e2 := nb.Float64()
+		if e1 == nil && e2 == nil {
+			return fa == fb
+		}
 		return na == nb
 	}
 	am, aOk := a.(map[string]any)
 	bm, bOk := b.(map[string]any)
 	if aOk && bOk {
-		if len(am) != len(bm) { return false }
+		if len(am) != len(bm) {
+			return false
+		}
 		for k, v := range am {
 			bv, ok := bm[k]
-			if !ok || !deepEqualNorm(v, bv) { return false }
+			if !ok || !deepEqualNorm(v, bv) {
+				return false
+			}
 		}
 		return true
 	}
 	as, aIsS := a.([]any)
 	bs, bIsS := b.([]any)
 	if aIsS && bIsS {
-		if len(as) != len(bs) { return false }
+		if len(as) != len(bs) {
+			return false
+		}
 		for i := range as {
-			if !deepEqualNorm(as[i], bs[i]) { return false }
+			if !deepEqualNorm(as[i], bs[i]) {
+				return false
+			}
 		}
 		return true
 	}
@@ -161,15 +172,15 @@ func TestGoldenOA(t *testing.T) {
 			switch fx.Kind {
 			case "req":
 				got := core.PrepareRequestBody(&core.TransformRequestInput{
-					ClientProtocol:          fx.Client,
-					TargetProtocol:          fx.Target,
-					RequestBody:             []byte(fx.Input),
-					TargetModelName:         fx.Model,
-					EnableStreaming:         fx.Streaming,
-					TargetBaseURL:           fx.BaseURL,
-					CompatibilityRules:      fx.Rules,
-					IsPassthrough:           fx.IsPass,
-					Converters:              reg,
+					ClientProtocol:     fx.Client,
+					TargetProtocol:     fx.Target,
+					RequestBody:        []byte(fx.Input),
+					TargetModelName:    fx.Model,
+					EnableStreaming:    fx.Streaming,
+					TargetBaseURL:      fx.BaseURL,
+					CompatibilityRules: fx.Rules,
+					IsPassthrough:      fx.IsPass,
+					Converters:         reg,
 				})
 				if !jsonEqual(t, fx.Output, string(got)) {
 					t.Fatalf("请求语义不一致:\n want = %s\n got  = %s", fx.Output, string(got))
@@ -240,8 +251,14 @@ func compareEventSequences(t *testing.T, want, got []string) {
 func stripIDs(v any) {
 	switch t := v.(type) {
 	case map[string]any:
-		if _, ok := t["created"]; ok { t["created"] = 0 }
-		if id, ok := t["id"].(string); ok { if strings.Contains(id, "chatcmpl-") || strings.HasPrefix(id, "msg_") { t["id"] = "<id>" } }
+		if _, ok := t["created"]; ok {
+			t["created"] = 0
+		}
+		if id, ok := t["id"].(string); ok {
+			if strings.Contains(id, "chatcmpl-") || strings.HasPrefix(id, "msg_") {
+				t["id"] = "<id>"
+			}
+		}
 	}
 	switch t := v.(type) {
 	case map[string]any:

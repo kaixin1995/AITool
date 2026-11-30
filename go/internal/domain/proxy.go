@@ -13,34 +13,34 @@ func (ProxyRouteEntry) TableName() string { return "ProxyRouteEntries" }
 
 // ProxyRouteRule 路由候选规则：TargetKind Site=直接站点 / RouteEntry=引用另一入口。
 type ProxyRouteRule struct {
-	Id                     string  `db:"Id"                     json:"id"`
-	ExternalModelName      string  `db:"ExternalModelName"      json:"externalModelName"`
-	UpstreamModelName      string  `db:"UpstreamModelName"      json:"upstreamModelName"`
-	TargetKind             string  `db:"TargetKind"             json:"targetKind"`
-	TargetRouteEntryId     *string `db:"TargetRouteEntryId"     json:"targetRouteEntryId"`
-	TargetRouteEntryName   *string `db:"TargetRouteEntryName"   json:"targetRouteEntryName"`
-	ManagedByPoolId        *string `db:"ManagedByPoolId"        json:"managedByPoolId"`
+	Id                      string  `db:"Id"                     json:"id"`
+	ExternalModelName       string  `db:"ExternalModelName"      json:"externalModelName"`
+	UpstreamModelName       string  `db:"UpstreamModelName"      json:"upstreamModelName"`
+	TargetKind              string  `db:"TargetKind"             json:"targetKind"`
+	TargetRouteEntryId      *string `db:"TargetRouteEntryId"     json:"targetRouteEntryId"`
+	TargetRouteEntryName    *string `db:"TargetRouteEntryName"   json:"targetRouteEntryName"`
+	ManagedByPoolId         *string `db:"ManagedByPoolId"        json:"managedByPoolId"`
 	ManagedPoolMemberSiteId *string `db:"ManagedPoolMemberSiteId" json:"managedPoolMemberSiteId"`
-	SiteId                 string  `db:"SiteId"                 json:"siteId"`
-	SiteModelName          string  `db:"SiteModelName"          json:"siteModelName"`
-	Priority               int     `db:"Priority"               json:"priority"`
-	ModelPriority          int     `db:"ModelPriority"          json:"modelPriority"`
-	InstancePriority       int     `db:"InstancePriority"       json:"instancePriority"`
-	IsEnabled              bool    `db:"IsEnabled"              json:"isEnabled"`
-	AvailabilityMode       string  `db:"AvailabilityMode"       json:"availabilityMode"` // AllDay/AvailableOnly/Unavailable
-	TimeRangesJson         string  `db:"TimeRangesJson"         json:"timeRangesJson"`
+	SiteId                  string  `db:"SiteId"                 json:"siteId"`
+	SiteModelName           string  `db:"SiteModelName"          json:"siteModelName"`
+	Priority                int     `db:"Priority"               json:"priority"`
+	ModelPriority           int     `db:"ModelPriority"          json:"modelPriority"`
+	InstancePriority        int     `db:"InstancePriority"       json:"instancePriority"`
+	IsEnabled               bool    `db:"IsEnabled"              json:"isEnabled"`
+	AvailabilityMode        string  `db:"AvailabilityMode"       json:"availabilityMode"` // AllDay/AvailableOnly/Unavailable
+	TimeRangesJson          string  `db:"TimeRangesJson"         json:"timeRangesJson"`
 }
 
 func (ProxyRouteRule) TableName() string { return "ProxyRouteRules" }
 
 // ProxyAccessKey 代理接入密钥；AccessKeyHash = SHA256 hex（大写，.NET Convert.ToHexString）。
 type ProxyAccessKey struct {
-	Id               string `db:"Id"               json:"id"`
-	KeyName          string `db:"KeyName"          json:"keyName"`
-	PlainKey         string `db:"PlainKey"         json:"plainKey"` // 历史遗留：启动迁移已清空
-	AccessKeyHash    string `db:"AccessKeyHash"    json:"accessKeyHash"`
-	MaskedValue      string `db:"MaskedValue"      json:"maskedValue"`
-	IsEnabled        bool   `db:"IsEnabled"        json:"isEnabled"`
+	Id                string `db:"Id"               json:"id"`
+	KeyName           string `db:"KeyName"          json:"keyName"`
+	PlainKey          string `db:"PlainKey"         json:"plainKey"` // 历史遗留：启动迁移已清空
+	AccessKeyHash     string `db:"AccessKeyHash"    json:"accessKeyHash"`
+	MaskedValue       string `db:"MaskedValue"      json:"maskedValue"`
+	IsEnabled         bool   `db:"IsEnabled"        json:"isEnabled"`
 	AllowedRouteNames string `db:"AllowedRouteNames" json:"allowedRouteNames"` // JSON 数组；空=全部允许
 }
 
@@ -68,7 +68,7 @@ type ProxyUsageLog struct {
 	ErrorMessage        string  `db:"ErrorMessage"        json:"errorMessage"`
 	HttpStatusCode      *int    `db:"HttpStatusCode"      json:"httpStatusCode"`
 	ErrorCategory       *string `db:"ErrorCategory"       json:"errorCategory"`
-	InputTokens         int     `db:"InputTokens"         json:"inputTokens"`  // 不含缓存的新输入
+	InputTokens         int     `db:"InputTokens"         json:"inputTokens"` // 不含缓存的新输入
 	CachedTokens        int     `db:"CachedTokens"        json:"cachedTokens"`
 	OutputTokens        int     `db:"OutputTokens"        json:"outputTokens"`
 	TotalTokens         int     `db:"TotalTokens"         json:"totalTokens"` // = Input+Cached+Output
@@ -98,13 +98,13 @@ func (CompatibilityProfile) TableName() string { return "CompatibilityProfiles" 
 
 // CompatibilityRule 规则 DTO（存于 RulesJson；op: strip/rename/default/keep_reasoning）。
 type CompatibilityRule struct {
-	Op    string `json:"op,omitempty"`
+	Op     string `json:"op,omitempty"`
 	Target string `json:"target,omitempty"`
-	From  string `json:"from,omitempty"`
-	To    string `json:"to,omitempty"`
-	Key   string `json:"key,omitempty"`
-	Value string `json:"value,omitempty"`
-	Scope string `json:"scope,omitempty"` // passthrough / bridge / all
+	From   string `json:"from,omitempty"`
+	To     string `json:"to,omitempty"`
+	Key    string `json:"key,omitempty"`
+	Value  string `json:"value,omitempty"`
+	Scope  string `json:"scope,omitempty"` // passthrough / bridge / all
 }
 
 // UpstreamReferenceOwner Responses 有状态引用归属账本（24h TTL；先落库再暴露）。
@@ -153,19 +153,19 @@ func (AccountPoolMember) TableName() string { return "AccountPoolMembers" }
 
 // GatewayRequestMetric 网关预算独立结算账本（ticks 存时间）。
 type GatewayRequestMetric struct {
-	Id                 string  `db:"Id"                 json:"id"`
-	AccessKeyId        string  `db:"AccessKeyId"        json:"accessKeyId"`
-	SessionDigest      string  `db:"SessionDigest"      json:"sessionDigest"`
-	ParentSessionDigest string `db:"ParentSessionDigest" json:"parentSessionDigest"`
-	StartedUtcTicks    int64   `db:"StartedUtcTicks"    json:"startedUtcTicks"`
-	RequestBytes       int64   `db:"RequestBytes"       json:"requestBytes"`
-	ResponseBytes      int64   `db:"ResponseBytes"      json:"responseBytes"`
-	DurationMs         int64   `db:"DurationMs"         json:"durationMs"`
-	StatusCode         int     `db:"StatusCode"         json:"statusCode"`
-	Tokens             int64   `db:"Tokens"             json:"tokens"`
-	CostUsd            float64 `db:"CostUsd"            json:"costUsd"`
-	Unpriced           bool    `db:"Unpriced"           json:"unpriced"`
-	Outcome            string  `db:"Outcome"            json:"outcome"`
+	Id                  string  `db:"Id"                 json:"id"`
+	AccessKeyId         string  `db:"AccessKeyId"        json:"accessKeyId"`
+	SessionDigest       string  `db:"SessionDigest"      json:"sessionDigest"`
+	ParentSessionDigest string  `db:"ParentSessionDigest" json:"parentSessionDigest"`
+	StartedUtcTicks     int64   `db:"StartedUtcTicks"    json:"startedUtcTicks"`
+	RequestBytes        int64   `db:"RequestBytes"       json:"requestBytes"`
+	ResponseBytes       int64   `db:"ResponseBytes"      json:"responseBytes"`
+	DurationMs          int64   `db:"DurationMs"         json:"durationMs"`
+	StatusCode          int     `db:"StatusCode"         json:"statusCode"`
+	Tokens              int64   `db:"Tokens"             json:"tokens"`
+	CostUsd             float64 `db:"CostUsd"            json:"costUsd"`
+	Unpriced            bool    `db:"Unpriced"           json:"unpriced"`
+	Outcome             string  `db:"Outcome"            json:"outcome"`
 }
 
 func (GatewayRequestMetric) TableName() string { return "GatewayRequestMetrics" }

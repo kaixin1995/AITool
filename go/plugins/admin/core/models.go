@@ -57,10 +57,10 @@ func (p *Plugin) listModels(w http.ResponseWriter, r *http.Request) {
 	}
 	catalog := p.loadVendorCatalog()
 	type groupOut struct {
-		VendorName      string   `json:"vendorName"`
-		IconSvgBody     string   `json:"iconSvgBody"`
-		HeaderBackground string  `json:"headerBackground"`
-		Models          []map[string]any `json:"models"`
+		VendorName       string           `json:"vendorName"`
+		IconSvgBody      string           `json:"iconSvgBody"`
+		HeaderBackground string           `json:"headerBackground"`
+		Models           []map[string]any `json:"models"`
 	}
 	groups := map[string]*groupOut{}
 	var order []string

@@ -31,20 +31,20 @@ const (
 
 // ForwardRequest 单次上游转发请求。
 type ForwardRequest struct {
-	TargetBaseURL       string
-	EndpointPathMode    string // standard-root / versioned-base
-	TargetPath          string // 如 chat/completions（自动 /v1/ 前缀按模式）
-	TargetAPIKey        string
-	ProtocolType        string // OpenAI/Anthropic/Responses/Gemini
-	TargetModelName     string
-	RequestBody         []byte // 客户端原始体（无 Prepared 时改写 model 字段）
-	PreparedRequestBody []byte // 协议转换后的体（优先使用）
-	EnableStreaming      bool
+	TargetBaseURL         string
+	EndpointPathMode      string // standard-root / versioned-base
+	TargetPath            string // 如 chat/completions（自动 /v1/ 前缀按模式）
+	TargetAPIKey          string
+	ProtocolType          string // OpenAI/Anthropic/Responses/Gemini
+	TargetModelName       string
+	RequestBody           []byte // 客户端原始体（无 Prepared 时改写 model 字段）
+	PreparedRequestBody   []byte // 协议转换后的体（优先使用）
+	EnableStreaming       bool
 	RequestTimeoutSeconds int
-	RetryCount           int
-	RateLimitRetryCount  int
-	ForwardHeaders       http.Header
-	ManagedSource        string
+	RetryCount            int
+	RateLimitRetryCount   int
+	ForwardHeaders        http.Header
+	ManagedSource         string
 	// Client 出口客户端（nil = 默认；出口网络/测试注入）。
 	Client *http.Client
 	// RefreshAPIKey 401 时刷新凭据回调（nil = 不刷新）。
@@ -57,22 +57,22 @@ type ForwardRequest struct {
 
 // ForwardResult 转发结果（对齐 .NET ProxyForwardResult）。
 type ForwardResult struct {
-	Success              bool
-	StatusCode           int
-	Body                 []byte
-	InputTokens          int64
-	CachedTokens         int64
-	OutputTokens         int64
-	IsStreaming          bool
-	HasStartedStreaming  bool
-	IsStreamInterrupted  bool
-	IsCanceled           bool
-	FirstTokenMs         int64
-	StreamDurationMs     int64
-	TotalDurationMs      int64
-	ErrorMessage         string
-	RateLimitRetryCount  int
-	RetryAfterSeconds    int
+	Success             bool
+	StatusCode          int
+	Body                []byte
+	InputTokens         int64
+	CachedTokens        int64
+	OutputTokens        int64
+	IsStreaming         bool
+	HasStartedStreaming bool
+	IsStreamInterrupted bool
+	IsCanceled          bool
+	FirstTokenMs        int64
+	StreamDurationMs    int64
+	TotalDurationMs     int64
+	ErrorMessage        string
+	RateLimitRetryCount int
+	RetryAfterSeconds   int
 }
 
 // Forwarder 转发器（默认客户端禁自动重定向、禁 Cookie）。
@@ -258,7 +258,7 @@ func (f *Forwarder) handleUpstreamError(ctx context.Context, resp *http.Response
 	}
 	return &ForwardResult{Success: false, StatusCode: resp.StatusCode, Body: errorBody,
 		IsStreaming: isStreaming, TotalDurationMs: msSince(totalStart),
-		ErrorMessage: orStr(string(errorBody), "上游返回 HTTP "+strconv.Itoa(resp.StatusCode)),
+		ErrorMessage:        orStr(string(errorBody), "上游返回 HTTP "+strconv.Itoa(resp.StatusCode)),
 		RateLimitRetryCount: *rlRetries, RetryAfterSeconds: retryAfterSeconds(resp)}, true, currentAPIKey
 }
 

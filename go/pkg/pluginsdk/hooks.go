@@ -29,13 +29,13 @@ type ProxyLifecycleHook interface {
 
 // HookContext 贯穿单次代理请求的钩子上下文。
 type HookContext struct {
-	RequestID  string
-	Envelope   *ProxyRequestEnvelope
-	Values     map[string]any // 阶段间共享（引用提取结果、预算句柄、追踪句柄…）
-	Logger     *slog.Logger
-	StartedAt  time.Time
-	AccessKey  *AccessKeyInfo
-	ValuesMu   ValuesLocker // 并发保护 Values 的锁接口（内核提供 noop 或真锁）
+	RequestID string
+	Envelope  *ProxyRequestEnvelope
+	Values    map[string]any // 阶段间共享（引用提取结果、预算句柄、追踪句柄…）
+	Logger    *slog.Logger
+	StartedAt time.Time
+	AccessKey *AccessKeyInfo
+	ValuesMu  ValuesLocker // 并发保护 Values 的锁接口（内核提供 noop 或真锁）
 }
 
 // ValuesLocker Values 的并发保护接口（流式阶段多 goroutine 读写）。
@@ -46,18 +46,18 @@ type ValuesLocker interface {
 
 // AccessKeyInfo 钩子可见的访问密钥摘要（不含明文）。
 type AccessKeyInfo struct {
-	ID               string   `json:"id"`
-	Name             string   `json:"name"`
+	ID                string   `json:"id"`
+	Name              string   `json:"name"`
 	AllowedRouteNames []string `json:"allowedRouteNames"` // 空=全部允许
 }
 
 // UpstreamSendRequest 临发上游请求的可变视图（头改写/体改写/出口绑定）。
 type UpstreamSendRequest struct {
-	Method     string
-	URL        string
-	Header     http.Header
-	Body       []byte
-	Timeout    time.Duration
+	Method  string
+	URL     string
+	Header  http.Header
+	Body    []byte
+	Timeout time.Duration
 	// Values 出口网络等阶段把 lease/凭据快照挂到这里。
 	Values map[string]any
 }
@@ -65,7 +65,7 @@ type UpstreamSendRequest struct {
 // StreamChunk 流式分块视图；Data 支持被钩子原位改写（保活注入等）。
 type StreamChunk struct {
 	Data        []byte
-	IsHead      bool // 是否首块（尚未向客户端写出）
+	IsHead      bool   // 是否首块（尚未向客户端写出）
 	ClientFlush func() // 写出并 Flush（内核注入）
 }
 
@@ -77,24 +77,24 @@ type ExposePayload struct {
 
 // RequestOutcome 请求收口数据（成功/失败/取消终态 + 四元组口径）。
 type RequestOutcome struct {
-	Success       bool
-	Canceled      bool
+	Success              bool
+	Canceled             bool
 	StreamForwardOutcome string // "" / "completed"（上游完成后客户端断开→success）/ "interrupted" / "canceled"
-	StatusCode    int
-	InputTokens   int64
-	CachedTokens  int64
-	OutputTokens  int64
-	TotalTokens   int64
-	AttemptCount  int
-	DurationMs    int64
-	FirstTokenMs  int64
-	ErrorMessage  string
+	StatusCode           int
+	InputTokens          int64
+	CachedTokens         int64
+	OutputTokens         int64
+	TotalTokens          int64
+	AttemptCount         int
+	DurationMs           int64
+	FirstTokenMs         int64
+	ErrorMessage         string
 }
 
 // HookBase 全部方法的空实现：非全量参与 7 阶段的钩子嵌入本结构体按需覆盖。
 type HookBase struct{}
 
-func (HookBase) Name() string                                { return "" }
+func (HookBase) Name() string { return "" }
 func (HookBase) OnRequestReceived(context.Context, *HookContext) (HookDecision, *GatewayError) {
 	return DecisionContinue, nil
 }

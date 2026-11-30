@@ -15,10 +15,10 @@ import (
 	"github.com/kaixin1995/AITool/go/internal/logging"
 	"github.com/kaixin1995/AITool/go/internal/metadata"
 	"github.com/kaixin1995/AITool/go/internal/web"
+	"github.com/kaixin1995/AITool/go/pkg/pluginsdk"
 	admincore "github.com/kaixin1995/AITool/go/plugins/admin/core"
 	"github.com/kaixin1995/AITool/go/plugins/auth"
 	sqlite "github.com/kaixin1995/AITool/go/plugins/storage/sqlite"
-	"github.com/kaixin1995/AITool/go/pkg/pluginsdk"
 )
 
 // adminHarness 真实管理栈：认证 + 存储 + 元数据缓存 + admin core（真实 JWT 守卫）。
@@ -318,7 +318,6 @@ func TestAdminSystemAndDashboard(t *testing.T) {
 		t.Fatalf("clear logs: %d %s", code, body)
 	}
 }
-
 
 // G2.2/G2.3：模型 CRUD+映射 / 路由入口+规则整存+引用 / 兼容规则集。
 func TestAdminModelsRoutesCompat(t *testing.T) {

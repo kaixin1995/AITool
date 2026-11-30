@@ -12,14 +12,14 @@ type AdminModulePlugin interface {
 
 // 特性开关 → 插件 ID 的历史映射（老前端开关与内核状态双向同步，Phase 2 落地）。
 const (
-	SwitchOAuthFeatures          = "OAuthFeaturesEnabled"
-	SwitchDeveloperFeatures      = "DeveloperFeaturesEnabled"
-	SwitchDeveloperTrace         = "DeveloperTraceEnabled"
-	SwitchDeveloperDumps         = "DeveloperDumpsEnabled"
-	SwitchDeveloperDiagnostics   = "DeveloperDiagnosticsEnabled"
+	SwitchOAuthFeatures           = "OAuthFeaturesEnabled"
+	SwitchDeveloperFeatures       = "DeveloperFeaturesEnabled"
+	SwitchDeveloperTrace          = "DeveloperTraceEnabled"
+	SwitchDeveloperDumps          = "DeveloperDumpsEnabled"
+	SwitchDeveloperDiagnostics    = "DeveloperDiagnosticsEnabled"
 	SwitchDeveloperHeaderProfiles = "DeveloperHeaderProfilesEnabled"
-	SwitchDeveloperSqlMigrations = "DeveloperSqlMigrationsEnabled"
-	SwitchAccountInspection      = "OAuthInspectionEnabled"
+	SwitchDeveloperSqlMigrations  = "DeveloperSqlMigrationsEnabled"
+	SwitchAccountInspection       = "OAuthInspectionEnabled"
 )
 
 // PagedRequest 管理端通用分页入参。
@@ -33,26 +33,26 @@ type PagedRequest struct {
 type ControlPlaneAction string
 
 const (
-	ControlList   ControlPlaneAction = "list"
-	ControlEnable ControlPlaneAction = "enable"
-	ControlDisable ControlPlaneAction = "disable"
-	ControlReload ControlPlaneAction = "reload"
+	ControlList      ControlPlaneAction = "list"
+	ControlEnable    ControlPlaneAction = "enable"
+	ControlDisable   ControlPlaneAction = "disable"
+	ControlReload    ControlPlaneAction = "reload"
 	ControlGetConfig ControlPlaneAction = "get-config"
 	ControlSetConfig ControlPlaneAction = "set-config"
 )
 
 // PluginInfo 控制面返回的插件状态视图。
 type PluginInfo struct {
-	ID           string          `json:"id"`
-	Name         string          `json:"name"`
-	Version      string          `json:"version"`
-	Category     string          `json:"category"`
-	State        PluginState     `json:"state"`
-	Capabilities []Capability    `json:"capabilities"`
-	Dependencies []string        `json:"dependencies"`
-	DefaultEnabled bool          `json:"defaultEnabled"`
-	Config       json.RawMessage `json:"config,omitempty"`
-	Error        string          `json:"error,omitempty"`
+	ID             string          `json:"id"`
+	Name           string          `json:"name"`
+	Version        string          `json:"version"`
+	Category       string          `json:"category"`
+	State          PluginState     `json:"state"`
+	Capabilities   []Capability    `json:"capabilities"`
+	Dependencies   []string        `json:"dependencies"`
+	DefaultEnabled bool            `json:"defaultEnabled"`
+	Config         json.RawMessage `json:"config,omitempty"`
+	Error          string          `json:"error,omitempty"`
 }
 
 // PluginControlPlane 插件中心控制面（由内核实现，宿主挂载 /api/admin/plugins）。

@@ -215,12 +215,20 @@ func deepEq(a, b any) bool {
 
 func normalizeModel(s string) {
 	var v any
-	if json.Unmarshal([]byte(s), &v) != nil { return }
+	if json.Unmarshal([]byte(s), &v) != nil {
+		return
+	}
 	norm(v)
 }
 func norm(v any) {
 	m, ok := v.(map[string]any)
-	if !ok { return }
-	if _, has := m["model"]; has { m["model"] = "<model>" }
-	for _, c := range m { norm(c) }
+	if !ok {
+		return
+	}
+	if _, has := m["model"]; has {
+		m["model"] = "<model>"
+	}
+	for _, c := range m {
+		norm(c)
+	}
 }

@@ -15,24 +15,24 @@ import (
 
 // jobState 单任务的运行时状态。
 type jobState struct {
-	spec      pluginsdk.JobSpec
-	pluginID  string
-	cancel    context.CancelFunc
-	status    pluginsdk.JobStatus
-	running   atomic.Bool
-	manualWg  sync.WaitGroup
+	spec     pluginsdk.JobSpec
+	pluginID string
+	cancel   context.CancelFunc
+	status   pluginsdk.JobStatus
+	running  atomic.Bool
+	manualWg sync.WaitGroup
 }
 
 // JobScheduler 统一后台任务托管：Interval/Cron/Continuous 三形态，
 // 优雅取消、防重入、运行观测、手动触发；插件停用即整体取消。
 type JobScheduler struct {
-	mu       sync.RWMutex
-	jobs     map[string]*jobState
-	cron     *cronlib.Cron
-	cronIDs  map[string]cronlib.EntryID
-	logger   *slog.Logger
-	wg       sync.WaitGroup
-	stopped  bool
+	mu      sync.RWMutex
+	jobs    map[string]*jobState
+	cron    *cronlib.Cron
+	cronIDs map[string]cronlib.EntryID
+	logger  *slog.Logger
+	wg      sync.WaitGroup
+	stopped bool
 }
 
 const (

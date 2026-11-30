@@ -12,13 +12,13 @@ import (
 // EventBus 非阻塞有界异步事件总线。
 // Publish 永不阻塞热路径：慢消费者队列满即丢弃并计数（观测项）。
 type EventBus struct {
-	mu        sync.RWMutex
-	subs      []*eventSub
-	logger    *slog.Logger
-	dropped   atomic.Int64
-	nextID    atomic.Int64
-	closed    atomic.Bool
-	wg        sync.WaitGroup
+	mu      sync.RWMutex
+	subs    []*eventSub
+	logger  *slog.Logger
+	dropped atomic.Int64
+	nextID  atomic.Int64
+	closed  atomic.Bool
+	wg      sync.WaitGroup
 }
 
 type eventSub struct {

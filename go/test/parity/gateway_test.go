@@ -2,30 +2,30 @@ package parity
 
 import (
 	"context"
-	"os"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"database/sql"
 	"github.com/kaixin1995/AITool/go/internal/crypto"
 	"github.com/kaixin1995/AITool/go/internal/kernel"
 	"github.com/kaixin1995/AITool/go/internal/logging"
-	"database/sql"
 	"github.com/kaixin1995/AITool/go/internal/metadata"
 	"github.com/kaixin1995/AITool/go/internal/web"
+	"github.com/kaixin1995/AITool/go/pkg/pluginsdk"
 	admincore "github.com/kaixin1995/AITool/go/plugins/admin/core"
 	"github.com/kaixin1995/AITool/go/plugins/auth"
-	inbound "github.com/kaixin1995/AITool/go/plugins/proxy/inbound"
 	core "github.com/kaixin1995/AITool/go/plugins/proxy/core"
+	inbound "github.com/kaixin1995/AITool/go/plugins/proxy/inbound"
 	sqlite "github.com/kaixin1995/AITool/go/plugins/storage/sqlite"
-	"github.com/kaixin1995/AITool/go/pkg/pluginsdk"
 )
 
 // gatewayHarness 完整网关栈：认证+存储+缓存+admin core+入站+熔断/并发/转发/遥测。
@@ -40,8 +40,6 @@ type gatewayHarness struct {
 	reader    *sql.DB
 	Token     string
 }
-
-
 
 func newGatewayHarness(t *testing.T, upstreamURL string) *gatewayHarness {
 	t.Helper()
@@ -116,7 +114,7 @@ func newGatewayHarness(t *testing.T, upstreamURL string) *gatewayHarness {
 	}
 	return &gatewayHarness{Kernel: k, URL: ts.URL, Client: ts.Client(), Cache: cache,
 		Circuits: circuits, Limiter: limiter, Telemetry: telemetry,
-		reader:   backend.Reader(), Token: token}
+		reader: backend.Reader(), Token: token}
 }
 
 func (h *gatewayHarness) adminDo(t *testing.T, method, path string, body []byte) (int, []byte) {

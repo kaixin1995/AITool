@@ -18,39 +18,39 @@ type responsesToolCallState struct {
 
 // chatToResponsesStreamState 流式状态（对齐 .NET ChatToResponsesStreamState 本方向使用面）。
 type chatToResponsesStreamState struct {
-	CacheCreationTokens int
-	ToolDefinitions     map[string]responsesToolDef
-	OutputTools         map[int]*responsesToolCallState
-	CompletedItems      map[int]map[string]any
-	StopReason          *string
-	ResponseStarted     bool
-	SawMeaningfulEvent  bool
-	ConversionFailed    bool
-	MessageAdded        bool
-	Done                bool
-	ResponseID          string
-	MessageID           string
-	Model               string
-	CreatedAt           int64
-	OutputTextBuf       strings.Builder
-	SentToolCallIDs     []string
-	ToolCallOutputIndices map[int]int
-	ToolCallOutputIDs     map[int]string
-	ToolCallCallIDs       map[int]string
-	ChatToolCallOutputIDs  map[int]string
+	CacheCreationTokens       int
+	ToolDefinitions           map[string]responsesToolDef
+	OutputTools               map[int]*responsesToolCallState
+	CompletedItems            map[int]map[string]any
+	StopReason                *string
+	ResponseStarted           bool
+	SawMeaningfulEvent        bool
+	ConversionFailed          bool
+	MessageAdded              bool
+	Done                      bool
+	ResponseID                string
+	MessageID                 string
+	Model                     string
+	CreatedAt                 int64
+	OutputTextBuf             strings.Builder
+	SentToolCallIDs           []string
+	ToolCallOutputIndices     map[int]int
+	ToolCallOutputIDs         map[int]string
+	ToolCallCallIDs           map[int]string
+	ChatToolCallOutputIDs     map[int]string
 	ChatToolCallOutputIndices map[int]int
-	ChatToolCallIDs        map[int]string
-	UsageInput          int
-	UsageCached         int
-	UsageOutput         int
-	MessageOutputIndex  int
-	ReservedOutputIndexes int
-	ReasoningItemID       string
-	ReasoningItemOutputIndex int
-	ReasoningItemAdded   bool
-	ReasoningItemClosed  bool
-	ReasoningText        strings.Builder
-	ReasoningSignature   string
+	ChatToolCallIDs           map[int]string
+	UsageInput                int
+	UsageCached               int
+	UsageOutput               int
+	MessageOutputIndex        int
+	ReservedOutputIndexes     int
+	ReasoningItemID           string
+	ReasoningItemOutputIndex  int
+	ReasoningItemAdded        bool
+	ReasoningItemClosed       bool
+	ReasoningText             strings.Builder
+	ReasoningSignature        string
 }
 
 func newChatToResponsesStreamState() *chatToResponsesStreamState {
@@ -68,8 +68,10 @@ func newChatToResponsesStreamState() *chatToResponsesStreamState {
 	}
 }
 
-func (s *chatToResponsesStreamState) appendOutputText(delta string) { s.OutputTextBuf.WriteString(delta) }
-func (s *chatToResponsesStreamState) outputText() string            { return s.OutputTextBuf.String() }
+func (s *chatToResponsesStreamState) appendOutputText(delta string) {
+	s.OutputTextBuf.WriteString(delta)
+}
+func (s *chatToResponsesStreamState) outputText() string { return s.OutputTextBuf.String() }
 
 // nextResponsesOutputIndex 对齐 .NET NextResponsesOutputIndex：已用索引最大值 +1。
 func nextResponsesOutputIndex(state *chatToResponsesStreamState) int {
@@ -163,10 +165,10 @@ func buildToolArgumentsDone(item map[string]any, outputIndex int) string {
 		valueKey = "input"
 	}
 	evt := map[string]any{
-		"type":       eventType,
-		"item_id":    item["id"],
+		"type":         eventType,
+		"item_id":      item["id"],
 		"output_index": outputIndex,
-		valueKey:     item[valueKey],
+		valueKey:       item[valueKey],
 	}
 	return "event: " + eventType + "\ndata: " + string(marshal(evt, nil)) + "\n\n"
 }
@@ -242,7 +244,7 @@ func ensureMessageStarted(state *chatToResponsesStreamState, sb *strings.Builder
 }
 
 // ConvertAnthropicStreamChunkToResponses 单个 Anthropic SSE 事件 → Responses SSE 事件片段
-//（对齐 .NET ConvertAnthropicStreamChunkToResponses）。
+// （对齐 .NET ConvertAnthropicStreamChunkToResponses）。
 func ConvertAnthropicStreamChunkToResponses(eventName, payloadJSON string, state *chatToResponsesStreamState) string {
 	var sb strings.Builder
 	defer func() {}()
@@ -473,7 +475,7 @@ func ConvertAnthropicStreamChunkToResponses(eventName, payloadJSON string, state
 				}, state.MessageOutputIndex, 0, ""))
 				messageItem := map[string]any{
 					"type": "message", "id": state.MessageID, "status": "completed",
-					"role": "assistant",
+					"role":    "assistant",
 					"content": []any{map[string]any{"type": "output_text", "text": outputText}},
 				}
 				state.CompletedItems[state.MessageOutputIndex] = deepCopyAny(messageItem).(map[string]any)
@@ -531,14 +533,14 @@ func ConvertAnthropicStreamChunkToResponses(eventName, payloadJSON string, state
 				map[bool]string{true: "response.incomplete", false: "response.completed"}[incomplete],
 				map[string]any{
 					"id": state.ResponseID, "object": "response", "created_at": state.CreatedAt,
-					"status":            map[bool]string{true: "incomplete", false: "completed"}[incomplete],
+					"status":             map[bool]string{true: "incomplete", false: "completed"}[incomplete],
 					"incomplete_details": incompleteDetails,
-					"model":             state.Model,
-					"output":            outputArr,
+					"model":              state.Model,
+					"output":             outputArr,
 					"usage": map[string]any{
-						"prompt_tokens":    inp + cached + state.CacheCreationTokens,
-						"completion_tokens": outp,
-						"total_tokens":     inp + cached + state.CacheCreationTokens + outp,
+						"prompt_tokens":         inp + cached + state.CacheCreationTokens,
+						"completion_tokens":     outp,
+						"total_tokens":          inp + cached + state.CacheCreationTokens + outp,
 						"prompt_tokens_details": map[string]any{"cached_tokens": cached},
 						// Anthropic input_tokens 是新输入，Responses 输入需包含缓存读写。
 						"input_tokens":        inp + cached + state.CacheCreationTokens,
@@ -560,7 +562,7 @@ func ConvertAnthropicStreamChunkToResponses(eventName, payloadJSON string, state
 }
 
 // BuildResponsesStreamFromAnthropic 完整 Anthropic SSE 聚合重建为 Responses SSE
-//（对齐 .NET BuildResponsesStreamFromAnthropic）。
+// （对齐 .NET BuildResponsesStreamFromAnthropic）。
 func BuildResponsesStreamFromAnthropic(sseBody string) string {
 	state := newChatToResponsesStreamState()
 	var builder strings.Builder

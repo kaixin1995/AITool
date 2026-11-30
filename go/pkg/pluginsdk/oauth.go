@@ -9,9 +9,9 @@ import (
 type AuthFlowKind string
 
 const (
-	FlowPkceCallback    AuthFlowKind = "pkce_callback"    // 授权码回调贴回（Codex/Google）
-	FlowDeviceCodePoll  AuthFlowKind = "device_code_poll" // RFC 8628 设备码轮询（Kimi/通用厂商）
-	FlowPluginPoll      AuthFlowKind = "plugin_poll"      // 登录会话轮询（WorkBuddy）
+	FlowPkceCallback     AuthFlowKind = "pkce_callback"     // 授权码回调贴回（Codex/Google）
+	FlowDeviceCodePoll   AuthFlowKind = "device_code_poll"  // RFC 8628 设备码轮询（Kimi/通用厂商）
+	FlowPluginPoll       AuthFlowKind = "plugin_poll"       // 登录会话轮询（WorkBuddy）
 	FlowCredentialImport AuthFlowKind = "credential_import" // 凭证 JSON 导入（xAI）
 )
 
@@ -40,12 +40,12 @@ type OAuthProviderPlugin interface {
 
 // QuotaWindow 配额窗口（解析后的统一形态；Raw 保留原始 JSON 供落库回放）。
 type QuotaWindow struct {
-	Key          string         `json:"key"`          // five_hour/weekly/wb_credits/gemini-5h…
-	Label        string         `json:"label,omitempty"`
-	UsedPercent  float64        `json:"usedPercent"`
-	ResetAt      time.Time      `json:"resetAt,omitempty"`
-	DisplayOnly  bool           `json:"displayOnly,omitempty"` // 仅展示，不参与禁用判定
-	Raw          map[string]any `json:"raw,omitempty"`
+	Key         string         `json:"key"` // five_hour/weekly/wb_credits/gemini-5h…
+	Label       string         `json:"label,omitempty"`
+	UsedPercent float64        `json:"usedPercent"`
+	ResetAt     time.Time      `json:"resetAt,omitempty"`
+	DisplayOnly bool           `json:"displayOnly,omitempty"` // 仅展示，不参与禁用判定
+	Raw         map[string]any `json:"raw,omitempty"`
 }
 
 // 可选能力接口（Go 类型断言按需启用）：

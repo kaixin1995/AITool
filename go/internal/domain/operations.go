@@ -4,41 +4,41 @@ package domain
 // 字段名保持 .NET Codex* 旧列名（DB 列即 Codex*，JSON/属性语义已泛化为 OAuth——
 // SQLite 历史列名不可改，红线：不许改已有列名）。
 type SystemRuntimeSettings struct {
-	Id                              int    `db:"Id"                              json:"id"`
-	ProxyRequestTimeoutSeconds      int    `db:"ProxyRequestTimeoutSeconds"      json:"proxyRequestTimeoutSeconds"`
-	ProxyStreamIdleTimeoutSeconds   int    `db:"ProxyStreamIdleTimeoutSeconds"   json:"proxyStreamIdleTimeoutSeconds"`
-	ProxyRetryCount                 int    `db:"ProxyRetryCount"                 json:"proxyRetryCount"`
-	RateLimitRetryCount             int    `db:"RateLimitRetryCount"             json:"rateLimitRetryCount"`
-	DetectionRequestTimeoutSeconds  int    `db:"DetectionRequestTimeoutSeconds"  json:"detectionRequestTimeoutSeconds"`
-	DetectionRetryCount             int    `db:"DetectionRetryCount"             json:"detectionRetryCount"`
-	DetectionConcurrency            int    `db:"DetectionConcurrency"            json:"detectionConcurrency"`
-	CircuitBreakerFailureThreshold  int    `db:"CircuitBreakerFailureThreshold"  json:"circuitBreakerFailureThreshold"`
-	CircuitBreakerRecoveryMinutes   int    `db:"CircuitBreakerRecoveryMinutes"   json:"circuitBreakerRecoveryMinutes"`
-	UsageLogRetentionDays           int    `db:"UsageLogRetentionDays"           json:"usageLogRetentionDays"`
-	UsageLogAutoCleanupEnabled      bool   `db:"UsageLogAutoCleanupEnabled"      json:"usageLogAutoCleanupEnabled"`
-	DeveloperFeaturesEnabled        bool   `db:"DeveloperFeaturesEnabled"        json:"developerFeaturesEnabled"`
-	DeveloperTraceEnabled           bool   `db:"DeveloperTraceEnabled"           json:"developerTraceEnabled"`
-	DeveloperFailureDumpEnabled     bool   `db:"DeveloperFailureDumpEnabled"     json:"developerFailureDumpEnabled"`
-	DeveloperSimulatorEnabled       bool   `db:"DeveloperSimulatorEnabled"       json:"developerSimulatorEnabled"`
-	DeveloperProtocolDiagnosticsEnabled bool `db:"DeveloperProtocolDiagnosticsEnabled" json:"developerProtocolDiagnosticsEnabled"`
-	DeveloperSqlMigrationsEnabled   bool   `db:"DeveloperSqlMigrationsEnabled"   json:"developerSqlMigrationsEnabled"`
-	DeveloperProxyProfilesEnabled   bool   `db:"DeveloperProxyProfilesEnabled"   json:"developerProxyProfilesEnabled"`
-	ConcurrencyMode                 int    `db:"ConcurrencyMode"                 json:"concurrencyMode"` // 0=SkipOnFull 1=WaitForSlot
-	ConcurrencyQueueTimeoutSeconds  int    `db:"ConcurrencyQueueTimeoutSeconds"  json:"concurrencyQueueTimeoutSeconds"`
-	RouteQuotaOrderingEnabled       bool   `db:"RouteQuotaOrderingEnabled"       json:"routeQuotaOrderingEnabled"`
-	SessionAffinityEnabled          bool   `db:"SessionAffinityEnabled"          json:"sessionAffinityEnabled"`
-	TieredRouteCooldownEnabled      bool   `db:"TieredRouteCooldownEnabled"      json:"tieredRouteCooldownEnabled"`
-	StrictClientErrorFallbackEnabled bool  `db:"StrictClientErrorFallbackEnabled" json:"strictClientErrorFallbackEnabled"`
-	StreamHeadBufferEnabled         bool   `db:"StreamHeadBufferEnabled"         json:"streamHeadBufferEnabled"`
-	LastUsageLogPrunedAt            *DbTime `db:"LastUsageLogPrunedAt"           json:"lastUsageLogPrunedAt"`
-	LastUsageLogPrunedCount         int    `db:"LastUsageLogPrunedCount"         json:"lastUsageLogPrunedCount"`
-	CodexFeaturesEnabled            bool   `db:"CodexFeaturesEnabled"            json:"oauthFeaturesEnabled"`          // JSON 名泛化为 oauth*
-	CodexInspectionEnabled          bool   `db:"CodexInspectionEnabled"          json:"oauthInspectionEnabled"`
-	CodexInspectionIntervalSeconds  int    `db:"CodexInspectionIntervalSeconds"  json:"oauthInspectionIntervalSeconds"`
-	CodexQuotaMaxCacheHours         int    `db:"CodexQuotaMaxCacheHours"         json:"oauthQuotaMaxCacheHours"`
-	CodexAutoDisableThresholdPercent int   `db:"CodexAutoDisableThresholdPercent" json:"oauthAutoDisableThresholdPercent"`
-	CodexInspectionCacheEnabled     bool   `db:"CodexInspectionCacheEnabled"     json:"oauthInspectionCacheEnabled"`
-	DefaultAiTargetMappingId        *string `db:"DefaultAiTargetMappingId"       json:"defaultAiTargetMappingId"`
+	Id                                  int     `db:"Id"                              json:"id"`
+	ProxyRequestTimeoutSeconds          int     `db:"ProxyRequestTimeoutSeconds"      json:"proxyRequestTimeoutSeconds"`
+	ProxyStreamIdleTimeoutSeconds       int     `db:"ProxyStreamIdleTimeoutSeconds"   json:"proxyStreamIdleTimeoutSeconds"`
+	ProxyRetryCount                     int     `db:"ProxyRetryCount"                 json:"proxyRetryCount"`
+	RateLimitRetryCount                 int     `db:"RateLimitRetryCount"             json:"rateLimitRetryCount"`
+	DetectionRequestTimeoutSeconds      int     `db:"DetectionRequestTimeoutSeconds"  json:"detectionRequestTimeoutSeconds"`
+	DetectionRetryCount                 int     `db:"DetectionRetryCount"             json:"detectionRetryCount"`
+	DetectionConcurrency                int     `db:"DetectionConcurrency"            json:"detectionConcurrency"`
+	CircuitBreakerFailureThreshold      int     `db:"CircuitBreakerFailureThreshold"  json:"circuitBreakerFailureThreshold"`
+	CircuitBreakerRecoveryMinutes       int     `db:"CircuitBreakerRecoveryMinutes"   json:"circuitBreakerRecoveryMinutes"`
+	UsageLogRetentionDays               int     `db:"UsageLogRetentionDays"           json:"usageLogRetentionDays"`
+	UsageLogAutoCleanupEnabled          bool    `db:"UsageLogAutoCleanupEnabled"      json:"usageLogAutoCleanupEnabled"`
+	DeveloperFeaturesEnabled            bool    `db:"DeveloperFeaturesEnabled"        json:"developerFeaturesEnabled"`
+	DeveloperTraceEnabled               bool    `db:"DeveloperTraceEnabled"           json:"developerTraceEnabled"`
+	DeveloperFailureDumpEnabled         bool    `db:"DeveloperFailureDumpEnabled"     json:"developerFailureDumpEnabled"`
+	DeveloperSimulatorEnabled           bool    `db:"DeveloperSimulatorEnabled"       json:"developerSimulatorEnabled"`
+	DeveloperProtocolDiagnosticsEnabled bool    `db:"DeveloperProtocolDiagnosticsEnabled" json:"developerProtocolDiagnosticsEnabled"`
+	DeveloperSqlMigrationsEnabled       bool    `db:"DeveloperSqlMigrationsEnabled"   json:"developerSqlMigrationsEnabled"`
+	DeveloperProxyProfilesEnabled       bool    `db:"DeveloperProxyProfilesEnabled"   json:"developerProxyProfilesEnabled"`
+	ConcurrencyMode                     int     `db:"ConcurrencyMode"                 json:"concurrencyMode"` // 0=SkipOnFull 1=WaitForSlot
+	ConcurrencyQueueTimeoutSeconds      int     `db:"ConcurrencyQueueTimeoutSeconds"  json:"concurrencyQueueTimeoutSeconds"`
+	RouteQuotaOrderingEnabled           bool    `db:"RouteQuotaOrderingEnabled"       json:"routeQuotaOrderingEnabled"`
+	SessionAffinityEnabled              bool    `db:"SessionAffinityEnabled"          json:"sessionAffinityEnabled"`
+	TieredRouteCooldownEnabled          bool    `db:"TieredRouteCooldownEnabled"      json:"tieredRouteCooldownEnabled"`
+	StrictClientErrorFallbackEnabled    bool    `db:"StrictClientErrorFallbackEnabled" json:"strictClientErrorFallbackEnabled"`
+	StreamHeadBufferEnabled             bool    `db:"StreamHeadBufferEnabled"         json:"streamHeadBufferEnabled"`
+	LastUsageLogPrunedAt                *DbTime `db:"LastUsageLogPrunedAt"           json:"lastUsageLogPrunedAt"`
+	LastUsageLogPrunedCount             int     `db:"LastUsageLogPrunedCount"         json:"lastUsageLogPrunedCount"`
+	CodexFeaturesEnabled                bool    `db:"CodexFeaturesEnabled"            json:"oauthFeaturesEnabled"` // JSON 名泛化为 oauth*
+	CodexInspectionEnabled              bool    `db:"CodexInspectionEnabled"          json:"oauthInspectionEnabled"`
+	CodexInspectionIntervalSeconds      int     `db:"CodexInspectionIntervalSeconds"  json:"oauthInspectionIntervalSeconds"`
+	CodexQuotaMaxCacheHours             int     `db:"CodexQuotaMaxCacheHours"         json:"oauthQuotaMaxCacheHours"`
+	CodexAutoDisableThresholdPercent    int     `db:"CodexAutoDisableThresholdPercent" json:"oauthAutoDisableThresholdPercent"`
+	CodexInspectionCacheEnabled         bool    `db:"CodexInspectionCacheEnabled"     json:"oauthInspectionCacheEnabled"`
+	DefaultAiTargetMappingId            *string `db:"DefaultAiTargetMappingId"       json:"defaultAiTargetMappingId"`
 }
 
 func (SystemRuntimeSettings) TableName() string { return "SystemRuntimeSettings" }
@@ -60,33 +60,33 @@ func (QuotaRecheckSchedule) TableName() string { return "QuotaRecheckSchedules" 
 
 // AccountNetworkPolicy 账号三态出口网络（Mode: 0=Legacy 1=Direct 2=ProxyProfile）。
 type AccountNetworkPolicy struct {
-	ProviderKey       string `db:"ProviderKey"       json:"providerKey"`
-	AccountId         string `db:"AccountId"         json:"accountId"`
-	Mode              int    `db:"Mode"              json:"mode"`
+	ProviderKey       string  `db:"ProviderKey"       json:"providerKey"`
+	AccountId         string  `db:"AccountId"         json:"accountId"`
+	Mode              int     `db:"Mode"              json:"mode"`
 	ProxyProfileId    *string `db:"ProxyProfileId"  json:"proxyProfileId"`
-	Revision          string `db:"Revision"          json:"revision"` // CAS 字符串（勿与 ProxyProfile.Revision int64 混用）
-	CreatedAtUtcTicks int64  `db:"CreatedAtUtcTicks" json:"createdAtUtcTicks"`
-	UpdatedAtUtcTicks int64  `db:"UpdatedAtUtcTicks" json:"updatedAtUtcTicks"`
+	Revision          string  `db:"Revision"          json:"revision"` // CAS 字符串（勿与 ProxyProfile.Revision int64 混用）
+	CreatedAtUtcTicks int64   `db:"CreatedAtUtcTicks" json:"createdAtUtcTicks"`
+	UpdatedAtUtcTicks int64   `db:"UpdatedAtUtcTicks" json:"updatedAtUtcTicks"`
 }
 
 func (AccountNetworkPolicy) TableName() string { return "AccountNetworkPolicies" }
 
 // ProxyProfile 出站网络代理方案（凭据密文存 Protected*）。
 type ProxyProfile struct {
-	Id                          string  `db:"Id"                          json:"id"`
-	Key                         string  `db:"Key"                         json:"key"` // 唯一稳定标识
-	Name                        string  `db:"Name"                        json:"name"`
-	ProxyUrl                    string  `db:"ProxyUrl"                    json:"proxyUrl"` // 公开形态不含凭据
-	Revision                    int64   `db:"Revision"                    json:"revision"`
-	ProtectedUsername           *string `db:"ProtectedUsername"           json:"-"` // 密文不出 API
-	ProtectedPassword           *string `db:"ProtectedPassword"           json:"-"`
-	ConfigurationError          *string `db:"ConfigurationError"          json:"configurationError"`
+	Id                           string  `db:"Id"                          json:"id"`
+	Key                          string  `db:"Key"                         json:"key"` // 唯一稳定标识
+	Name                         string  `db:"Name"                        json:"name"`
+	ProxyUrl                     string  `db:"ProxyUrl"                    json:"proxyUrl"` // 公开形态不含凭据
+	Revision                     int64   `db:"Revision"                    json:"revision"`
+	ProtectedUsername            *string `db:"ProtectedUsername"           json:"-"` // 密文不出 API
+	ProtectedPassword            *string `db:"ProtectedPassword"           json:"-"`
+	ConfigurationError           *string `db:"ConfigurationError"          json:"configurationError"`
 	ProtectedLegacyConfiguration *string `db:"ProtectedLegacyConfiguration" json:"-"`
-	Description                 *string `db:"Description"                 json:"description"`
-	IsEnabled                   bool    `db:"IsEnabled"                   json:"isEnabled"`
-	SortOrder                   int     `db:"SortOrder"                   json:"sortOrder"`
-	CreatedAt                   DbTime  `db:"CreatedAt"                   json:"createdAt"`
-	UpdatedAt                   *DbTime `db:"UpdatedAt"                   json:"updatedAt"`
+	Description                  *string `db:"Description"                 json:"description"`
+	IsEnabled                    bool    `db:"IsEnabled"                   json:"isEnabled"`
+	SortOrder                    int     `db:"SortOrder"                   json:"sortOrder"`
+	CreatedAt                    DbTime  `db:"CreatedAt"                   json:"createdAt"`
+	UpdatedAt                    *DbTime `db:"UpdatedAt"                   json:"updatedAt"`
 }
 
 func (ProxyProfile) TableName() string { return "ProxyProfiles" }
@@ -102,8 +102,8 @@ func (SessionIsolationKey) TableName() string { return "SessionIsolationKeys" }
 
 // SessionIsolationKeyMetadata 密钥元数据（存储字符串 SHA-256 指纹）。
 type SessionIsolationKeyMetadata struct {
-	Id                       int    `db:"Id"                       json:"id"`
-	Version                  int    `db:"Version"                  json:"version"`
+	Id                      int    `db:"Id"                       json:"id"`
+	Version                 int    `db:"Version"                  json:"version"`
 	ProtectedKeyFingerprint string `db:"ProtectedKeyFingerprint" json:"protectedKeyFingerprint"`
 }
 

@@ -34,11 +34,11 @@ type AnthropicStreamState struct {
 }
 
 type toolBlockState struct {
-	index     int
-	id        string
-	name      string
-	closed    bool
-	started   bool
+	index   int
+	id      string
+	name    string
+	closed  bool
+	started bool
 }
 
 // NewStreamState 构造（MessageID msg_ 前缀随机）。
@@ -281,10 +281,10 @@ func (s *AnthropicStreamState) Complete() string {
 		stop = "end_turn"
 	}
 	out.WriteString(sseEvent("message_delta", mustJSON(map[string]any{
-		"type": "message_delta",
+		"type":  "message_delta",
 		"delta": map[string]any{"stop_reason": stop, "stop_sequence": nil},
 		"usage": map[string]any{
-			"input_tokens": s.InputTokens,
+			"input_tokens":                s.InputTokens,
 			"cache_creation_input_tokens": s.CacheCreationTokens,
 			"cache_read_input_tokens":     s.CachedTokens,
 			"output_tokens":               s.OutputTokens,

@@ -30,7 +30,6 @@ type Deps struct {
 	OnOAuthFeatureToggle func(enabled bool)
 }
 
-
 type busIface interface {
 	Publish(topic string, payload any)
 }
@@ -139,22 +138,22 @@ func (p *Plugin) mountSites(r chi.Router) {
 }
 
 type sitePayload struct {
-	Name             string  `json:"name"`
-	BaseUrl          string  `json:"baseUrl"`
-	EndpointPathMode string  `json:"endpointPathMode"`
-	ApiKey           string  `json:"apiKey"`
-	SupportsOpenAi   bool    `json:"supportsOpenAi"`
+	Name              string `json:"name"`
+	BaseUrl           string `json:"baseUrl"`
+	EndpointPathMode  string `json:"endpointPathMode"`
+	ApiKey            string `json:"apiKey"`
+	SupportsOpenAi    bool   `json:"supportsOpenAi"`
 	SupportsAnthropic bool   `json:"supportsAnthropic"`
 	SupportsResponses bool   `json:"supportsResponses"`
-	ClientEmulation  string  `json:"clientEmulation"`
-	ExtraHeadersJson string  `json:"extraHeadersJson"`
-	EgressProxyUrl   string  `json:"egressProxyUrl"`
-	IsEnabled        *bool   `json:"isEnabled"`
-	Keys             []struct {
-		KeyValue string `json:"keyValue"`
-		Remark   string `json:"remark"`
-		Priority int    `json:"priority"`
-		IsEnabled *bool `json:"isEnabled"`
+	ClientEmulation   string `json:"clientEmulation"`
+	ExtraHeadersJson  string `json:"extraHeadersJson"`
+	EgressProxyUrl    string `json:"egressProxyUrl"`
+	IsEnabled         *bool  `json:"isEnabled"`
+	Keys              []struct {
+		KeyValue  string `json:"keyValue"`
+		Remark    string `json:"remark"`
+		Priority  int    `json:"priority"`
+		IsEnabled *bool  `json:"isEnabled"`
 	} `json:"keys"`
 }
 
@@ -210,10 +209,10 @@ func (p *Plugin) listSites(w http.ResponseWriter, r *http.Request) {
 		items = append(items, map[string]any{
 			"id": s.Id, "name": s.Name, "baseUrl": s.BaseUrl,
 			"endpointPathMode": s.EndpointPathMode, "apiKeyMasked": maskKey(s.ApiKey),
-			"keyCount": keyCounts[s.Id],
+			"keyCount":       keyCounts[s.Id],
 			"supportsOpenAi": s.SupportsOpenAi, "supportsAnthropic": s.SupportsAnthropic,
 			"supportsResponses": s.SupportsResponses, "protocolType": s.ProtocolType,
-			"clientEmulation": s.ClientEmulation,
+			"clientEmulation":  s.ClientEmulation,
 			"extraHeadersJson": deref(s.ExtraHeadersJson), "egressProxyUrl": deref(s.EgressProxyUrl),
 			"isEnabled": s.IsEnabled, "createdAt": s.CreatedAt.Time.Format("2006-01-02T15:04:05.ffffffZ07:00"),
 		})
@@ -547,10 +546,10 @@ func (p *Plugin) updateSiteKey(w http.ResponseWriter, r *http.Request) {
 	siteID := chi.URLParam(r, "id")
 	keyID := chi.URLParam(r, "keyId")
 	var in struct {
-		KeyValue string `json:"keyValue"`
-		Remark   string `json:"remark"`
-		Priority int    `json:"priority"`
-		IsEnabled bool  `json:"isEnabled"`
+		KeyValue  string `json:"keyValue"`
+		Remark    string `json:"remark"`
+		Priority  int    `json:"priority"`
+		IsEnabled bool   `json:"isEnabled"`
 	}
 	if !readBody(w, r, &in) {
 		return
@@ -679,7 +678,7 @@ func parseRouteNames(jsonStr string) []string {
 
 func (p *Plugin) createAccessKey(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		KeyName          string   `json:"keyName"`
+		KeyName           string   `json:"keyName"`
 		AllowedRouteNames []string `json:"allowedRouteNames"`
 	}
 	if !readBody(w, r, &in) || strings.TrimSpace(in.KeyName) == "" {

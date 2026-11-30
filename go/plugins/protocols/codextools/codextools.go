@@ -151,7 +151,7 @@ func NormalizeCodexToolsSchemas(root map[string]any) {
 				cleanToolArray(tool["tools"])
 				continue
 			}
-			if (toolType == "function" || toolType == "custom") {
+			if toolType == "function" || toolType == "custom" {
 				if _, hasParams := tool["parameters"]; hasParams {
 					tool["parameters"] = SanitizeResponsesParametersSchema(tool["parameters"])
 				}
@@ -248,7 +248,7 @@ func SanitizeOrphanResponsesToolOutputs(input []any) {
 			continue
 		}
 		itemType := str(item["type"])
-		if (itemType == "function_call_output" || itemType == "custom_tool_call_output") {
+		if itemType == "function_call_output" || itemType == "custom_tool_call_output" {
 			if pairingID := extractResponsesPairingCallID(item); pairingID != "" {
 				explicitOutputCounts[pairingID]++
 			}

@@ -69,7 +69,7 @@ func BuildOpenAIResponseFromAnthropic(body []byte, model string, inputTokens, ca
 		"id":      orDefault(str(root["id"]), "chatcmpl-anthropic"),
 		"object":  "chat.completion",
 		"created": time.Now().Unix(),
-		"model":  model,
+		"model":   model,
 		"choices": []any{map[string]any{
 			"index": 0, "message": message, "finish_reason": finish,
 		}},
@@ -175,12 +175,12 @@ func BuildAnthropicResponseFromOpenAI(body []byte, model string, inputTokens, ca
 	prompt = float64(inputTokens)
 	completion = float64(outputTokens)
 	out := map[string]any{
-		"id":          orDefault(str(root["id"]), "msg_anthropic"),
-		"type":        "message",
-		"role":        "assistant",
-		"model":       model,
-		"content":     contentBlocks,
-		"stop_reason": stopReason,
+		"id":            orDefault(str(root["id"]), "msg_anthropic"),
+		"type":          "message",
+		"role":          "assistant",
+		"model":         model,
+		"content":       contentBlocks,
+		"stop_reason":   stopReason,
 		"stop_sequence": nil,
 		"usage": map[string]any{
 			"input_tokens":                prompt,

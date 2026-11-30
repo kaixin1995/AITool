@@ -94,5 +94,5 @@ func RandomTokenHex() string {
 	return hex.EncodeToString(b)
 }
 
-func randRead(b []byte) (int, error)  { return rand.Read(b) }
-func hexEncodeLower(b []byte) string  { return hex.EncodeToString(b) }
+func randRead(b []byte) (int, error) { return rand.Read(b) }
+func hexEncodeLower(b []byte) string { return hex.EncodeToString(b) }

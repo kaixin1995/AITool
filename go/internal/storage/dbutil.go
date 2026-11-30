@@ -16,10 +16,10 @@ import (
 type TableNameer interface{ TableName() string }
 
 type typeMeta struct {
-	cols    []string      // 按字段顺序的列名
-	pkCols  []string      // 主键列
-	fields  []reflect.StructField
-	byCol   map[string]int
+	cols   []string // 按字段顺序的列名
+	pkCols []string // 主键列
+	fields []reflect.StructField
+	byCol  map[string]int
 }
 
 var metaCache sync.Map // reflect.Type → *typeMeta

@@ -3,8 +3,8 @@ package proxycore
 import (
 	"context"
 	"encoding/json"
-	"io"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -19,7 +19,7 @@ func baseReq(tsURL string, mutate func(*ForwardRequest)) *ForwardRequest {
 	req := &ForwardRequest{
 		TargetBaseURL: tsURL, EndpointPathMode: "standard-root", TargetPath: "chat/completions",
 		TargetAPIKey: "sk-test", ProtocolType: "OpenAI", TargetModelName: "test",
-		RequestBody: []byte(`{"model":"test","stream":false,"messages":[]}`),
+		RequestBody:     []byte(`{"model":"test","stream":false,"messages":[]}`),
 		EnableStreaming: false, RequestTimeoutSeconds: 10, RetryCount: 0,
 		RateLimitRetryCount: 3, ForwardHeaders: http.Header{},
 	}

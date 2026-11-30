@@ -101,9 +101,9 @@ func buildAnthropicContentFromParts(parts []any) ([]any, bool, error) {
 			content = append(content, map[string]any{
 				"type": "image",
 				"source": map[string]any{
-					"type":      "base64",
+					"type":       "base64",
 					"media_type": orDef(str(inline["mimeType"]), "image/png"),
-					"data":      orDef(str(inline["data"]), ""),
+					"data":       orDef(str(inline["data"]), ""),
 				},
 			})
 		}
@@ -188,10 +188,10 @@ func BuildOpenAIResponseFromGemini(body []byte, modelName string) ([]byte, error
 	}
 
 	payload := map[string]any{
-		"id":     "chatcmpl-" + newRandHex(32),
-		"object": "chat.completion",
+		"id":      "chatcmpl-" + newRandHex(32),
+		"object":  "chat.completion",
 		"created": time.Now().Unix(),
-		"model":  modelName,
+		"model":   modelName,
 		"choices": []any{map[string]any{
 			"index": 0, "message": message,
 			"finish_reason": resolveOpenAIFinishReason(str(candidate["finishReason"]), hasToolUse),
@@ -353,10 +353,10 @@ func BuildOpenAIResponseFromGeminiSSE(sseText, modelName string) ([]byte, error)
 		message["reasoning_content"] = reasoningBuilder.String()
 	}
 	return json.Marshal(map[string]any{
-		"id":     "chatcmpl-" + newRandHex(32),
-		"object": "chat.completion",
+		"id":      "chatcmpl-" + newRandHex(32),
+		"object":  "chat.completion",
 		"created": time.Now().Unix(),
-		"model":  modelName,
+		"model":   modelName,
 		"choices": []any{map[string]any{
 			"index": 0, "message": message,
 			"finish_reason": resolveOpenAIFinishReason(state.FinishReason, hasToolUse),

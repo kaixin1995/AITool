@@ -35,9 +35,9 @@ const (
 
 // Claude Desktop / Kimi 等预设的常量（与 .NET 逐字一致）。
 const (
-	ClaudeDesktopUA       = "claude-cli/2.1.326 (external, local-agent, agent-sdk/0.3.326)"
-	KimiUA                = "kimi-cli/1.5.3 (external, cli, agent-sdk/0.3.53)"
- nanoIDAlphabet     = "_-0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	ClaudeDesktopUA = "claude-cli/2.1.326 (external, local-agent, agent-sdk/0.3.326)"
+	KimiUA          = "kimi-cli/1.5.3 (external, cli, agent-sdk/0.3.53)"
+	nanoIDAlphabet  = "_-0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
 )
 
 var placeholderRe = regexp.MustCompile(`\$\{([a-zA-Z0-9_\-:]+)\}`)
@@ -184,22 +184,22 @@ func PresetHeaderTemplates(preset, modelName, projectID string, isAntigravity bo
 // ClaudeDesktopHeaderTemplates Claude Desktop 预设（对齐 .NET ClaudeDesktopHeaders）。
 func ClaudeDesktopHeaderTemplates() map[string]string {
 	return map[string]string{
-		"User-Agent":                              ClaudeDesktopUA,
-		"Anthropic-Client-Platform":               "desktop_app",
-		"Anthropic-Client-Version":                "6.6395.0",
-		"Anthropic-Beta":                          "claude-code-20250219,interleaved-thinking-2025-05-14,tool-search-tool-2025-10-19,effort-2025-11-24",
+		"User-Agent":                                ClaudeDesktopUA,
+		"Anthropic-Client-Platform":                 "desktop_app",
+		"Anthropic-Client-Version":                  "6.6395.0",
+		"Anthropic-Beta":                            "claude-code-20250219,interleaved-thinking-2025-05-14,tool-search-tool-2025-10-19,effort-2025-11-24",
 		"Anthropic-Dangerous-Direct-Browser-Access": "true",
-		"Anthropic-Version":                       "2023-06-01",
-		"X-App":                                   "cli",
-		"X-Claude-Code-Session-Id":                "${guid}",
-		"X-Stainless-Arch":                        "x64",
-		"X-Stainless-Lang":                        "js",
-		"X-Stainless-Os":                          "Windows",
-		"X-Stainless-Package-Version":             "0.128.0",
-		"X-Stainless-Retry-Count":                 "0",
-		"X-Stainless-Runtime":                     "node",
-		"X-Stainless-Runtime-Version":             "v26.12.1",
-		"X-Stainless-Timeout":                     "900",
+		"Anthropic-Version":                         "2023-06-01",
+		"X-App":                                     "cli",
+		"X-Claude-Code-Session-Id":                  "${guid}",
+		"X-Stainless-Arch":                          "x64",
+		"X-Stainless-Lang":                          "js",
+		"X-Stainless-Os":                            "Windows",
+		"X-Stainless-Package-Version":               "0.128.0",
+		"X-Stainless-Retry-Count":                   "0",
+		"X-Stainless-Runtime":                       "node",
+		"X-Stainless-Runtime-Version":               "v26.12.1",
+		"X-Stainless-Timeout":                       "900",
 	}
 }
 

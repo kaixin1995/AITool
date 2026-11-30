@@ -13,16 +13,16 @@ import (
 	"strconv"
 	"strings"
 
-	 stdpbkdf2 "crypto/pbkdf2"
+	stdpbkdf2 "crypto/pbkdf2"
 	"crypto/sha256"
 )
 
 // 密码哈希格式常量（对齐 .NET PasswordHasher）。
 const (
-	Pbkdf2Prefix       = "pbkdf2$"
-	DefaultIterations  = 100000
-	defaultSaltBytes   = 16
-	defaultHashBytes   = 32
+	Pbkdf2Prefix      = "pbkdf2$"
+	DefaultIterations = 100000
+	defaultSaltBytes  = 16
+	defaultHashBytes  = 32
 )
 
 // HashPassword 计算密码哈希：pbkdf2$100000$<saltB64>$<hashB64>（PBKDF2-HMAC-SHA256）。

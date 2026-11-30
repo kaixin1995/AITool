@@ -1,7 +1,8 @@
 // aitool-migrate 离线迁移 CLI（G1.6）。
 // 用法：
-//   aitool-migrate import-secrets --db <aitool.db> --key <.aitool-master.key> --export <dotnet-export.json>
-//   aitool-migrate verify-db      --db <aitool.db>
+//
+//	aitool-migrate import-secrets --db <aitool.db> --key <.aitool-master.key> --export <dotnet-export.json>
+//	aitool-migrate verify-db      --db <aitool.db>
 package main
 
 import (
@@ -12,8 +13,8 @@ import (
 	"os"
 
 	"github.com/kaixin1995/AITool/go/internal/crypto"
-	"github.com/kaixin1995/AITool/go/internal/migrate"
 	"github.com/kaixin1995/AITool/go/internal/logging"
+	"github.com/kaixin1995/AITool/go/internal/migrate"
 	sqlite "github.com/kaixin1995/AITool/go/plugins/storage/sqlite"
 )
 

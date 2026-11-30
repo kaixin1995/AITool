@@ -58,9 +58,9 @@ func TestRealBridgeA2R(t *testing.T) {
 		t.Fatalf("R2A 响应转换失败: %v\n%s", err, truncated(body, 400))
 	}
 	var anthropicResp struct {
-		Type       string `json:"type"`
-		Role       string `json:"role"`
-		Content    []struct {
+		Type    string `json:"type"`
+		Role    string `json:"role"`
+		Content []struct {
 			Type string `json:"type"`
 			Text string `json:"text"`
 		} `json:"content"`

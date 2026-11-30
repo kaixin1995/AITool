@@ -58,11 +58,11 @@ func buildReverseToolNames(requestBody []byte) map[string]string {
 
 // ---- 小工具 ----
 
-func arrOf(v any) []any           { a, _ := v.([]any); return a }
-func mapOf(v any) map[string]any  { m, _ := v.(map[string]any); return m }
-func str(v any) string            { s, _ := v.(string); return s }
-func num(v any) float64           { f, _ := v.(float64); return f }
-func boolV(v any) bool            { b, _ := v.(bool); return b }
+func arrOf(v any) []any          { a, _ := v.([]any); return a }
+func mapOf(v any) map[string]any { m, _ := v.(map[string]any); return m }
+func str(v any) string           { s, _ := v.(string); return s }
+func num(v any) float64          { f, _ := v.(float64); return f }
+func boolV(v any) bool           { b, _ := v.(bool); return b }
 func orDef(v, d string) string {
 	if strings.TrimSpace(v) == "" {
 		return d

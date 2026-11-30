@@ -54,7 +54,7 @@ func num(v any) float64 {
 	}
 	return 0
 }
-func boolV(v any) bool         { b, _ := v.(bool); return b }
+func boolV(v any) bool { b, _ := v.(bool); return b }
 
 // toJsonNET 对齐 .NET ToJsonString：转义非 ASCII 为 \uXXXX + HTML 字符。
 func toJsonNET(root map[string]any, fallback []byte) []byte {
@@ -684,7 +684,7 @@ func parseAnthropicContentBlocks(content any) (*string, []any, []any, *string) {
 				mediaType := orDefault(str(src["media_type"]), "image/png")
 				data := str(src["data"])
 				images = append(images, map[string]any{
-					"type": "image_url",
+					"type":      "image_url",
 					"image_url": map[string]any{"url": "data:" + mediaType + ";base64," + data},
 				})
 			}

@@ -4,18 +4,18 @@ package domain
 
 // 客户端模拟预设名（Sites.ClientEmulation / ModelLibraryItems.ClientEmulation / 映射三层）。
 const (
-	EmulationNone             = "None"
-	EmulationOpenCode         = "OpenCode"
-	EmulationClaudeCode       = "ClaudeCode"
-	EmulationClaudeCodeDesktop = "ClaudeCodeDesktop"
-	EmulationCodexCli         = "CodexCli"
-	EmulationCodexVsCode      = "CodexVsCode"
-	EmulationZCode            = "ZCode"
-	EmulationAntigravity      = "Antigravity"
+	EmulationNone               = "None"
+	EmulationOpenCode           = "OpenCode"
+	EmulationClaudeCode         = "ClaudeCode"
+	EmulationClaudeCodeDesktop  = "ClaudeCodeDesktop"
+	EmulationCodexCli           = "CodexCli"
+	EmulationCodexVsCode        = "CodexVsCode"
+	EmulationZCode              = "ZCode"
+	EmulationAntigravity        = "Antigravity"
 	EmulationAntigravityDesktop = "AntigravityDesktop"
-	EmulationKimi             = "Kimi"
-	EmulationWorkBuddy        = "WorkBuddy"
-	EmulationCustom           = "Custom"
+	EmulationKimi               = "Kimi"
+	EmulationWorkBuddy          = "WorkBuddy"
+	EmulationCustom             = "Custom"
 )
 
 // NormalizeEmulation 归一化（去 -/_ 后大小写不敏感匹配；无效值回退 None）。
@@ -61,8 +61,8 @@ func NormalizeEmulation(s string) string {
 
 // WorkBuddy 客户端指纹常量（WorkBuddyClientConstants）。
 const (
-	WorkBuddyClientVersion         = "5.9.3"
-	WorkBuddyCliVersion            = "2.165.0"
+	WorkBuddyClientVersion           = "5.9.3"
+	WorkBuddyCliVersion              = "2.165.0"
 	WorkBuddyStainlessPackageVersion = "6.25.0"
 	WorkBuddyStainlessRuntimeVersion = "v22.21.1"
 )
@@ -78,36 +78,36 @@ const (
 
 // 账号网络策略模式。
 const (
-	NetworkModeLegacy = 0
-	NetworkModeDirect = 1
+	NetworkModeLegacy       = 0
+	NetworkModeDirect       = 1
 	NetworkModeProxyProfile = 2
 )
 
 // ProviderKey 取值（AccountNetworkPolicies / QuotaRecheckSchedules 维度）。
 const (
-	ProviderCodex      = "codex"
-	ProviderGoogle     = "google"
-	ProviderKimi       = "kimi"
-	ProviderXai        = "xai"
+	ProviderCodex       = "codex"
+	ProviderGoogle      = "google"
+	ProviderKimi        = "kimi"
+	ProviderXai         = "xai"
 	ProviderDeviceOAuth = "device-oauth"
 )
 
 // Sources 用量日志来源标识（对齐 .NET ResolveRequestSource）。
 const (
-	SourceProxy          = "proxy"
-	SourceChat           = "chat"
-	SourceDetectionTask  = "detection-task"
-	SourceClaudeCode     = "claude-code"
-	SourceCodex          = "codex"
-	SourceOpenCode       = "open-code"
-	SourceZCode          = "zcode"
+	SourceProxy           = "proxy"
+	SourceChat            = "chat"
+	SourceDetectionTask   = "detection-task"
+	SourceClaudeCode      = "claude-code"
+	SourceCodex           = "codex"
+	SourceOpenCode        = "open-code"
+	SourceZCode           = "zcode"
 	SourceDeepseekHarness = "deepseek-harness"
 )
 
 // 本地压缩标记（Phase 4 协议桥使用）。
 const (
-	CompactPrefix    = "aitool-compact-v1:"
-	MagpiePrefix     = "magpie1:"
+	CompactPrefix        = "aitool-compact-v1:"
+	MagpiePrefix         = "magpie1:"
 	ThinkingBridgePrefix = "aitool-anthropic-thinking-v1:"
 	RedactedBridgePrefix = "aitool-anthropic-redacted-v1:"
 )

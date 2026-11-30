@@ -28,18 +28,18 @@ func (e *GatewayError) Error() string { return e.Message }
 
 // ProxyRequestEnvelope 入站协议解析后的统一请求信封：热路径全部阶段共享此视图。
 type ProxyRequestEnvelope struct {
-	RequestID       string         `json:"requestId"`
-	AccessKeyID     string         `json:"accessKeyId"`
-	AccessKeyName   string         `json:"accessKeyName,omitempty"`
-	ClientProtocol  ProtocolKind   `json:"clientProtocol"`
-	Model           string         `json:"model"`
-	Stream          bool           `json:"stream"`
-	ReasoningEffort string         `json:"reasoningEffort,omitempty"`
-	Source          string         `json:"source"` // claude-code/codex/open-code/zcode/deepseek-harness/chat/proxy...
-	RawBody         []byte         `json:"-"`
-	Headers         http.Header    `json:"-"`
-	RemoteAddr      string         `json:"remoteAddr,omitempty"`
-	IsWebSocket     bool           `json:"isWebSocket,omitempty"`
+	RequestID       string       `json:"requestId"`
+	AccessKeyID     string       `json:"accessKeyId"`
+	AccessKeyName   string       `json:"accessKeyName,omitempty"`
+	ClientProtocol  ProtocolKind `json:"clientProtocol"`
+	Model           string       `json:"model"`
+	Stream          bool         `json:"stream"`
+	ReasoningEffort string       `json:"reasoningEffort,omitempty"`
+	Source          string       `json:"source"` // claude-code/codex/open-code/zcode/deepseek-harness/chat/proxy...
+	RawBody         []byte       `json:"-"`
+	Headers         http.Header  `json:"-"`
+	RemoteAddr      string       `json:"remoteAddr,omitempty"`
+	IsWebSocket     bool         `json:"isWebSocket,omitempty"`
 	// SessionSeed 衍生会话隔离的原始种子（提取自客户端会话字段；缺失时请求级随机）。
 	SessionSeed string `json:"sessionSeed,omitempty"`
 	// Values 供入站插件与钩子间传递阶段产物（引用提取、追踪句柄等）。
@@ -67,10 +67,10 @@ type StreamEventAdapter interface {
 
 // TransformRequest 协议请求转换的输入输出。
 type TransformRequest struct {
-	ClientProtocol ProtocolKind
-	TargetProtocol ProtocolKind
-	Body           []byte // 客户端原始请求体
-	TargetModel    string // 上游实际模型名
+	ClientProtocol  ProtocolKind
+	TargetProtocol  ProtocolKind
+	Body            []byte // 客户端原始请求体
+	TargetModel     string // 上游实际模型名
 	EnableStreaming bool
 	// OverrideReasoningEffort 模型库强制覆盖的思考等级（空=透传）。
 	OverrideReasoningEffort string
@@ -81,14 +81,14 @@ type TransformRequest struct {
 
 // TransformResponse 协议响应转换的输入输出。
 type TransformResponse struct {
-	ClientProtocol  ProtocolKind
+	ClientProtocol   ProtocolKind
 	UpstreamProtocol ProtocolKind
-	Body            []byte
-	IsStreaming     bool // true 时 Body 为聚合后的整段流文本
-	ModelName       string
-	InputTokens     int64
-	CachedTokens    int64
-	OutputTokens    int64
+	Body             []byte
+	IsStreaming      bool // true 时 Body 为聚合后的整段流文本
+	ModelName        string
+	InputTokens      int64
+	CachedTokens     int64
+	OutputTokens     int64
 }
 
 // ContextKey 热路径上下文键统一类型。

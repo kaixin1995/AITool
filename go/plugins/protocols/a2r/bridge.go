@@ -167,7 +167,6 @@ func sanitizeAnthropicToolUseId(id string) string {
 	return sb.String()
 }
 
-
 // buildResponsesToolNameMaps 对齐 .NET BuildResponsesToolNameMaps：
 // mcp__server__tool 末段优先的确定性缩短 + 去重，产出正/反向映射。
 func buildResponsesToolNameMaps(names []string) (forward, reverse map[string]string) {

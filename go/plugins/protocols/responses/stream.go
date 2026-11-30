@@ -108,7 +108,7 @@ func (s *ChatToResponsesStreamState) ConvertChunk(chunkJSON string) string {
 				"type": "response.output_item.done", "output_index": 0,
 				"item": map[string]any{
 					"type": "message", "id": s.MessageID, "status": "completed",
-					"role": "assistant",
+					"role":    "assistant",
 					"content": []any{map[string]any{"type": "output_text", "text": s.TextBuf}},
 				},
 			})))
@@ -123,16 +123,16 @@ func (s *ChatToResponsesStreamState) ConvertChunk(chunkJSON string) string {
 			resp["error"] = nil
 			resp["output"] = []any{map[string]any{
 				"type": "message", "id": s.MessageID, "status": "completed",
-				"role": "assistant",
+				"role":    "assistant",
 				"content": []any{map[string]any{"type": "output_text", "text": s.TextBuf}},
 			}}
 			resp["usage"] = map[string]any{
 				"prompt_tokens": in, "completion_tokens": outP,
-				"total_tokens":        in + outP,
-				"input_tokens":        in, "output_tokens": outP,
-				"total_output_tokens": outP,
-				"input_tokens_details": map[string]any{"cached_tokens": 0},
-					"prompt_tokens_details": map[string]any{"cached_tokens": 0},
+				"total_tokens": in + outP,
+				"input_tokens": in, "output_tokens": outP,
+				"total_output_tokens":   outP,
+				"input_tokens_details":  map[string]any{"cached_tokens": 0},
+				"prompt_tokens_details": map[string]any{"cached_tokens": 0},
 			}
 			out.WriteString(sseEvent("response.completed", mustJSON(map[string]any{
 				"type": "response.completed", "response": resp,
@@ -171,7 +171,7 @@ func (s *ChatToResponsesStreamState) FlushChatResponsesCompletion() string {
 		"type": "response.output_item.done", "output_index": 0,
 		"item": map[string]any{
 			"type": "message", "id": s.MessageID, "status": "completed",
-			"role": "assistant",
+			"role":    "assistant",
 			"content": []any{map[string]any{"type": "output_text", "text": s.TextBuf}},
 		},
 	})))
@@ -180,14 +180,14 @@ func (s *ChatToResponsesStreamState) FlushChatResponsesCompletion() string {
 	resp["error"] = nil
 	resp["output"] = []any{map[string]any{
 		"type": "message", "id": s.MessageID, "status": "completed",
-		"role": "assistant",
+		"role":    "assistant",
 		"content": []any{map[string]any{"type": "output_text", "text": s.TextBuf}},
 	}}
 	resp["usage"] = map[string]any{
 		"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0,
 		"input_tokens": 0, "output_tokens": 0, "total_output_tokens": 0,
-		"input_tokens_details": map[string]any{"cached_tokens": 0},
-					"prompt_tokens_details": map[string]any{"cached_tokens": 0},
+		"input_tokens_details":  map[string]any{"cached_tokens": 0},
+		"prompt_tokens_details": map[string]any{"cached_tokens": 0},
 	}
 	out.WriteString(sseEvent("response.completed", mustJSON(map[string]any{
 		"type": "response.completed", "response": resp,

@@ -1,5 +1,5 @@
 // Package codextools G4.6 Codex 工具规范化与本地压缩插件
-//（对齐 .NET ProxyProtocolBridge.CodexTools.cs：additional_tools / 命名空间 /
+// （对齐 .NET ProxyProtocolBridge.CodexTools.cs：additional_tools / 命名空间 /
 // custom_tool_call / tool_search / Schema 清洗 / call_id·item_id 规范化 /
 // 孤儿工具输出修复 / aitool-compact-v1:·magpie1: 本地压缩）。
 package codextools

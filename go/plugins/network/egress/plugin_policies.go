@@ -64,9 +64,9 @@ type identityKey struct {
 func (p *Plugin) listAllAccounts(ctx context.Context) []AccountIdentity {
 	result := []AccountIdentity{}
 	providers := []struct {
-		table   string
+		table    string
 		provider string
-		live    string
+		live     string
 	}{
 		{"CodexAccounts", "codex", "1=1"},
 		{"GoogleAccounts", "google", "1=1"},
@@ -145,10 +145,10 @@ func (p *Plugin) policySummary(w http.ResponseWriter, r *http.Request) {
 
 func (p *Plugin) policySet(w http.ResponseWriter, r *http.Request) {
 	var payload struct {
-		ProviderKey     string          `json:"providerKey"`
-		AccountID       string          `json:"accountId"`
+		ProviderKey      string          `json:"providerKey"`
+		AccountID        string          `json:"accountId"`
 		NetworkSelection json.RawMessage `json:"networkSelection"`
-		ExpectedRevision *string        `json:"expectedRevision"`
+		ExpectedRevision *string         `json:"expectedRevision"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 		fail(w, http.StatusBadRequest, "请求体解析失败", "invalid_input")
@@ -175,8 +175,8 @@ func (p *Plugin) policySet(w http.ResponseWriter, r *http.Request) {
 
 func (p *Plugin) policyBatch(w http.ResponseWriter, r *http.Request) {
 	var payload struct {
-		Accounts        []AccountIdentity `json:"accounts"`
-		NetworkSelection json.RawMessage  `json:"networkSelection"`
+		Accounts         []AccountIdentity `json:"accounts"`
+		NetworkSelection json.RawMessage   `json:"networkSelection"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil || payload.Accounts == nil ||
 		len(payload.Accounts) < 1 || len(payload.Accounts) > 1000 {

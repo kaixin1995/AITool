@@ -61,7 +61,7 @@ func ApiAuthWhitelist() []string {
 }
 
 // DynamicRouter 动态路由：插件启停时整体重建 chi.Router 并原子替换
-//（chi 无卸载 API；r.Use 只包裹注册时已有路由，因此守卫必须在重建时最先挂入，
+// （chi 无卸载 API；r.Use 只包裹注册时已有路由，因此守卫必须在重建时最先挂入，
 // 且重建后的覆盖关系由专门集成测试锁定——见 test/parity）。
 type DynamicRouter struct {
 	ptr atomic.Pointer[routerBox]

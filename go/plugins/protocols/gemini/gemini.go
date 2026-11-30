@@ -3,8 +3,8 @@ package gemini
 // G4.5 桥接器注册表（供 PrepareRequestBody Converters 注入）+ 响应分发。
 
 import (
-	"encoding/json"
 	crand "crypto/rand"
+	"encoding/json"
 	"strings"
 
 	"github.com/kaixin1995/AITool/go/plugins/protocols/a2r"
@@ -14,12 +14,12 @@ import (
 // Registry 返回 Gemini 桥接器注册表。
 func Registry() *core.ConverterRegistry {
 	return &core.ConverterRegistry{
-		GeminiInnerFromOpenAI:  BuildGeminiInnerFromOpenAI,
-		GeminiInnerFromAnthro:  BuildGeminiInnerFromAnthropic,
+		GeminiInnerFromOpenAI:    BuildGeminiInnerFromOpenAI,
+		GeminiInnerFromAnthro:    BuildGeminiInnerFromAnthropic,
 		GeminiInnerFromResponses: GeminiInnerFromResponses,
-		WrapGeminiUpstream:     WrapGeminiUpstreamBody,
-		ApplyGeminiThinking:    ApplyGeminiThinkingEffort,
-		AdaptResponse:          adaptResponseEntry,
+		WrapGeminiUpstream:       WrapGeminiUpstreamBody,
+		ApplyGeminiThinking:      ApplyGeminiThinkingEffort,
+		AdaptResponse:            adaptResponseEntry,
 	}
 }
 

@@ -5,11 +5,11 @@ package codextools
 // aitool-compact-v1: 与 magpie1: 前缀的 base64 摘要容器。
 
 import (
+	crand "crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"strings"
-	crand "crypto/rand"
 )
 
 // CompactPrefix 本地压缩容器前缀。
@@ -24,7 +24,7 @@ const (
 )
 
 // ExpandLocalCompactions 展开本地压缩项为可继续任务的上下文文本
-//（aitool-compact-v1: 与 magpie1: 双前缀；其他前缀不动）。
+// （aitool-compact-v1: 与 magpie1: 双前缀；其他前缀不动）。
 func ExpandLocalCompactions(requestBody []byte) []byte {
 	var root map[string]any
 	if json.Unmarshal(requestBody, &root) != nil {

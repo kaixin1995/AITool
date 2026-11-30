@@ -81,10 +81,10 @@ func (mockRewriter) Rewrite(ctx context.Context, body []byte, meta map[string]an
 }
 
 var (
-	_ ProtocolBridgePlugin  = (*mockBridge)(nil)
-	_ ProtocolTransformer   = mockTransformer{}
+	_ ProtocolBridgePlugin   = (*mockBridge)(nil)
+	_ ProtocolTransformer    = mockTransformer{}
 	_ ChannelRequestRewriter = mockRewriter{}
-	_ StreamEventAdapter    = (*mockStreamAdapter)(nil)
+	_ StreamEventAdapter     = (*mockStreamAdapter)(nil)
 )
 
 // 扩展点 4：UpstreamTransportPlugin + Header/SendBoundary/Egress
@@ -97,7 +97,7 @@ func (mockHeaderEmu) ResolveHeaders(ctx context.Context, req *EmulationRequest) 
 
 type mockBoundary struct{}
 
-func (mockBoundary) Name() string                                       { return "mock-boundary" }
+func (mockBoundary) Name() string                                              { return "mock-boundary" }
 func (mockBoundary) Apply(ctx context.Context, req *UpstreamSendRequest) error { return nil }
 
 type mockEgress struct{}
@@ -141,10 +141,10 @@ func (mockClassifier) Classify(ctx context.Context, a *AttemptOutcome) CooldownA
 }
 
 var (
-	_ RoutingPolicyPlugin      = (*mockRouting)(nil)
-	_ RouteCandidateFilter     = mockFilter{}
-	_ RouteCandidateScorer     = mockScorer{}
-	_ FallbackErrorClassifier  = mockClassifier{}
+	_ RoutingPolicyPlugin     = (*mockRouting)(nil)
+	_ RouteCandidateFilter    = mockFilter{}
+	_ RouteCandidateScorer    = mockScorer{}
+	_ FallbackErrorClassifier = mockClassifier{}
 )
 
 // 扩展点 6：ProxyLifecycleHook（mockPlugin 内嵌 HookBase 即满足）
@@ -183,8 +183,8 @@ func (m *mockCooldown) ApplyCooldown(ctx context.Context, rt Runtime, account ma
 }
 
 var (
-	_ OAuthProviderPlugin   = (*mockOAuth)(nil)
-	_ CooldownRecoverable   = (*mockCooldown)(nil)
+	_ OAuthProviderPlugin = (*mockOAuth)(nil)
+	_ CooldownRecoverable = (*mockCooldown)(nil)
 )
 
 // 扩展点 8：SiteQuotaPlugin
@@ -207,11 +207,15 @@ type mockStorage struct{ mockPlugin }
 type mockBackend struct{}
 type mockVault struct{}
 
-func (mockBackend) DB() *sql.DB { return nil }
+func (mockBackend) DB() *sql.DB  { return nil }
 func (mockBackend) Name() string { return "mock" }
 func (mockBackend) Close() error { return nil }
-func (mockVault) Encrypt(ctx context.Context, purpose string, pt []byte) ([]byte, error) { return pt, nil }
-func (mockVault) Decrypt(ctx context.Context, purpose string, ct []byte) ([]byte, error) { return ct, nil }
+func (mockVault) Encrypt(ctx context.Context, purpose string, pt []byte) ([]byte, error) {
+	return pt, nil
+}
+func (mockVault) Decrypt(ctx context.Context, purpose string, ct []byte) ([]byte, error) {
+	return ct, nil
+}
 
 var (
 	_ StorageBackendPlugin = (*mockStorage)(nil)
@@ -230,7 +234,7 @@ var _ AdminModulePlugin = (*mockAdmin)(nil)
 // 扩展点 12：GatewayToolPlugin + TelemetrySinkPlugin
 type mockTool struct{ mockPlugin }
 
-func (m *mockTool) ToolName() string   { return "mock_tool" }
+func (m *mockTool) ToolName() string    { return "mock_tool" }
 func (m *mockTool) Description() string { return "mock" }
 func (m *mockTool) InputSchema() []byte { return []byte(`{"type":"object"}`) }
 func (m *mockTool) Execute(ctx context.Context, rt Runtime, args json.RawMessage) (ToolResult, error) {
@@ -240,8 +244,8 @@ func (m *mockTool) Execute(ctx context.Context, rt Runtime, args json.RawMessage
 type mockSink struct{ mockPlugin }
 
 var (
-	_ GatewayToolPlugin    = (*mockTool)(nil)
-	_ TelemetrySinkPlugin  = (*mockSink)(nil)
+	_ GatewayToolPlugin   = (*mockTool)(nil)
+	_ TelemetrySinkPlugin = (*mockSink)(nil)
 )
 
 // 行为断言：Plugin.HasCapability / DependsOn

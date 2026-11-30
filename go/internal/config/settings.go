@@ -27,10 +27,10 @@ type Settings struct {
 		RefreshTokenDays   int    `json:"RefreshTokenDays"`
 	} `json:"Jwt"`
 	NativeMemory struct {
-		GCMemoryLimitBytes     int64 `json:"GCMemoryLimitBytes"`     // 0=不设置（GOMEMLIMIT）
-		GOGC                   int   `json:"GOGC"`                   // 0=不设置（默认 100）
-		FreeOSMemoryIdleSeconds int  `json:"FreeOSMemoryIdleSeconds"` // 在飞 0 且静默 N 秒后归还内存；0=关闭
-		MallocArenaMax         int   `json:"MallocArenaMax"`         // Linux glibc；Go 直译为 no-op（保留兼容）
+		GCMemoryLimitBytes      int64 `json:"GCMemoryLimitBytes"`      // 0=不设置（GOMEMLIMIT）
+		GOGC                    int   `json:"GOGC"`                    // 0=不设置（默认 100）
+		FreeOSMemoryIdleSeconds int   `json:"FreeOSMemoryIdleSeconds"` // 在飞 0 且静默 N 秒后归还内存；0=关闭
+		MallocArenaMax          int   `json:"MallocArenaMax"`          // Linux glibc；Go 直译为 no-op（保留兼容）
 	} `json:"NativeMemory"`
 	Logging struct {
 		Dir   string `json:"Dir"`   // 日志目录，默认 ./logs

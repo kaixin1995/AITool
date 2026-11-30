@@ -14,8 +14,8 @@ import (
 
 // NetworkMode 出口网络模式（对齐 .NET NetworkMode）。
 const (
-	ModeLegacy      = 0
-	ModeDirect      = 1
+	ModeLegacy       = 0
+	ModeDirect       = 1
 	ModeProxyProfile = 2
 )
 
@@ -27,38 +27,38 @@ type AccountIdentity struct {
 
 // AccountNetworkSelection 冻结的三态选择。
 type AccountNetworkSelection struct {
-	Mode          int     `json:"mode"`
+	Mode           int     `json:"mode"`
 	ProxyProfileID *string `json:"proxyProfileId,omitempty"`
 }
 
 // NetworkOperationContext 操作级冻结选择（登录等未落库操作）。
 type NetworkOperationContext struct {
-	Account                *AccountIdentity        `json:"account,omitempty"`
-	IsolationKey           string                  `json:"isolationKey"`
-	Selection              AccountNetworkSelection `json:"selection"`
-	ExpectedProfileRevision *int64                 `json:"expectedProfileRevision,omitempty"`
+	Account                 *AccountIdentity        `json:"account,omitempty"`
+	IsolationKey            string                  `json:"isolationKey"`
+	Selection               AccountNetworkSelection `json:"selection"`
+	ExpectedProfileRevision *int64                  `json:"expectedProfileRevision,omitempty"`
 }
 
 // AccountNetworkPolicyState 读回状态（Revision=nil 表示无策略行=Legacy）。
 type AccountNetworkPolicyState struct {
-	Account           AccountIdentity          `json:"account"`
-	Selection         AccountNetworkSelection  `json:"selection"`
-	Revision          *string                  `json:"revision,omitempty"`
-	UpdatedAtUtcTicks *int64                   `json:"updatedAtUtcTicks,omitempty"`
+	Account           AccountIdentity         `json:"account"`
+	Selection         AccountNetworkSelection `json:"selection"`
+	Revision          *string                 `json:"revision,omitempty"`
+	UpdatedAtUtcTicks *int64                  `json:"updatedAtUtcTicks,omitempty"`
 }
 
 // ResolvedConfiguration 传输侧材料（凭据不进池键、不序列化、不打日志）。
 type ResolvedConfiguration struct {
-	Mode           int
-	ProxyProfileID string // GUID 文本；非 ProxyProfile 为空
+	Mode            int
+	ProxyProfileID  string // GUID 文本；非 ProxyProfile 为空
 	ProfileRevision int64
-	ProxyEndpoint  *url.URL // 无 userinfo
-	Credentials    *ProxyCredentials
+	ProxyEndpoint   *url.URL // 无 userinfo
+	Credentials     *ProxyCredentials
 }
 
 // LegacyConfig / DirectConfig 预置解析结果。
-func LegacyConfig() ResolvedConfiguration  { return ResolvedConfiguration{Mode: ModeLegacy} }
-func DirectConfig() ResolvedConfiguration  { return ResolvedConfiguration{Mode: ModeDirect} }
+func LegacyConfig() ResolvedConfiguration { return ResolvedConfiguration{Mode: ModeLegacy} }
+func DirectConfig() ResolvedConfiguration { return ResolvedConfiguration{Mode: ModeDirect} }
 
 // ProxyCredentials 显式代理凭据（快照值，非可变对象引用）。
 type ProxyCredentials struct {

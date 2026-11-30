@@ -1,10 +1,10 @@
 package storage
 
 import (
-	"encoding/json"
-	"strings"
 	"context"
+	"encoding/json"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/kaixin1995/AITool/go/internal/domain"
@@ -158,5 +158,5 @@ func TestUsageLogFullColumnRoundtrip(t *testing.T) {
 	}
 }
 
-func marshalJSONForTest(v any) ([]byte, error)  { return json.Marshal(v) }
-func contains(s, sub string) bool               { return strings.Contains(s, sub) }
+func marshalJSONForTest(v any) ([]byte, error) { return json.Marshal(v) }
+func contains(s, sub string) bool              { return strings.Contains(s, sub) }

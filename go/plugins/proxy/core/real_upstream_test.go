@@ -36,7 +36,7 @@ func TestRealUpstreamNonStreaming(t *testing.T) {
 	res := f.Forward(context.Background(), &ForwardRequest{
 		TargetBaseURL: base, EndpointPathMode: "standard-root", TargetPath: "chat/completions",
 		TargetAPIKey: key, ProtocolType: "OpenAI", TargetModelName: model,
-		RequestBody: []byte(`{"messages":[{"role":"user","content":"回复两个字：好的"}]}`),
+		RequestBody:     []byte(`{"messages":[{"role":"user","content":"回复两个字：好的"}]}`),
 		EnableStreaming: false, RequestTimeoutSeconds: 60, RetryCount: 0,
 		RateLimitRetryCount: 0, ForwardHeaders: headerOf(),
 	})
@@ -56,7 +56,7 @@ func TestRealUpstreamStreaming(t *testing.T) {
 	res := f.Forward(context.Background(), &ForwardRequest{
 		TargetBaseURL: base, EndpointPathMode: "standard-root", TargetPath: "chat/completions",
 		TargetAPIKey: key, ProtocolType: "OpenAI", TargetModelName: model,
-		RequestBody: []byte(`{"stream":true,"messages":[{"role":"user","content":"从1数到5"}]}`),
+		RequestBody:     []byte(`{"stream":true,"messages":[{"role":"user","content":"从1数到5"}]}`),
 		EnableStreaming: true, RequestTimeoutSeconds: 90, RetryCount: 0,
 		RateLimitRetryCount: 0, ForwardHeaders: headerOf(),
 	})

@@ -34,7 +34,7 @@ func ConvertChatResponseToResponses(chatBody []byte, requestBody []byte) ([]byte
 	if reasoningText := extractChatReasoningText(message); reasoningText != "" {
 		outputs = append(outputs, map[string]any{
 			"type": "reasoning", "id": "rs_" + randHex(32),
-			"status": "completed",
+			"status":  "completed",
 			"summary": []any{map[string]any{"type": "summary_text", "text": reasoningText}},
 		})
 	}
@@ -138,17 +138,17 @@ func ConvertChatResponseToResponses(chatBody []byte, requestBody []byte) ([]byte
 		incompleteDetails = map[string]any{"reason": "max_output_tokens"}
 	}
 	return json.Marshal(map[string]any{
-		"id":         responseID,
-		"object":     "response",
-		"created_at": created,
-		"status": map[bool]string{true: "incomplete", false: "completed"}[isIncomplete],
+		"id":                 responseID,
+		"object":             "response",
+		"created_at":         created,
+		"status":             map[bool]string{true: "incomplete", false: "completed"}[isIncomplete],
 		"incomplete_details": incompleteDetails,
-		"model":    model,
-		"output":   outputs,
+		"model":              model,
+		"output":             outputs,
 		"usage": map[string]any{
-			"input_tokens":   promptTokens,
-			"output_tokens":  completionTokens,
-			"total_tokens":   totalTokens,
+			"input_tokens":  promptTokens,
+			"output_tokens": completionTokens,
+			"total_tokens":  totalTokens,
 			"input_tokens_details": map[string]any{
 				"cached_tokens": cachedTokens,
 			},

@@ -24,11 +24,11 @@ func Fail(message, errorCode string) APIResponse[json.RawMessage] {
 
 // 分页信封（管理端列表通用形态，对齐前端 api 层解包）。
 type Paged[T any] struct {
-	Items       T   `json:"items"`
-	Total       int `json:"total"`
-	Page        int `json:"page"`
-	PageSize    int `json:"pageSize"`
-	TotalPages  int `json:"totalPages"`
+	Items       T    `json:"items"`
+	Total       int  `json:"total"`
+	Page        int  `json:"page"`
+	PageSize    int  `json:"pageSize"`
+	TotalPages  int  `json:"totalPages"`
 	HasNextPage bool `json:"hasNextPage"`
 }
 

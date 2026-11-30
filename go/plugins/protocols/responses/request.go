@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"strings"
 	"time"
-
 )
 
 // ---- Chat → Responses 请求 ----
@@ -275,19 +274,19 @@ func buildResponsesUsage(usage any) map[string]any {
 	}
 	return map[string]any{
 		"prompt_tokens": in, "completion_tokens": outP,
-		"total_tokens":      in + outP,
-		"input_tokens":      in, "output_tokens": outP,
-		"total_output_tokens": outP,
+		"total_tokens": in + outP,
+		"input_tokens": in, "output_tokens": outP,
+		"total_output_tokens":  outP,
 		"input_tokens_details": map[string]any{"cached_tokens": cached},
 	}
 }
 
 // ---- 小工具 ----
 
-func arrOf(v any) []any     { a, _ := v.([]any); return a }
+func arrOf(v any) []any          { a, _ := v.([]any); return a }
 func mapOf(v any) map[string]any { m, _ := v.(map[string]any); return m }
-func str(v any) string      { s, _ := v.(string); return s }
-func num(v any) float64     { f, _ := v.(float64); return f }
+func str(v any) string           { s, _ := v.(string); return s }
+func num(v any) float64          { f, _ := v.(float64); return f }
 func orDef(v, d string) string {
 	if strings.TrimSpace(v) == "" {
 		return d

@@ -2,8 +2,8 @@ package proxycore
 
 import (
 	"encoding/json"
-	"strconv"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -58,7 +58,7 @@ func TestHeadBufferLimits(t *testing.T) {
 	}
 	// 字符上限
 	b2 := NewSseHeadBuffer(false)
-	if !b2.TryHold(strings.Repeat(":", HeadBufferMaxChars-2)+"\n\n") {
+	if !b2.TryHold(strings.Repeat(":", HeadBufferMaxChars-2) + "\n\n") {
 		t.Fatal("恰达上限应蓄流")
 	}
 	if b2.TryHold(":x\n\n") {
@@ -130,8 +130,8 @@ func chatDelta(content string) string {
 
 func TestLoopDetectorDiverseNotTriggered(t *testing.T) {
 	d := NewReplyLoopDetector()
-	for i := 0; i < loopWindowUnits + 10; i++ {
-		if d.Observe(chatDelta("第 "+strconv.Itoa(i)+" 段多样内容"+string(rune('a'+i%26))+"。")) {
+	for i := 0; i < loopWindowUnits+10; i++ {
+		if d.Observe(chatDelta("第 " + strconv.Itoa(i) + " 段多样内容" + string(rune('a'+i%26)) + "。")) {
 			t.Fatal("多样内容不应触发")
 		}
 	}
@@ -140,7 +140,7 @@ func TestLoopDetectorDiverseNotTriggered(t *testing.T) {
 func TestLoopDetectorFiltersNonSentences(t *testing.T) {
 	d := NewReplyLoopDetector()
 	// 纯数字/含 { / 无字母 均不入窗口 → 永不触发
-	for i := 0; i < loopWindowUnits + 5; i++ {
+	for i := 0; i < loopWindowUnits+5; i++ {
 		if d.Observe(chatDelta("123456.")) {
 			t.Fatal("纯数字不应入窗")
 		}

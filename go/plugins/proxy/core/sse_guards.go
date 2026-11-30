@@ -13,10 +13,10 @@ import (
 
 // 额度常量（对齐 .NET）。
 const (
-	HeadBufferMaxBlocks    = 4
-	HeadBufferMaxChars     = 8192
-	HeadBufferExtBlocks    = 256
-	HeadBufferExtChars     = 65536
+	HeadBufferMaxBlocks = 4
+	HeadBufferMaxChars  = 8192
+	HeadBufferExtBlocks = 256
+	HeadBufferExtChars  = 65536
 )
 
 // SseHeadBuffer 首包蓄流：未释放期间 TryHold 暂存热身块；遇到真正内容块/
@@ -187,9 +187,9 @@ const (
 )
 
 type loopWindow struct {
-	pending strings.Builder
+	pending    strings.Builder
 	pendingLen int
-	units   []string // 环形 FIFO
+	units      []string // 环形 FIFO
 }
 
 // append 喂文本；返回 true = 判定死循环。

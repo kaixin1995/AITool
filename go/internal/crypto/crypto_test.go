@@ -6,8 +6,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"os"
-	"strings"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 

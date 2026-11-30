@@ -10,9 +10,9 @@ import (
 
 // CircuitRouteMeta 熔断归属展示元数据（面板反查站点/模型）。
 type CircuitRouteMeta struct {
-	SiteId      string
-	SiteName    string
-	SiteModel   string
+	SiteId        string
+	SiteName      string
+	SiteModel     string
 	UpstreamModel string
 }
 
@@ -218,11 +218,11 @@ func (s *CircuitStore) TryRunQuotaRecovery(token QuotaRestReleaseToken, recovery
 
 // Snapshot 面板观测（熔断+冷却全量）。
 type SnapshotEntry struct {
-	Key      [16]byte
-	Blocked  bool
+	Key          [16]byte
+	Blocked      bool
 	BlockedUntil time.Time
-	Rests    []RestView
-	Meta     *CircuitRouteMeta
+	Rests        []RestView
+	Meta         *CircuitRouteMeta
 }
 
 type RestView struct {

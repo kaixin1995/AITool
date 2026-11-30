@@ -248,11 +248,11 @@ func TestAntigravityEnvelope(t *testing.T) {
 		t.Fatal(err)
 	}
 	var envelope struct {
-		RequestID  string `json:"requestId"`
-		UserAgent  string `json:"userAgent"`
+		RequestID   string `json:"requestId"`
+		UserAgent   string `json:"userAgent"`
 		RequestType string `json:"requestType"`
-		Request    struct {
-			SessionID string `json:"sessionId"`
+		Request     struct {
+			SessionID string            `json:"sessionId"`
 			Labels    map[string]string `json:"labels"`
 		} `json:"request"`
 	}

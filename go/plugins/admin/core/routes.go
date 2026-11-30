@@ -74,7 +74,7 @@ func (p *Plugin) routeEntries(w http.ResponseWriter, r *http.Request) {
 			"entryId": e.Id, "managedByPoolId": e.ManagedByPoolId,
 			"hasRouteReferences": refsByModel[e.EntryName],
 			"isDisabled":         e.IsDisabled, "entryName": e.EntryName,
-			"displayName":   &displayName,
+			"displayName":    &displayName,
 			"candidateCount": countByModel[e.EntryName],
 		})
 	}
@@ -389,15 +389,15 @@ func (p *Plugin) saveRouteRules(w http.ResponseWriter, r *http.Request) {
 }
 
 type routeRuleInput struct {
-	TargetKind            string   `json:"targetKind"`
-	TargetRouteEntryId    *string  `json:"targetRouteEntryId"`
-	TargetRouteEntryName  *string  `json:"targetRouteEntryName"`
-	SiteId                string   `json:"siteId"`
-	SiteModelName         string   `json:"siteModelName"`
-	UpstreamModelName     string   `json:"upstreamModelName"`
-	IsEnabled             bool     `json:"isEnabled"`
-	AvailabilityMode      string   `json:"availabilityMode"`
-	TimeRangesJson        string   `json:"timeRangesJson"`
+	TargetKind           string  `json:"targetKind"`
+	TargetRouteEntryId   *string `json:"targetRouteEntryId"`
+	TargetRouteEntryName *string `json:"targetRouteEntryName"`
+	SiteId               string  `json:"siteId"`
+	SiteModelName        string  `json:"siteModelName"`
+	UpstreamModelName    string  `json:"upstreamModelName"`
+	IsEnabled            bool    `json:"isEnabled"`
+	AvailabilityMode     string  `json:"availabilityMode"`
+	TimeRangesJson       string  `json:"timeRangesJson"`
 }
 
 // toggleRouteRule / deleteRouteRule 单规则操作。
@@ -438,12 +438,12 @@ func (p *Plugin) savePoolQueue(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		EntryId string `json:"entryId"`
 		Rules   []struct {
-			RuleId                 string `json:"ruleId"`
-			ExpectedPriority       int    `json:"expectedPriority"`
-			ExpectedModelPriority  int    `json:"expectedModelPriority"`
-			ExpectedInstancePriority int  `json:"expectedInstancePriority"`
-			ExpectedIsEnabled      bool   `json:"expectedIsEnabled"`
-			IsEnabled              bool   `json:"isEnabled"`
+			RuleId                   string `json:"ruleId"`
+			ExpectedPriority         int    `json:"expectedPriority"`
+			ExpectedModelPriority    int    `json:"expectedModelPriority"`
+			ExpectedInstancePriority int    `json:"expectedInstancePriority"`
+			ExpectedIsEnabled        bool   `json:"expectedIsEnabled"`
+			IsEnabled                bool   `json:"isEnabled"`
 		} `json:"rules"`
 	}
 	if !readBody(w, r, &in) {

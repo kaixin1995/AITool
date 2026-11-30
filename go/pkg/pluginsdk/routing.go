@@ -73,11 +73,11 @@ const (
 
 // CooldownAdvice 错误归因后的冷却建议（分级冷却：配额封顶 8 天 / 429 封顶 1 小时 / 其余走熔断）。
 type CooldownAdvice struct {
-	Class           ErrorClass
-	ShouldFallback  bool // 是否允许回退下一候选（canceled 恒 false）
-	DisableRoute    bool // 是否加入熔断/冷却
-	CooldownUntil   int64 // Unix 毫秒；0=按熔断器默认窗口
-	Reason          string
+	Class          ErrorClass
+	ShouldFallback bool  // 是否允许回退下一候选（canceled 恒 false）
+	DisableRoute   bool  // 是否加入熔断/冷却
+	CooldownUntil  int64 // Unix 毫秒；0=按熔断器默认窗口
+	Reason         string
 }
 
 // FallbackErrorClassifier 错误归因与冷却决策。

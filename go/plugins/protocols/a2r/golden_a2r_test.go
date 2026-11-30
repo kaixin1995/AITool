@@ -10,17 +10,17 @@ import (
 )
 
 type a2rFixture struct {
-	Name      string `json:"name"`
-	Kind      string `json:"kind"`
-	Client    string `json:"client"`
-	Target    string `json:"target"`
-	Model     string `json:"model"`
-	Streaming bool   `json:"streaming"`
-	InTokens  int64  `json:"inTokens"`
-	Cached    int64  `json:"cachedTokens"`
-	OutTokens int64  `json:"outTokens"`
-	Input     string `json:"input"`
-	Output    string `json:"output"`
+	Name      string   `json:"name"`
+	Kind      string   `json:"kind"`
+	Client    string   `json:"client"`
+	Target    string   `json:"target"`
+	Model     string   `json:"model"`
+	Streaming bool     `json:"streaming"`
+	InTokens  int64    `json:"inTokens"`
+	Cached    int64    `json:"cachedTokens"`
+	OutTokens int64    `json:"outTokens"`
+	Input     string   `json:"input"`
+	Output    string   `json:"output"`
 	Inputs    []string `json:"inputs"`
 	Outputs   []string `json:"outputs"`
 }

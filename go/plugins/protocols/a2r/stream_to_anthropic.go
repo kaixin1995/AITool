@@ -19,20 +19,20 @@ type responsesOutputItemState struct {
 
 // responsesToAnthropicStreamState 逐事件直转状态。
 type responsesToAnthropicStreamState struct {
-	Core                *anthropicCoreState
-	Model               string
-	TotalInput          *int
-	CacheRead           *int
-	CacheWrite          *int
-	Output              *int
-	Completed           bool
-	Failed              bool
-	Items               map[int]*responsesOutputItemState
-	ToolCallsWithDelta  map[int]bool
-	CustomToolInputs    map[int]*strings.Builder
-	ReverseToolNames    map[string]string
-	HasTextDelta        bool
-	HasReasoningDelta   bool
+	Core                  *anthropicCoreState
+	Model                 string
+	TotalInput            *int
+	CacheRead             *int
+	CacheWrite            *int
+	Output                *int
+	Completed             bool
+	Failed                bool
+	Items                 map[int]*responsesOutputItemState
+	ToolCallsWithDelta    map[int]bool
+	CustomToolInputs      map[int]*strings.Builder
+	ReverseToolNames      map[string]string
+	HasTextDelta          bool
+	HasReasoningDelta     bool
 	ActiveToolOutputIndex int
 	hasActiveTool         bool
 	DeferredEvents        []deferredEvent
@@ -40,7 +40,7 @@ type responsesToAnthropicStreamState struct {
 }
 
 type deferredEvent struct {
-	EventName  string
+	EventName   string
 	PayloadJSON string
 }
 
@@ -852,7 +852,7 @@ func (state *responsesToAnthropicStreamState) processCompleted(
 								closeTextBlockIfNeeded(builder, core)
 							}
 						}
-					} else if (strings.EqualFold(itemType, "function_call") || strings.EqualFold(itemType, "custom_tool_call")) {
+					} else if strings.EqualFold(itemType, "function_call") || strings.EqualFold(itemType, "custom_tool_call") {
 						if _, hasTool := core.ToolCalls[fallbackOrder]; !hasTool {
 							core.HadAnyContent = true
 							closeThinkingBlockIfNeeded(builder, core)
@@ -917,7 +917,7 @@ func (state *responsesToAnthropicStreamState) processCompleted(
 }
 
 // BuildAnthropicStreamFromResponses 完整 Responses SSE 聚合重建为 Anthropic SSE
-//（对齐 .NET BuildAnthropicStreamFromResponses：取 response.completed 全量对象，
+// （对齐 .NET BuildAnthropicStreamFromResponses：取 response.completed 全量对象，
 // 缺失时按 output_item.done 重建 output）。
 func BuildAnthropicStreamFromResponses(sseBody, modelName string, in, cached, out int64, reverseToolNames map[string]string) string {
 	var currentEvent string
@@ -1082,7 +1082,7 @@ func rebuildAnthropicSseFromResponse(anthropicBody []byte) string {
 				appendSseEvent(&builder, "content_block_delta", map[string]any{
 					"type": "content_block_delta", "index": index,
 					"delta": map[string]any{
-						"type": "thinking_delta",
+						"type":     "thinking_delta",
 						"thinking": orDef(str(block["thinking"]), ""),
 					},
 				})

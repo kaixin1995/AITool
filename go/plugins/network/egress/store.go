@@ -13,7 +13,6 @@ import (
 	"net/url"
 	"strings"
 	"time"
-
 )
 
 // accountLiveFilter 账号存活过滤（对齐 .NET 表/活性行映射）。
@@ -23,10 +22,10 @@ type accountTable struct {
 }
 
 var accountTables = map[string]accountTable{
-	"codex":       {table: "CodexAccounts", live: "1=1"},
-	"google":      {table: "GoogleAccounts", live: "1=1"},
-	"kimi":        {table: "KimiAccounts", live: "a.IsDeleted=0"},
-	"xai":         {table: "XaiAccounts", live: "a.IsDeleted=0"},
+	"codex":        {table: "CodexAccounts", live: "1=1"},
+	"google":       {table: "GoogleAccounts", live: "1=1"},
+	"kimi":         {table: "KimiAccounts", live: "a.IsDeleted=0"},
+	"xai":          {table: "XaiAccounts", live: "a.IsDeleted=0"},
 	"device-oauth": {table: "DeviceOAuthAccounts", live: "a.IsDeleted=0"},
 }
 

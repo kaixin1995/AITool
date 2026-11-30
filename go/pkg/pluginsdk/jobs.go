@@ -28,17 +28,17 @@ type JobSpec struct {
 
 // JobStatus 任务运行观测（控制面展示）。
 type JobStatus struct {
-	Key         string     `json:"key"`
-	PluginID    string     `json:"pluginId"`
-	Kind        JobKind    `json:"kind"`
-	Interval    string     `json:"interval,omitempty"`
-	CronSpec    string     `json:"cronSpec,omitempty"`
-	Running     bool       `json:"running"`
-	LastRunAt   *time.Time `json:"lastRunAt,omitempty"`
-	LastDurationMs int64   `json:"lastDurationMs,omitempty"`
-	LastError   string     `json:"lastError,omitempty"`
-	RunCount    int64      `json:"runCount"`
-	ErrorCount  int64      `json:"errorCount"`
+	Key            string     `json:"key"`
+	PluginID       string     `json:"pluginId"`
+	Kind           JobKind    `json:"kind"`
+	Interval       string     `json:"interval,omitempty"`
+	CronSpec       string     `json:"cronSpec,omitempty"`
+	Running        bool       `json:"running"`
+	LastRunAt      *time.Time `json:"lastRunAt,omitempty"`
+	LastDurationMs int64      `json:"lastDurationMs,omitempty"`
+	LastError      string     `json:"lastError,omitempty"`
+	RunCount       int64      `json:"runCount"`
+	ErrorCount     int64      `json:"errorCount"`
 }
 
 // BackgroundJobPlugin 扩展点 10：托管后台任务插件容器契约。

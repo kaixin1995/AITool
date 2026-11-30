@@ -22,11 +22,11 @@ import (
 
 // Deps 入站依赖（宿主装配）。
 type Deps struct {
-	Cache      *metadata.Cache
-	Circuits   *core.CircuitStore
+	Cache       *metadata.Cache
+	Circuits    *core.CircuitStore
 	Concurrency *core.ConcurrencyLimiter
-	Forwarder  *core.Forwarder
-	Telemetry  *core.UsageLogWriter
+	Forwarder   *core.Forwarder
+	Telemetry   *core.UsageLogWriter
 }
 
 // Plugin 入站协议插件（扩展点 2）。
@@ -205,9 +205,9 @@ func (p *Plugin) authenticate(w http.ResponseWriter, r *http.Request) (*authEnve
 // ---- 生成端点公共链路 ----
 
 type genRequest struct {
-	Model    string
-	Stream   bool
-	Body     []byte
+	Model        string
+	Stream       bool
+	Body         []byte
 	IsEmbeddings bool
 }
 
@@ -219,8 +219,8 @@ func parseGenRequest(w http.ResponseWriter, r *http.Request, embeddings bool) (*
 		return nil, false
 	}
 	var probe struct {
-		Model string `json:"model"`
-		Stream *bool `json:"stream"`
+		Model  string `json:"model"`
+		Stream *bool  `json:"stream"`
 	}
 	if json.Unmarshal(raw, &probe) != nil || strings.TrimSpace(probe.Model) == "" {
 		writeError(w, http.StatusBadRequest, "请求体缺少 model 字段或 JSON 非法", "invalid_body")
@@ -369,14 +369,14 @@ func (p *Plugin) forwardAttempt(ctx context.Context, w http.ResponseWriter, r *h
 	headers.Set("X-AITool-Source", env.Source)
 	fwd := &core.ForwardRequest{
 		TargetBaseURL: cand.BaseUrl, EndpointPathMode: cand.EndpointPathMode,
-		TargetPath: defaultTargetPath(cand.ProtocolType, gen.IsEmbeddings),
+		TargetPath:   defaultTargetPath(cand.ProtocolType, gen.IsEmbeddings),
 		TargetAPIKey: cand.ApiKey, ProtocolType: cand.ProtocolType,
 		TargetModelName: cand.SiteModelName,
-		RequestBody: gen.Body, EnableStreaming: gen.Stream,
+		RequestBody:     gen.Body, EnableStreaming: gen.Stream,
 		RequestTimeoutSeconds: settings.ProxyRequestTimeoutSeconds,
-		RetryCount: 0, // 候选级故障转移已在外层循环；单候选内部不重试（对齐 .NET Development 快速失败外的语义由 RetryCount 驱动）
-		RateLimitRetryCount: settings.RateLimitRetryCount,
-		ForwardHeaders:      headers,
+		RetryCount:            0, // 候选级故障转移已在外层循环；单候选内部不重试（对齐 .NET Development 快速失败外的语义由 RetryCount 驱动）
+		RateLimitRetryCount:   settings.RateLimitRetryCount,
+		ForwardHeaders:        headers,
 	}
 	if gen.Stream {
 		fwd.RequestBody = forceStreamBody(gen.Body)
@@ -478,7 +478,6 @@ func (p *Plugin) forwardStreaming(ctx context.Context, w http.ResponseWriter, re
 	p.telemetry(readCtx, env, cand, gen, requestID, attempt, isFinal, *fallbackTriggered, res, true)
 	return res
 }
-
 
 // telemetry 用量落库（遥测契约：取消也落库；四元组合并）。
 func (p *Plugin) telemetry(ctx context.Context, env *authEnvelope, cand *metadata.RouteTarget,

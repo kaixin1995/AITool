@@ -26,9 +26,9 @@ import (
 func PluginManifest() pluginsdk.PluginManifest {
 	return pluginsdk.PluginManifest{
 		ID: "aitool.network.egress", Name: "账号出口网络", Version: "1.0.0",
-		Category:     pluginsdk.CategoryAdmin,
-		Dependencies: []pluginsdk.PluginDep{{ID: "aitool.storage.sqlite"}},
-		Capabilities: []pluginsdk.Capability{pluginsdk.CapAdminRoutes, pluginsdk.CapNetworkOutbound, pluginsdk.CapStorageRead, pluginsdk.CapStorageWrite, pluginsdk.CapSecretsRead},
+		Category:       pluginsdk.CategoryAdmin,
+		Dependencies:   []pluginsdk.PluginDep{{ID: "aitool.storage.sqlite"}},
+		Capabilities:   []pluginsdk.Capability{pluginsdk.CapAdminRoutes, pluginsdk.CapNetworkOutbound, pluginsdk.CapStorageRead, pluginsdk.CapStorageWrite, pluginsdk.CapSecretsRead},
 		DefaultEnabled: true,
 		Description:    "三态出口网络（默认/直连/代理方案）：隔离传输池 + 策略存储 + Fail-Closed 解析",
 	}

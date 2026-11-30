@@ -200,8 +200,6 @@ func SanitizeSource(source string) string {
 	}
 }
 
-
-
 func discardLoggerCore() *slog.Logger { return slog.New(discardCoreHandler{}) }
 
 type discardCoreHandler struct{}

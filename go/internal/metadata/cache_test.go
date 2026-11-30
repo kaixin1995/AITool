@@ -9,8 +9,8 @@ import (
 	"strings"
 
 	"github.com/kaixin1995/AITool/go/internal/domain"
-	"github.com/kaixin1995/AITool/go/internal/storage"
 	"github.com/kaixin1995/AITool/go/internal/logging"
+	"github.com/kaixin1995/AITool/go/internal/storage"
 	sqlite "github.com/kaixin1995/AITool/go/plugins/storage/sqlite"
 )
 
@@ -35,10 +35,10 @@ func insert(t *testing.T, b *sqlite.Backend, e any) {
 }
 
 const (
-	siteA = "11111111-1111-1111-1111-111111111111"
-	siteB = "22222222-2222-2222-2222-222222222222"
-	keyA1 = "33333333-3333-3333-3333-333333333331"
-	keyA2 = "33333333-3333-3333-3333-333333333332"
+	siteA  = "11111111-1111-1111-1111-111111111111"
+	siteB  = "22222222-2222-2222-2222-222222222222"
+	keyA1  = "33333333-3333-3333-3333-333333333331"
+	keyA2  = "33333333-3333-3333-3333-333333333332"
 	entryX = "44444444-4444-4444-4444-444444444444"
 )
 
@@ -225,6 +225,5 @@ func TestInvalidateAndConcurrentSingleflight(t *testing.T) {
 }
 
 func ptrStrT(s string) *string { return &s }
-
 
 func stringsLower(s string) string { return strings.ToLower(s) }

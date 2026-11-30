@@ -2,58 +2,58 @@ package domain
 
 // CodexAccount OpenAI Codex OAuth 账号（AccountId+Email 组成 workspace 复合判重键）。
 type CodexAccount struct {
-	Id                    string  `db:"Id"                    json:"id"`
-	DisplayName           string  `db:"DisplayName"           json:"displayName"`
-	IsDisplayNameCustom   bool    `db:"IsDisplayNameCustom"   json:"isDisplayNameCustom"`
-	Email                 *string `db:"Email"                 json:"email"`
-	AccountId             *string `db:"AccountId"             json:"accountId"` // chatgpt_account_id，标识 workspace
-	PlanType              *string `db:"PlanType"              json:"planType"`  // free/plus/team/pro
-	AccessToken           *string `db:"AccessToken"           json:"accessToken"`
-	RefreshToken          *string `db:"RefreshToken"          json:"refreshToken"`
-	IdToken               *string `db:"IdToken"               json:"idToken"`
-	TokenExpiresAt        *DbTime `db:"TokenExpiresAt"        json:"tokenExpiresAt"`
-	LastRefreshAt         *DbTime `db:"LastRefreshAt"         json:"lastRefreshAt"`
-	LinkedSiteId          string  `db:"LinkedSiteId"          json:"linkedSiteId"`
-	IsEnabled             bool    `db:"IsEnabled"             json:"isEnabled"`
-	RequiresReauth        bool    `db:"RequiresReauth"        json:"requiresReauth"`
-	DisabledByFeatureToggle bool  `db:"DisabledByFeatureToggle" json:"disabledByFeatureToggle"`
-	ManuallyDisabled      bool    `db:"ManuallyDisabled"      json:"manuallyDisabled"`
-	AutoDisableThreshold  *float64 `db:"AutoDisableThreshold" json:"autoDisableThreshold"`
-	IsQuotaCooling        bool    `db:"IsQuotaCooling"        json:"isQuotaCooling"`
-	QuotaCoolingUntil     *DbTime `db:"QuotaCoolingUntil"     json:"quotaCoolingUntil"`
-	LastQuotaRawJson      *string `db:"LastQuotaRawJson"      json:"lastQuotaRawJson"`
-	LastQuotaCheckedAt    *DbTime `db:"LastQuotaCheckedAt"    json:"lastQuotaCheckedAt"`
-	CreatedAt             DbTime  `db:"CreatedAt"             json:"createdAt"`
+	Id                      string   `db:"Id"                    json:"id"`
+	DisplayName             string   `db:"DisplayName"           json:"displayName"`
+	IsDisplayNameCustom     bool     `db:"IsDisplayNameCustom"   json:"isDisplayNameCustom"`
+	Email                   *string  `db:"Email"                 json:"email"`
+	AccountId               *string  `db:"AccountId"             json:"accountId"` // chatgpt_account_id，标识 workspace
+	PlanType                *string  `db:"PlanType"              json:"planType"`  // free/plus/team/pro
+	AccessToken             *string  `db:"AccessToken"           json:"accessToken"`
+	RefreshToken            *string  `db:"RefreshToken"          json:"refreshToken"`
+	IdToken                 *string  `db:"IdToken"               json:"idToken"`
+	TokenExpiresAt          *DbTime  `db:"TokenExpiresAt"        json:"tokenExpiresAt"`
+	LastRefreshAt           *DbTime  `db:"LastRefreshAt"         json:"lastRefreshAt"`
+	LinkedSiteId            string   `db:"LinkedSiteId"          json:"linkedSiteId"`
+	IsEnabled               bool     `db:"IsEnabled"             json:"isEnabled"`
+	RequiresReauth          bool     `db:"RequiresReauth"        json:"requiresReauth"`
+	DisabledByFeatureToggle bool     `db:"DisabledByFeatureToggle" json:"disabledByFeatureToggle"`
+	ManuallyDisabled        bool     `db:"ManuallyDisabled"      json:"manuallyDisabled"`
+	AutoDisableThreshold    *float64 `db:"AutoDisableThreshold" json:"autoDisableThreshold"`
+	IsQuotaCooling          bool     `db:"IsQuotaCooling"        json:"isQuotaCooling"`
+	QuotaCoolingUntil       *DbTime  `db:"QuotaCoolingUntil"     json:"quotaCoolingUntil"`
+	LastQuotaRawJson        *string  `db:"LastQuotaRawJson"      json:"lastQuotaRawJson"`
+	LastQuotaCheckedAt      *DbTime  `db:"LastQuotaCheckedAt"    json:"lastQuotaCheckedAt"`
+	CreatedAt               DbTime   `db:"CreatedAt"             json:"createdAt"`
 }
 
 func (CodexAccount) TableName() string { return "CodexAccounts" }
 
 // CodexQuotaPeriod Codex 额度周期历史曲线快照。
 type CodexQuotaPeriod struct {
-	Id               string   `db:"Id"               json:"id"`
-	AccountId        string   `db:"AccountId"        json:"accountId"`
-	SiteId           string   `db:"SiteId"           json:"siteId"`
-	WindowId         string   `db:"WindowId"         json:"windowId"`
-	Label            string   `db:"Label"            json:"label"`
-	DurationSeconds  float64  `db:"DurationSeconds"  json:"durationSeconds"`
-	StartAt          DbTime   `db:"StartAt"          json:"startAt"`
-	ResetAt          DbTime   `db:"ResetAt"          json:"resetAt"`
-	EndAt            *DbTime  `db:"EndAt"            json:"endAt"`
-	BoundaryUncertain bool    `db:"BoundaryUncertain" json:"boundaryUncertain"`
-	FirstObservedAt  DbTime   `db:"FirstObservedAt"  json:"firstObservedAt"`
-	LastObservedAt   DbTime   `db:"LastObservedAt"   json:"lastObservedAt"`
-	UsedPercent      *float64 `db:"UsedPercent"      json:"usedPercent"`
-	InputTokens      int64    `db:"InputTokens"      json:"inputTokens"`
-	CachedTokens     int64    `db:"CachedTokens"     json:"cachedTokens"`
-	OutputTokens     int64    `db:"OutputTokens"     json:"outputTokens"`
-	RequestCount     int      `db:"RequestCount"     json:"requestCount"`
-	SuccessCount     *int     `db:"SuccessCount"     json:"successCount"`
-	LastUsageAt      *DbTime  `db:"LastUsageAt"      json:"lastUsageAt"`
-	UnknownCount     int      `db:"UnknownCount"     json:"unknownCount"`
-	EstimatedCostUsd *float64 `db:"EstimatedCostUsd" json:"estimatedCostUsd"`
-	UnpricedCount    *int     `db:"UnpricedCount"    json:"unpricedCount"`
-	ModelsJson       *string  `db:"ModelsJson"       json:"modelsJson"`
-	AggregatedAt     DbTime   `db:"AggregatedAt"     json:"aggregatedAt"`
+	Id                string   `db:"Id"               json:"id"`
+	AccountId         string   `db:"AccountId"        json:"accountId"`
+	SiteId            string   `db:"SiteId"           json:"siteId"`
+	WindowId          string   `db:"WindowId"         json:"windowId"`
+	Label             string   `db:"Label"            json:"label"`
+	DurationSeconds   float64  `db:"DurationSeconds"  json:"durationSeconds"`
+	StartAt           DbTime   `db:"StartAt"          json:"startAt"`
+	ResetAt           DbTime   `db:"ResetAt"          json:"resetAt"`
+	EndAt             *DbTime  `db:"EndAt"            json:"endAt"`
+	BoundaryUncertain bool     `db:"BoundaryUncertain" json:"boundaryUncertain"`
+	FirstObservedAt   DbTime   `db:"FirstObservedAt"  json:"firstObservedAt"`
+	LastObservedAt    DbTime   `db:"LastObservedAt"   json:"lastObservedAt"`
+	UsedPercent       *float64 `db:"UsedPercent"      json:"usedPercent"`
+	InputTokens       int64    `db:"InputTokens"      json:"inputTokens"`
+	CachedTokens      int64    `db:"CachedTokens"     json:"cachedTokens"`
+	OutputTokens      int64    `db:"OutputTokens"     json:"outputTokens"`
+	RequestCount      int      `db:"RequestCount"     json:"requestCount"`
+	SuccessCount      *int     `db:"SuccessCount"     json:"successCount"`
+	LastUsageAt       *DbTime  `db:"LastUsageAt"      json:"lastUsageAt"`
+	UnknownCount      int      `db:"UnknownCount"     json:"unknownCount"`
+	EstimatedCostUsd  *float64 `db:"EstimatedCostUsd" json:"estimatedCostUsd"`
+	UnpricedCount     *int     `db:"UnpricedCount"    json:"unpricedCount"`
+	ModelsJson        *string  `db:"ModelsJson"       json:"modelsJson"`
+	AggregatedAt      DbTime   `db:"AggregatedAt"     json:"aggregatedAt"`
 }
 
 func (CodexQuotaPeriod) TableName() string { return "CodexQuotaPeriods" }

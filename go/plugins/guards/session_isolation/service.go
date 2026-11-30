@@ -341,15 +341,15 @@ func (svc *Service) Apply(ctx context.Context, context IsolationContext, account
 			usedNonGemini = "false"
 		}
 		inner["labels"] = map[string]any{
-			"cascade_id":              conversationID,
-			"last_step_index":         itoa(step - 1),
-			"model_enum":              MapAntigravityModelEnum(modelSlug),
-			"request_id":              fmt.Sprintf("%s-%d", conversationID, step-1),
-			"root_cascade_id":         conversationID,
-			"trajectory_id":           conversationID,
-			"used_claude":             usedClaude,
+			"cascade_id":               conversationID,
+			"last_step_index":          itoa(step - 1),
+			"model_enum":               MapAntigravityModelEnum(modelSlug),
+			"request_id":               fmt.Sprintf("%s-%d", conversationID, step-1),
+			"root_cascade_id":          conversationID,
+			"trajectory_id":            conversationID,
+			"used_claude":              usedClaude,
 			"used_claude_conservative": usedClaude,
-			"used_non_gemini_model":   usedNonGemini,
+			"used_non_gemini_model":    usedNonGemini,
 		}
 	}
 	body := preparedRequestBody
@@ -370,7 +370,7 @@ type DerivedReferenceOwner struct {
 }
 
 // DeriveReferenceOwner 普通 API 凭据可原地变更：归属绑定当前密钥组合
-//（不持久化、不暴露指纹）。托管账号直接返回（零派生）。
+// （不持久化、不暴露指纹）。托管账号直接返回（零派生）。
 func (svc *Service) DeriveReferenceOwner(ctx context.Context, managedAccount *AccountIdentity,
 	siteID, siteKeyID *string, currentCredential string, credentialHeaders map[string]string,
 ) (DerivedReferenceOwner, error) {

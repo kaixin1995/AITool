@@ -1,5 +1,5 @@
 // Package upstream_reference G5.3 Responses 引用归属守卫
-//（对齐 .NET UpstreamReferenceOwnerStore.cs / UpstreamReferenceGuard.cs）。
+// （对齐 .NET UpstreamReferenceOwnerStore.cs / UpstreamReferenceGuard.cs）。
 // 引用标识在剥离前提取、强制 owner+origin(protocol 命名空间) 绑定、
 // 暴露前原子提交 24h TTL；冲突粘滞至原始到期（粘墓碑，无 last-writer-wins）。
 package upstream_reference
@@ -12,7 +12,7 @@ import (
 
 // Kind 引用种类（对齐 UpstreamReferenceKind）。
 const (
-	KindResponse    = 0
+	KindResponse     = 0
 	KindConversation = 1
 	KindItem         = 2
 	KindCompaction   = 3
@@ -26,24 +26,24 @@ const MaxReferences = 256
 
 // Lookup 引用查询键（digest = SHA-256 hex 小写）。
 type Lookup struct {
-	Kind int
+	Kind   int
 	Digest string
 }
 
 // Restriction 解析出的上游约束（owner + 命名空间）。
 type Restriction struct {
-	OwnerProviderKey string
-	OwnerAccountID   string
+	OwnerProviderKey  string
+	OwnerAccountID    string
 	UpstreamNamespace string
 }
 
 // Context 提交上下文（owner + 命名空间 + 可选代际校验 + 可选约束回验）。
 type Context struct {
-	ClientScope       string
-	Owner             OwnerIdentity
-	UpstreamNamespace string
+	ClientScope        string
+	Owner              OwnerIdentity
+	UpstreamNamespace  string
 	OwnerKeyGeneration *string
-	Restriction       *Restriction
+	Restriction        *Restriction
 }
 
 // OwnerIdentity 归属身份（site 派生身份或托管账号）。
