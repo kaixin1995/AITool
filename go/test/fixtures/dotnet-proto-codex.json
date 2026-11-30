@@ -1,0 +1,63 @@
+[
+ {
+  "name": "codex_expand_compaction",
+  "kind": "compact_expand",
+  "client": "Responses",
+  "target": "Responses",
+  "model": "g",
+  "streaming": false,
+  "input": "{\"model\":\"g\",\"input\":[{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"问题\"}]},{\"type\":\"compaction\",\"id\":\"cmp_1\",\"encrypted_content\":\"aitool-compact-v1:6L+Z5piv5pep5YmN5a+56K+d55qE5pGY6KaB5YaF5a65\"},{\"type\":\"compaction_summary\",\"id\":\"cmp_2\",\"encrypted_content\":\"magpie1:bWFncGllIOaRmOimgeWGheWuuQ==\"},{\"type\":\"compaction\",\"id\":\"cmp_3\",\"encrypted_content\":\"unknown1:AAAA\"}]}",
+  "output": "{\"model\":\"g\",\"input\":[{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"\\u95EE\\u9898\"}]},{\"type\":\"message\",\"role\":\"user\",\"content\":\"Earlier conversation summary. Continue the task using this context:\\n\\u8FD9\\u662F\\u65E9\\u524D\\u5BF9\\u8BDD\\u7684\\u6458\\u8981\\u5185\\u5BB9\"},{\"type\":\"message\",\"role\":\"user\",\"content\":\"Earlier conversation summary. Continue the task using this context:\\nmagpie \\u6458\\u8981\\u5185\\u5BB9\"},{\"type\":\"compaction\",\"id\":\"cmp_3\",\"encrypted_content\":\"unknown1:AAAA\"}]}"
+ },
+ {
+  "name": "codex_normalize_full",
+  "kind": "req",
+  "client": "Responses",
+  "target": "Responses",
+  "model": "gpt-5.3",
+  "streaming": false,
+  "baseUrl": "https://chatgpt.com/backend-api/codex/responses",
+  "input": "{\"model\":\"gpt-5.3\",\"service_tier\":\"fast\",\"parallel_tool_calls\":true,\"tools\":[{\"type\":\"web_search_preview\"},{\"type\":\"function\",\"name\":\"get_weather\",\"description\":\"\\u67E5\\u5929\\u6C14\",\"parameters\":{\"type\":\"object\",\"$schema\":\"https://x\",\"uniqueItems\":false,\"properties\":{\"city\":{\"type\":\"string\",\"minLength\":1}},\"required\":[\"city\"]}}],\"tool_choice\":{\"type\":\"web_search_preview\"},\"input\":[{\"type\":\"message\",\"role\":\"system\",\"content\":\"\\u7CFB\\u7EDF\\u6307\\u4EE4\",\"id\":\"msg_yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\"},{\"type\":\"reasoning\",\"id\":\"rs_eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\"encrypted_content\":\"blob\"},{\"type\":\"message\",\"role\":\"user\",\"content\":\"\\u5929\\u6C14\\u5982\\u4F55\",\"id\":\"msg_1\"},{\"type\":\"function_call\",\"call_id\":\"call_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"name\":\"get_weather\",\"arguments\":\"\",\"id\":\"fc_1\"},{\"type\":\"function_call_output\",\"output\":\"\\u6674\\u5929\",\"id\":\"fco_1\"},{\"type\":\"function_call_output\",\"output\":\"\\u5B64\\u7ACB\\u8F93\\u51FA\",\"name\":\"other_tool\",\"id\":\"fco_2\"},{\"type\":\"web_search_call\",\"id\":\"ws_1\",\"action\":{\"type\":\"search\",\"query\":\"\\u5929\\u6C14\"}}]}",
+  "output": "{\"model\":\"gpt-5.3\",\"service_tier\":\"priority\",\"parallel_tool_calls\":true,\"tools\":[{\"type\":\"web_search\"},{\"type\":\"function\",\"name\":\"get_weather\",\"description\":\"\\u67E5\\u5929\\u6C14\",\"parameters\":{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\",\"minLength\":1}},\"required\":[\"city\"]}}],\"tool_choice\":{\"type\":\"web_search\"},\"input\":[{\"type\":\"message\",\"role\":\"developer\",\"content\":\"\\u7CFB\\u7EDF\\u6307\\u4EE4\",\"id\":\"msg_yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy_bbd29a0b5aa676b7\"},{\"type\":\"message\",\"role\":\"user\",\"content\":\"\\u5929\\u6C14\\u5982\\u4F55\",\"id\":\"msg_1\"},{\"type\":\"function_call\",\"call_id\":\"call_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx_0d387374764b96e0\",\"name\":\"get_weather\",\"arguments\":\"{}\",\"id\":\"fc_1\"},{\"type\":\"function_call_output\",\"output\":\"\\u6674\\u5929\",\"id\":\"fco_1\",\"call_id\":\"call_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx_0d387374764b96e0\"},{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"Tool output from other_tool:\\n\\u5B64\\u7ACB\\u8F93\\u51FA\"}]},{\"type\":\"web_search_call\",\"id\":\"ws_1\",\"action\":{\"type\":\"search\",\"query\":\"\\u5929\\u6C14\"}}],\"store\":false,\"stream\":true}"
+ },
+ {
+  "name": "codex_compact_prepare",
+  "kind": "compact_prepare",
+  "client": "Responses",
+  "target": "Responses",
+  "model": "g",
+  "streaming": false,
+  "input": "{\"model\":\"g\",\"instructions\":\"基础指令\",\"input\":[{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"第一轮问题\"}]},{\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"get_weather\",\"arguments\":\"{\\\"city\\\":\\\"北京\\\"}\"},{\"type\":\"function_call_output\",\"call_id\":\"call_1\",\"output\":\"晴天 25 度\"},{\"type\":\"compaction_trigger\",\"id\":\"t1\"},{\"type\":\"additional_tools\",\"tools\":[]},{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"回答完毕\"}]}],\"tools\":[{\"type\":\"function\",\"name\":\"f\"}],\"tool_choice\":\"auto\",\"stream\":true}",
+  "output": "{\"model\":\"g\",\"instructions\":\"\\u57FA\\u7840\\u6307\\u4EE4\\nSummarize the conversation for continuation. Preserve the user\\u0027s goals, decisions, relevant files, changes, errors and remaining work. Do not call tools.\",\"input\":[{\"type\":\"message\",\"role\":\"user\",\"content\":\"Conversation to summarize:\\n[user] \\u7B2C\\u4E00\\u8F6E\\u95EE\\u9898\\n[function_call] get_weather: {\\u0022city\\u0022:\\u0022\\u5317\\u4EAC\\u0022}\\n[function_call_output] \\u6674\\u5929 25 \\u5EA6\\n[assistant] \\u56DE\\u7B54\\u5B8C\\u6BD5\"}],\"stream\":false}"
+ },
+ {
+  "name": "codex_compact_local",
+  "kind": "compact_local",
+  "client": "Responses",
+  "target": "Responses",
+  "model": "g",
+  "streaming": false,
+  "input": "{\"model\":\"g\",\"instructions\":\"基础指令\",\"input\":[{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"第一轮问题\"}]},{\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"get_weather\",\"arguments\":\"{\\\"city\\\":\\\"北京\\\"}\"},{\"type\":\"function_call_output\",\"call_id\":\"call_1\",\"output\":\"晴天 25 度\"},{\"type\":\"compaction_trigger\",\"id\":\"t1\"},{\"type\":\"additional_tools\",\"tools\":[]},{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"回答完毕\"}]}],\"tools\":[{\"type\":\"function\",\"name\":\"f\"}],\"tool_choice\":\"auto\",\"stream\":true}",
+  "output": "{\"id\":\"resp_1b4f0391daaf41d0998c9c6bd590a43f\",\"object\":\"response\",\"status\":\"completed\",\"output\":[{\"type\":\"compaction\",\"id\":\"cmp_8a68d78665904b76ac0efaafc45f71b4\",\"encrypted_content\":\"aitool-compact-v1:Tm8gbW9kZWwtZ2VuZXJhdGVkIHN1bW1hcnkgd2FzIGF2YWlsYWJsZS4gVGhlIGZvbGxvd2luZyBpcyBhbiBleGNlcnB0IG9mIHRoZSBvcmlnaW5hbCBjb252ZXJzYXRpb247IGVhcmxpZXIgb3IgbG9uZyBjb250ZW50IG1heSBoYXZlIGJlZW4gb21pdHRlZC4KW3VzZXJdIOesrOS4gOi9rumXrumimApbZnVuY3Rpb25fY2FsbF0gZ2V0X3dlYXRoZXI6IHsiY2l0eSI6IuWMl\\u002BS6rCJ9CltmdW5jdGlvbl9jYWxsX291dHB1dF0g5pm05aSpIDI1IOW6pgpbYXNzaXN0YW50XSDlm57nrZTlrozmr5U=\"}]}"
+ },
+ {
+  "name": "codex_compact_build",
+  "kind": "compact_build",
+  "client": "Responses",
+  "target": "Responses",
+  "model": "g",
+  "streaming": false,
+  "input": "{\"id\":\"resp_model_1\",\"object\":\"response\",\"status\":\"completed\",\"output\":[{\"type\":\"reasoning\",\"id\":\"rs_1\",\"summary\":[]},{\"type\":\"message\",\"id\":\"msg_9\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"摘要正文一\"},{\"type\":\"output_text\",\"text\":\"摘要正文二\"}]}],\"usage\":{\"input_tokens\":10,\"output_tokens\":5}}",
+  "output": "{\"id\":\"resp_model_1\",\"object\":\"response\",\"status\":\"completed\",\"output\":[{\"type\":\"compaction\",\"id\":\"cmp_67156f05ec874ca09f64dc1b6bf1ef9d\",\"encrypted_content\":\"aitool-compact-v1:5pGY6KaB5q2j5paH5LiACuaRmOimgeato\\u002BaWh\\u002BS6jA==\"}],\"usage\":{\"input_tokens\":10,\"output_tokens\":5}}"
+ },
+ {
+  "name": "codex_compact_sse",
+  "kind": "compact_sse",
+  "client": "Responses",
+  "target": "Responses",
+  "model": "g",
+  "streaming": true,
+  "input": "{\"id\":\"resp_model_1\",\"object\":\"response\",\"status\":\"completed\",\"output\":[{\"type\":\"compaction\",\"id\":\"cmp_051d18ad3aac4bcc97c6489647d15f97\",\"encrypted_content\":\"aitool-compact-v1:5pGY6KaB5q2j5paH5LiACuaRmOimgeato\\u002BaWh\\u002BS6jA==\"}],\"usage\":{\"input_tokens\":10,\"output_tokens\":5}}",
+  "output": "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_model_1\",\"object\":\"response\",\"status\":\"in_progress\",\"output\":[]}}\n\nevent: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"compaction\",\"id\":\"cmp_d3e0536504454bd68bc1baeb26d46124\",\"encrypted_content\":\"aitool-compact-v1:5pGY6KaB5q2j5paH5LiACuaRmOimgeato\\u002BaWh\\u002BS6jA==\"}}\n\nevent: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"compaction\",\"id\":\"cmp_d3e0536504454bd68bc1baeb26d46124\",\"encrypted_content\":\"aitool-compact-v1:5pGY6KaB5q2j5paH5LiACuaRmOimgeato\\u002BaWh\\u002BS6jA==\"}}\n\nevent: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_model_1\",\"object\":\"response\",\"status\":\"completed\",\"output\":[{\"type\":\"compaction\",\"id\":\"cmp_d3e0536504454bd68bc1baeb26d46124\",\"encrypted_content\":\"aitool-compact-v1:5pGY6KaB5q2j5paH5LiACuaRmOimgeato\\u002BaWh\\u002BS6jA==\"}],\"usage\":{\"input_tokens\":10,\"output_tokens\":5}}}\n\n"
+ }
+]

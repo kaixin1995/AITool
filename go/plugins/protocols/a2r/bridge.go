@@ -4,14 +4,13 @@ package a2r
 // CodexTools.cs / Helpers.cs / RequestConvert.cs 中被 A2R 直转引用的辅助逻辑）。
 
 import (
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"math"
 	"strconv"
 	"strings"
+
+	"github.com/kaixin1995/AITool/go/plugins/protocols/codextools"
 )
 
 // 思考块桥接载体前缀（.NET AnthropicThinkingBridgePrefix / RedactedThinkingPrefix）。
@@ -140,22 +139,6 @@ func flatToolName(ns, name string) string {
 	return ns + "__" + name
 }
 
-// shortenCodexCallId 对齐 .NET ShortenCodexCallId：>64 字符时 SHA-256 截断，
-// 保证 function_call 与 function_call_output 配对一致。
-func shortenCodexCallId(id string) string {
-	const limit = 64
-	if len(id) <= limit {
-		return id
-	}
-	sum := sha256.Sum256([]byte(id))
-	suffix := "_" + strings.ToLower(hex.EncodeToString(sum[:4]))
-	prefixLen := limit - len(suffix)
-	if prefixLen <= 0 {
-		return suffix[len(suffix)-limit:]
-	}
-	return id[:prefixLen] + suffix
-}
-
 // sanitizeAnthropicToolUseId 对齐 .NET SanitizeAnthropicToolUseId：空 → toolu_<guid>，
 // 非 [A-Za-z0-9_-] 字符替换为 '_'。
 func sanitizeAnthropicToolUseId(id string) string {
@@ -184,10 +167,6 @@ func sanitizeAnthropicToolUseId(id string) string {
 	return sb.String()
 }
 
-func isPortableIDChar(ch rune) bool {
-	return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
-		(ch >= '0' && ch <= '9') || ch == '_' || ch == '-'
-}
 
 // buildResponsesToolNameMaps 对齐 .NET BuildResponsesToolNameMaps：
 // mcp__server__tool 末段优先的确定性缩短 + 去重，产出正/反向映射。
@@ -431,271 +410,6 @@ func applyResponsesAllowedTools(root map[string]any) (map[string]any, error) {
 		}
 	}
 	return clone, nil
-}
-
-// ---- schema 清洗（.NET CodexTools.cs SanitizeResponsesParametersSchema 家族）----
-
-var (
-	codexSchemaMapKeywords     = []string{"properties", "$defs", "definitions", "patternProperties", "dependentSchemas", "dependencies"}
-	codexSchemaValueKeywords   = []string{"items", "prefixItems", "contains", "additionalProperties", "propertyNames", "unevaluatedProperties", "unevaluatedItems", "additionalItems", "contentSchema", "anyOf", "oneOf", "allOf", "not", "if", "then", "else"}
-	codexNumericBoundKeywords  = []string{"minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"}
-	codexComplexUnionThreshold = 8
-)
-
-// sanitizeResponsesParametersSchema 对齐 .NET SanitizeResponsesParametersSchema。
-func sanitizeResponsesParametersSchema(node any) map[string]any {
-	obj, ok := node.(map[string]any)
-	if !ok {
-		return map[string]any{"type": "object", "properties": map[string]any{}}
-	}
-	copy := deepCopyAny(obj).(map[string]any)
-	cleanSchemaRecursive(copy)
-	if strings.EqualFold(str(copy["type"]), "object") {
-		if _, has := copy["properties"]; !has {
-			copy["properties"] = map[string]any{}
-		}
-	}
-	return copy
-}
-
-func cleanSchemaRecursive(node any) {
-	switch t := node.(type) {
-	case []any:
-		for _, item := range t {
-			cleanSchemaRecursive(item)
-		}
-		return
-	case map[string]any:
-		schema := t
-		delete(schema, "$schema")
-		delete(schema, "$id")
-		delete(schema, "uniqueItems")
-
-		if p, isStr := schema["pattern"].(string); isStr && hasUnsupportedRegexEscape(p) {
-			delete(schema, "pattern")
-		}
-
-		for _, boundKey := range codexNumericBoundKeywords {
-			if bound, has := schema[boundKey]; has && isNumericBoundOutOfInt64(bound) {
-				delete(schema, boundKey)
-			}
-		}
-
-		if patternProps, isObj := schema["patternProperties"].(map[string]any); isObj {
-			for patternKey, sub := range patternProps {
-				if hasUnsupportedRegexEscape(patternKey) {
-					delete(patternProps, patternKey)
-				} else {
-					cleanSchemaRecursive(sub)
-				}
-			}
-		}
-
-		for _, mapKey := range codexSchemaMapKeywords {
-			if mapKey == "patternProperties" {
-				continue
-			}
-			if subMap, isObj := schema[mapKey].(map[string]any); isObj {
-				for _, v := range subMap {
-					cleanSchemaRecursive(v)
-				}
-			}
-		}
-
-		for _, valKey := range codexSchemaValueKeywords {
-			if child, has := schema[valKey]; has && child != nil {
-				cleanSchemaRecursive(child)
-			}
-		}
-
-		if properties, isObj := schema["properties"].(map[string]any); isObj {
-			for _, v := range properties {
-				if propObj, isObj := v.(map[string]any); isObj {
-					simplifyPureConstUnion(propObj)
-				}
-			}
-		}
-	}
-}
-
-// hasUnsupportedRegexEscape 对齐 .NET HasUnsupportedRegexEscape：
-// \p{...} Unicode 属性类与 \0 八进制引用非 Go/JS 引擎通用，剔除。
-func hasUnsupportedRegexEscape(pattern string) bool {
-	for i := 0; i < len(pattern); i++ {
-		if pattern[i] != '\\' {
-			continue
-		}
-		if i+1 >= len(pattern) {
-			break
-		}
-		next := pattern[i+1]
-		if (next == 'p' || next == 'P') && i+2 < len(pattern) && pattern[i+2] == '{' {
-			return true
-		}
-		if next == '0' {
-			return true
-		}
-		i++
-	}
-	return false
-}
-
-// isNumericBoundOutOfInt64 对齐 .NET IsNumericBoundOutOfInt64：
-// 非字符串数值超出 int64 范围时剔除（Codex 上游会拒绝越界边界）。
-func isNumericBoundOutOfInt64(node any) bool {
-	raw, err := json.Marshal(node)
-	if err != nil {
-		return false
-	}
-	s := strings.Trim(string(raw), "\"")
-	if s == "" || strings.HasPrefix(string(raw), "\"") {
-		return false
-	}
-	if !strings.ContainsAny(s, ".eE") {
-		_, err := strconv.ParseInt(s, 10, 64)
-		return err != nil
-	}
-	f, err := strconv.ParseFloat(s, 64)
-	if err != nil {
-		return true
-	}
-	return math.IsInf(f, 0) || f < math.MinInt64 || f > math.MaxInt64
-}
-
-// simplifyPureConstUnion 对齐 .NET SimplifyPureConstUnion：
-// ≥8 分支的纯 const 联合折叠为 enum（token 压缩）。
-func simplifyPureConstUnion(schema map[string]any) {
-	hasOneOf := schema["oneOf"] != nil
-	_, hasAnyOfKey := schema["anyOf"]
-	hasAnyOf := hasAnyOfKey && schema["anyOf"] != nil
-	if hasOneOf == hasAnyOf {
-		return
-	}
-	unionName := "oneOf"
-	if hasAnyOf {
-		unionName = "anyOf"
-	}
-	union, isArr := schema[unionName].([]any)
-	if !isArr || len(union) < codexComplexUnionThreshold {
-		return
-	}
-	var constValues []any
-	var constKeys []string
-	seen := map[string]bool{}
-	for _, branchNode := range union {
-		branch, isObj := branchNode.(map[string]any)
-		if !isObj {
-			return
-		}
-		if _, hasConst := branch["const"]; !hasConst {
-			return
-		}
-		for k := range branch {
-			if k != "const" && k != "description" && k != "title" {
-				return
-			}
-		}
-		key, ok := tryCanonicalSchemaConstKey(branch["const"])
-		if !ok || seen[key] {
-			return
-		}
-		seen[key] = true
-		constKeys = append(constKeys, key)
-		constValues = append(constValues, branch["const"])
-	}
-	if existingEnum, isArr := schema["enum"].([]any); isArr {
-		if len(existingEnum) != len(constKeys) {
-			return
-		}
-		existingSet := map[string]bool{}
-		for _, item := range existingEnum {
-			key, ok := tryCanonicalSchemaConstKey(item)
-			if !ok || existingSet[key] {
-				return
-			}
-			existingSet[key] = true
-		}
-		if len(existingSet) == len(seen) {
-			delete(schema, unionName)
-		}
-		return
-	}
-	schema["enum"] = constValues
-	delete(schema, unionName)
-}
-
-func tryCanonicalSchemaConstKey(val any) (string, bool) {
-	if val == nil {
-		return "null", true
-	}
-	switch t := val.(type) {
-	case string:
-		return "s:" + t, true
-	case bool:
-		if t {
-			return "b:true", true
-		}
-		return "b:false", true
-	case float64, int, int64:
-		b, _ := json.Marshal(t)
-		return "n:" + string(b), true
-	default:
-		b, err := json.Marshal(t)
-		if err != nil {
-			return "", false
-		}
-		return "r:" + string(b), true
-	}
-}
-
-// schemaMissesRequired 对齐 .NET SchemaMissesRequired：
-// 有 properties 而 required 缺失或不全覆盖 → 上游 strict 模式不安全。
-func schemaMissesRequired(node any) bool {
-	switch t := node.(type) {
-	case []any:
-		for _, item := range t {
-			if schemaMissesRequired(item) {
-				return true
-			}
-		}
-		return false
-	case map[string]any:
-		schema := t
-		if properties, isObj := schema["properties"].(map[string]any); isObj && len(properties) > 0 {
-			required, isArr := schema["required"].([]any)
-			if !isArr {
-				return true
-			}
-			requiredNames := map[string]bool{}
-			for _, item := range required {
-				if s, isStr := item.(string); isStr {
-					requiredNames[s] = true
-				}
-			}
-			for k := range properties {
-				if !requiredNames[k] {
-					return true
-				}
-			}
-		}
-		for _, keyword := range codexSchemaMapKeywords {
-			if subMap, isObj := schema[keyword].(map[string]any); isObj {
-				for _, v := range subMap {
-					if schemaMissesRequired(v) {
-						return true
-					}
-				}
-			}
-		}
-		for _, keyword := range codexSchemaValueKeywords {
-			if child, has := schema[keyword]; has && child != nil {
-				if schemaMissesRequired(child) {
-					return true
-				}
-			}
-		}
-	}
-	return false
 }
 
 // ---- 文本提取（.NET Helpers.cs）----
@@ -1043,4 +757,26 @@ func numOr(v any, fallback float64) float64 {
 	default:
 		return 0
 	}
+}
+
+// ---- CodexTools 共享实现（已迁至 codextools 包，此处薄包装保接口稳定）----
+
+func sanitizeResponsesParametersSchema(node any) map[string]any {
+	return codextools.SanitizeResponsesParametersSchema(node)
+}
+
+func schemaMissesRequired(node any) bool {
+	return codextools.SchemaMissesRequired(node)
+}
+
+func hasUnsupportedRegexEscape(pattern string) bool {
+	return codextools.HasUnsupportedRegexEscape(pattern)
+}
+
+func shortenCodexCallId(id string) string {
+	return codextools.ShortenCodexCallId(id)
+}
+
+func isPortableIDChar(ch rune) bool {
+	return codextools.IsPortableIDChar(ch)
 }

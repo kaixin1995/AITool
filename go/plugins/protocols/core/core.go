@@ -1,12 +1,13 @@
 // Package core 协议转换公共底座（G4.1，对齐 .NET ProxyProtocolBridge.Core.cs）：
 // PrepareRequestBody 分发矩阵 + 后处理链（ReasoningEffort → Responses 归一 →
 // 兼容规则集）+ IsCodexTarget + CodexUnsupportedParameters + 规则引擎
-//（strip 路径/rename/default；keep_reasoning 由各桥接器消费）。
+// （strip 路径/rename/default；keep_reasoning 由各桥接器消费）。
 // 失败约定：非流式转换失败返回原体/空由调用方判定（保留 fallback 资格）。
 package core
 
 import (
 	"encoding/json"
+	"github.com/kaixin1995/AITool/go/plugins/protocols/codextools"
 	"strings"
 )
 
@@ -74,20 +75,20 @@ type TransformRequestInput struct {
 // ConverterRegistry 桥接函数注册表（各协议插件贡献）。
 type ConverterRegistry struct {
 	// ChatToResponses / ResponsesToChat keepReasoning 语义由桥内部处理
-	ChatToResponses        func(body []byte, model string, streaming bool) ([]byte, error)
-	ResponsesToChat        func(body []byte, model string, streaming bool, keepReasoning bool) ([]byte, error)
-	OpenAIToAnthropic      func(body []byte, model string, streaming bool, keepReasoning bool) ([]byte, error)
-	AnthropicToOpenAI      func(body []byte, model string, streaming bool, keepReasoning bool) ([]byte, error)
-	AnthropicToResponses   func(body []byte, model string, streaming bool) ([]byte, error)
-	ResponsesToAnthropic   func(body []byte, model string, streaming bool) ([]byte, error)
-	GeminiInnerFromOpenAI    func(body []byte, model string) ([]byte, error)
+	ChatToResponses       func(body []byte, model string, streaming bool) ([]byte, error)
+	ResponsesToChat       func(body []byte, model string, streaming bool, keepReasoning bool) ([]byte, error)
+	OpenAIToAnthropic     func(body []byte, model string, streaming bool, keepReasoning bool) ([]byte, error)
+	AnthropicToOpenAI     func(body []byte, model string, streaming bool, keepReasoning bool) ([]byte, error)
+	AnthropicToResponses  func(body []byte, model string, streaming bool) ([]byte, error)
+	ResponsesToAnthropic  func(body []byte, model string, streaming bool) ([]byte, error)
+	GeminiInnerFromOpenAI func(body []byte, model string) ([]byte, error)
 	// GeminiInnerFromResponses Responses 请求直转 Gemini 内层（保结构化输出，不经 a2r 抛错路径）。
 	GeminiInnerFromResponses func(body []byte, model string) ([]byte, error)
 	// AdaptResponse 响应适配（client, upstream, body, streaming, model, in, cached, out, originalRequest）。
-	AdaptResponse func(client, upstream string, body []byte, streaming bool, model string, inTokens, cachedTokens, outTokens int64, originalRequest []byte) ([]byte, error)
-	GeminiInnerFromAnthro  func(body []byte, model string) ([]byte, error)
-	WrapGeminiUpstream     func(inner []byte, model, projectID string, antigravity bool) ([]byte, error)
-	ApplyGeminiThinking    func(inner []byte, effort, model string) ([]byte, error)
+	AdaptResponse         func(client, upstream string, body []byte, streaming bool, model string, inTokens, cachedTokens, outTokens int64, originalRequest []byte) ([]byte, error)
+	GeminiInnerFromAnthro func(body []byte, model string) ([]byte, error)
+	WrapGeminiUpstream    func(inner []byte, model, projectID string, antigravity bool) ([]byte, error)
+	ApplyGeminiThinking   func(inner []byte, effort, model string) ([]byte, error)
 }
 
 // PrepareRequestBody 请求转换分发矩阵（对齐 .NET 后处理链顺序：
@@ -299,7 +300,7 @@ func NormalizeResponsesBody(body []byte, isCodex, isCompact bool) []byte {
 		} else {
 			root["stream"] = true
 		}
-		normalizeCodexInputAndRequest(root)
+		codextools.NormalizeCodexInputAndRequest(root)
 	}
 	out, err := json.Marshal(root)
 	if err != nil {
@@ -307,62 +308,6 @@ func NormalizeResponsesBody(body []byte, isCodex, isCompact bool) []byte {
 	}
 	return out
 }
-
-// normalizeCodexInputAndRequest Codex 输入/工具归一（对齐 .NET CodexTools.cs:680）：
-// 字符串 input 原样；数组 input 剔加密推理项/system→developer/空工具参数补 "{}"；
-// 未声明 tools 时移除 parallel_tool_calls；service_tier 白名单归一。
-func normalizeCodexInputAndRequest(root map[string]any) {
-	normalizeCodexBuiltinToolsLite(root)
-	if tools, ok := root["tools"].([]any); !ok || len(tools) == 0 {
-		delete(root, "parallel_tool_calls")
-	}
-	if tier, ok := root["service_tier"].(string); ok {
-		switch strings.ToLower(strings.TrimSpace(tier)) {
-		case "fast", "priority":
-			root["service_tier"] = "priority"
-		case "ultrafast":
-			root["service_tier"] = "ultrafast"
-		default:
-			delete(root, "service_tier")
-		}
-	}
-	input, isArray := root["input"].([]any)
-	if !isArray {
-		return // 字符串/其他形态原样（对齐 .NET 早退）
-	}
-	hasWebSearch := false
-	for i := len(input) - 1; i >= 0; i-- {
-		item, ok := input[i].(map[string]any)
-		if !ok {
-			continue
-		}
-		itemType, _ := item["type"].(string)
-		if itemType == "reasoning" {
-			if enc, ok := item["encrypted_content"]; ok && enc != nil {
-				input = append(input[:i], input[i+1:]...) // 加密推理项剔除
-				continue
-			}
-		}
-		if itemType == "message" {
-			if role, _ := item["role"].(string); role == "system" {
-				item["role"] = "developer"
-			}
-		} else if itemType == "function_call" {
-			if args, ok := item["arguments"].(string); !ok || strings.TrimSpace(args) == "" {
-				item["arguments"] = "{}"
-			}
-		} else if itemType == "web_search_call" {
-			hasWebSearch = true
-		}
-	}
-	root["input"] = input
-	if hasWebSearch {
-		root["web_search_history"] = true // G4.6 细化标记
-	}
-}
-
-// normalizeCodexBuiltinToolsLite 内建工具形态轻归一（G4.6 全量实现前的占位）。
-func normalizeCodexBuiltinToolsLite(root map[string]any) {}
 
 // ApplyCompatibilityProfile 兼容规则集（strip/rename/default；scope 过滤）。
 func ApplyCompatibilityProfile(body []byte, rules []CompatibilityRule, isPassthrough bool) []byte {
@@ -562,4 +507,3 @@ func orEmpty(s string) string {
 	}
 	return s
 }
-
