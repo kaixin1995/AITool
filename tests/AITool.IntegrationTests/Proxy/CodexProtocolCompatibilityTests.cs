@@ -208,6 +208,8 @@ public sealed class CodexProtocolCompatibilityTests
         public int Count { get; private set; }
         public Task<UpstreamReferenceRestriction?> ResolveAsync(string clientScope, IReadOnlyCollection<UpstreamReferenceLookup> references, CancellationToken ct = default)
         { Count = references.Count; return Task.FromResult<UpstreamReferenceRestriction?>(null); }
+        public Task<UpstreamReferenceIdOwnership> ProbeOwnershipAsync(string clientScope, UpstreamReferenceLookup reference, CancellationToken ct = default)
+            => Task.FromResult(UpstreamReferenceIdOwnership.Unknown);
         public Task CommitAsync(UpstreamReferenceContext context, IReadOnlyCollection<UpstreamReferenceLookup> references, bool native, CancellationToken ct = default) => Task.CompletedTask;
     }
 }

@@ -185,6 +185,7 @@ const form = reactive<SystemSettings>({
   oauthQuotaMaxCacheHours: 6,
   oauthAutoDisableThresholdPercent: 95,
   oauthInspectionCacheEnabled: false,
+  responsesUnknownItemPolicy: 'warn',
   defaultAiTargetMappingId: null,
   lastUsageLogPrunedAt: null,
   lastUsageLogPrunedCount: 0
@@ -329,6 +330,17 @@ onMounted(() => {
               <NFormItem>
                 <template #label><span class="form-label-tip">排队等待超时（秒）<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>仅在“排队等待”模式下生效。超时后顺延到下一顺位。</NTooltip></span></template>
                 <NInputNumber v-model:value="form.concurrencyQueueTimeoutSeconds" :min="1" :step="30" />
+              </NFormItem>
+              <NFormItem>
+                <template #label><span class="form-label-tip">Responses 未知条目策略<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>Codex 等客户端升级可能引入网关白名单没有的新条目类型：「放行+告警」（默认）自动改走 Responses 原生站点透传，升级零中断并留遥测转储；「一律拒绝」为旧行为。显式引用、载荷缺失等安全校验不受影响，始终拦截。</NTooltip></span></template>
+                <NSelect
+                  :value="form.responsesUnknownItemPolicy"
+                  :options="[
+                    { label: '放行 + 告警（推荐）', value: 'warn' },
+                    { label: '一律拒绝', value: 'reject' }
+                  ]"
+                  @update:value="(value: string) => (form.responsesUnknownItemPolicy = value)"
+                />
               </NFormItem>
               <NFormItem>
                 <template #label><span class="form-label-tip">路由候选策略<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>对齐 magpie 的路由增强，全部默认关闭；开启前行为与旧版完全一致。</NTooltip></span></template>

@@ -122,6 +122,100 @@ public sealed class UpstreamReferenceOwnerTests : IDisposable
         await Fails(() => Guard().ResolveRequestAsync("client-a", "{\"input\":[" + item + "]}"), "invalid_reference_shape");
     }
 
+    // —— 未知条目家族策略（warn 放行 + 遥测 / reject 保持旧行为）——
+
+    [Fact]
+    public async Task Unknown_family_is_admitted_under_warn_with_sanitised_telemetry()
+    {
+        var resolution = await Guard().ResolveRequestDetailedAsync("client-a",
+            """{"input":[{"type":"function_call_output_v3","id":"fco-new-1","name":"browser_open","namespace":"agent","output":"ok"}]}""",
+            UpstreamUnknownItemPolicy.Warn);
+        resolution.Restriction.Should().BeNull();
+        var family = resolution.UnknownFamilies.Should().ContainSingle().Subject;
+        family.Type.Should().Be("function_call_output_v3");
+        family.Fields.Should().BeEquivalentTo(["id", "name", "namespace", "output", "type"]);
+    }
+
+    [Fact]
+    public async Task Unknown_family_with_foreign_owned_id_is_blocked_even_under_warn()
+    {
+        // id 在 client-b 的账本里（由 b 的响应提交）→ a 携带即走私信号，warn 也不放行。
+        await Guard().CommitOutputAsync(_context with { ClientScope = "client-b" }, """{"output":[{"id":"victim-item"}]}""", true);
+        var error = await Fails(() => Guard().ResolveRequestDetailedAsync("client-a",
+            """{"input":[{"type":"function_call_output_v3","id":"victim-item","output":"ok"}]}""",
+            UpstreamUnknownItemPolicy.Warn), "reference_owner_mismatch");
+        error.Diagnostic.Should().Contain("unknown_family_foreign_id").And.NotContain("victim-item");
+    }
+
+    [Fact]
+    public async Task Unknown_family_ids_not_in_ledger_or_owned_by_scope_are_admitted_under_warn()
+    {
+        await Guard().CommitOutputAsync(_context, """{"output":[{"id":"mine-1"}]}""", true);
+        // 账本没有（部署前历史/网关外创建）→ 放行 + 记遥测。
+        (await Guard().ResolveRequestDetailedAsync("client-a",
+            """{"input":[{"type":"widget_call","id":"pre-deploy-1","output":"ok"}]}""",
+            UpstreamUnknownItemPolicy.Warn)).UnknownFamilies.Should().ContainSingle();
+        // 本 scope 拥有 → 放行。
+        (await Guard().ResolveRequestDetailedAsync("client-a",
+            """{"input":[{"type":"widget_call","id":"mine-1","output":"ok"}]}""",
+            UpstreamUnknownItemPolicy.Warn)).UnknownFamilies.Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task Reject_policy_keeps_invalid_reference_shape_for_unknown_families()
+    {
+        var error = await Fails(() => Guard().ResolveRequestDetailedAsync("client-a",
+            """{"input":[{"type":"function_call_output_v3","id":"fco-1","output":"ok"}]}""",
+            UpstreamUnknownItemPolicy.Reject), "invalid_reference_shape");
+        error.Diagnostic.Should().Contain("input[0]").And.NotContain("fco-1");
+    }
+
+    [Theory]
+    [InlineData(UpstreamUnknownItemPolicy.Warn)]
+    [InlineData(UpstreamUnknownItemPolicy.Reject)]
+    public async Task Known_family_with_missing_payload_stays_blocked_under_both_policies(UpstreamUnknownItemPolicy policy)
+    {
+        // 缺载荷的已知家族就是引用走私形状：安全面回归锁，任何策略都不放行。
+        await Fails(() => Guard().ResolveRequestDetailedAsync("client-a",
+            """{"input":[{"type":"reasoning","id":"rs-smuggle"}]}""", policy), "invalid_reference_shape");
+        await Fails(() => Guard().ResolveRequestDetailedAsync("client-a",
+            """{"input":[{"type":"function_call","id":"fc-smuggle"}]}""", policy), "invalid_reference_shape");
+    }
+
+    [Fact]
+    public async Task Unknown_family_labels_are_sanitised_and_values_never_captured()
+    {
+        var resolution = await Guard().ResolveRequestDetailedAsync("client-a",
+            """{"input":[{"type":"Evil Type/Name!","id":"x","weird field":"secret-value","another_one":42}]}""",
+            UpstreamUnknownItemPolicy.Warn);
+        var family = resolution.UnknownFamilies.Should().ContainSingle().Subject;
+        family.Type.Should().Be("unknown");
+        family.Fields.Should().Contain("unknown").And.NotContain("weird field");
+        System.Text.Json.JsonSerializer.Serialize(family).Should().NotContain("secret-value").And.NotContain("Evil");
+    }
+
+    [Fact]
+    public async Task Codex_style_mixed_history_is_fully_admitted_under_warn()
+    {
+        const string request = """
+            {"input":[
+              {"type":"additional_tools","id":"at_1","role":"developer","tools":[{"type":"namespace","name":"functions","tools":[]}]},
+              {"type":"message","id":"msg_1","role":"user","content":[{"type":"input_text","text":"hi"}]},
+              {"type":"reasoning","id":"rs_1","summary":[{"type":"summary_text","text":"hmm"}],"encrypted_content":"opaque"},
+              {"type":"custom_tool_call","id":"ct_1","call_id":"call_1","name":"exec","input":"1+1"},
+              {"type":"custom_tool_call_output","id":"cto_1","call_id":"call_1","output":"2"},
+              {"type":"function_call_output","id":"fco_1","name":"codex_apps_open_page","namespace":"agent","output":"{\"page_id\":null}"},
+              {"type":"future_thing","id":"ft_1","payload":"anything"}
+            ]}
+            """;
+        var resolution = await Guard().ResolveRequestDetailedAsync("client-a", request, UpstreamUnknownItemPolicy.Warn);
+        resolution.Restriction.Should().BeNull();
+        var family = resolution.UnknownFamilies.Should().ContainSingle().Subject;
+        family.Type.Should().Be("future_thing");
+        // 同一请求在 reject 策略下保持 400（旧行为）。
+        await Fails(() => Guard().ResolveRequestAsync("client-a", request), "invalid_reference_shape");
+    }
+
     [Theory]
     [InlineData("{\"type\":\"reasoning\",\"id\":\"rs_1\",\"summary\":[]}")]
     [InlineData("{\"type\":\"reasoning\",\"id\":\"rs_1\",\"summary\":[{\"type\":\"summary_text\",\"text\":\"hmm\"}],\"encrypted_content\":\"opaque-content\"}")]

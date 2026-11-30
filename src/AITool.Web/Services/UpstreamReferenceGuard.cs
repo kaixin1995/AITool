@@ -6,20 +6,48 @@ using AITool.Domain.Proxy;
 
 namespace AITool.Web.Services;
 
-/// <summary>Parses only supported reference-bearing protocol fields; never stores a transcript.</summary>
+/// <summary>
+/// Parses only supported reference-bearing protocol fields; never stores a transcript.
+/// <para>
+/// Unknown inline item families (client protocol evolution) are policy-driven: Reject fails
+/// closed (400); Warn admits them after a cross-scope id probe and reports sanitised shapes via
+/// <see cref="UpstreamReferenceResolution.UnknownFamilies"/> so routing can prefer native
+/// Responses upstreams — the upstream is the authority on shapes the gateway has not learned yet.
+/// Explicit references, untyped id-only items, known-family payload checks, nested references
+/// and compaction seals are unaffected and always fail closed.
+/// </para>
+/// </summary>
 public sealed class UpstreamReferenceGuard(IUpstreamReferenceOwnerStore store) : IUpstreamReferenceGuard
 {
     private const int MaxIdentifierBytes = 8192;
+    private const int MaxUnknownFamilies = 8;
+    private const int MaxLabelLength = 64;
     private static readonly UTF8Encoding ExactUtf8 = new(false, true);
+
+    /// <summary>Inline history families with a defined payload whitelist; anything else is an unknown family.</summary>
+    private static readonly HashSet<string> KnownInlineItemTypes = new(StringComparer.Ordinal)
+    {
+        "message", "function_call", "function_call_output", "custom_tool_call", "custom_tool_call_output",
+        "local_shell_call", "local_shell_call_output", "shell_call", "shell_call_output",
+        "apply_patch_call", "apply_patch_call_output", "reasoning", "compaction", "compaction_summary",
+        "web_search_call", "file_search_call", "code_interpreter_call", "image_generation_call",
+        "mcp_call", "mcp_list_tools", "mcp_approval_request", "mcp_approval_response",
+        "computer_call", "computer_call_output", "additional_tools", "tool_search_call", "tool_search_output"
+    };
 
     public async Task<UpstreamReferenceRestriction?> ResolveRequestAsync(string clientScope, string originalRawJson,
         CancellationToken ct = default)
+        => (await ResolveRequestDetailedAsync(clientScope, originalRawJson, UpstreamUnknownItemPolicy.Reject, ct)).Restriction;
+
+    public async Task<UpstreamReferenceResolution> ResolveRequestDetailedAsync(string clientScope, string originalRawJson,
+        UpstreamUnknownItemPolicy unknownItemPolicy, CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
         UpstreamReferenceOwnerStore.ValidateScope(clientScope);
         using var doc = Parse(originalRawJson);
         var root = doc.RootElement;
         var references = new HashSet<UpstreamReferenceLookup>();
+        var unknownFamilies = new List<UpstreamUnknownItemFamily>();
         if (root.TryGetProperty("previous_response_id", out var previous) && previous.ValueKind != JsonValueKind.Null)
         {
             try { Add(references, UpstreamReferenceKind.Response, previous); }
@@ -61,10 +89,20 @@ public sealed class UpstreamReferenceGuard(IUpstreamReferenceOwnerStore store) :
                         }
                         else
                         {
-                            if (hasId && (!hasType || type.ValueKind != JsonValueKind.String
-                                || !IsExplicitInlineItem(item, type.GetString()))) throw Invalid("inline item fields or payload invalid");
-                            CollectCompaction(item, references);
                             var itemType = hasType && type.ValueKind == JsonValueKind.String ? type.GetString() : null;
+                            var knownFamily = itemType is not null && KnownInlineItemTypes.Contains(itemType);
+                            // Whitelist failure on a KNOWN family is the reference-smuggle shape: always fail closed.
+                            if (hasId && (itemType is null || (knownFamily && !IsExplicitInlineItem(item, itemType))))
+                                throw Invalid("inline item fields or payload invalid");
+                            if (hasId && itemType is not null && !knownFamily)
+                            {
+                                // Unknown family: reject by policy, or admit with sanitised telemetry
+                                // after a cross-scope id probe (foreign-owned ids stay blocked).
+                                if (unknownItemPolicy == UpstreamUnknownItemPolicy.Reject)
+                                    throw InvalidItem(itemIndex, item, type, "invalid_inline_item");
+                                await AdmitUnknownFamilyAsync(itemIndex, item, itemType, id, clientScope, unknownFamilies, ct);
+                            }
+                            CollectCompaction(item, references);
                             RejectNestedReferences(item, allowToolSchemaKeys: itemType is "additional_tools" or "tool_search_output");
                         }
                     }
@@ -76,7 +114,49 @@ public sealed class UpstreamReferenceGuard(IUpstreamReferenceOwnerStore store) :
             }
             else if (input.ValueKind is not (JsonValueKind.String or JsonValueKind.Null)) throw Invalid($"input: unsupported kind={input.ValueKind}");
         }
-        return await store.ResolveAsync(clientScope, references.ToArray(), ct);
+        var restriction = await store.ResolveAsync(clientScope, references.ToArray(), ct);
+        return new UpstreamReferenceResolution(restriction, unknownFamilies);
+    }
+
+    /// <summary>
+    /// Records a sanitised unknown item family and probes the id against the ownership ledger.
+    /// Labels pass through a conservative protocol-identifier charset; values are never captured.
+    /// A foreign-owned id is a smuggle attempt, not an availability problem: hard reject.
+    /// </summary>
+    private async Task AdmitUnknownFamilyAsync(int itemIndex, JsonElement item, string itemType, JsonElement id,
+        string clientScope, List<UpstreamUnknownItemFamily> unknownFamilies, CancellationToken ct)
+    {
+        var family = new UpstreamUnknownItemFamily(SanitizeLabel(itemType), item.EnumerateObject()
+            .Select(p => SanitizeLabel(p.Name)).Distinct(StringComparer.Ordinal)
+            .OrderBy(n => n, StringComparer.Ordinal).Take(8).ToList());
+        if (unknownFamilies.Count < MaxUnknownFamilies
+            && !unknownFamilies.Any(f => f.Type == family.Type && f.Fields.SequenceEqual(family.Fields, StringComparer.Ordinal)))
+            unknownFamilies.Add(family);
+        if (id.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(id.GetString())) return;
+        var idValue = id.GetString()!;
+        byte[] bytes;
+        try { bytes = ExactUtf8.GetBytes(idValue); }
+        catch (EncoderFallbackException) { return; }
+        try
+        {
+            if (bytes.Length > MaxIdentifierBytes) return;
+            var digest = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+            var ownership = await store.ProbeOwnershipAsync(clientScope, new(UpstreamReferenceKind.Item, digest), ct);
+            if (ownership == UpstreamReferenceIdOwnership.OwnedByOther)
+                throw new UpstreamReferenceException("reference_owner_mismatch",
+                    "The request item belongs to a different upstream owner.")
+                { Diagnostic = $"input[{itemIndex}]: type={family.Type}; reason=unknown_family_foreign_id" };
+        }
+        finally { CryptographicOperations.ZeroMemory(bytes); }
+    }
+
+    /// <summary>Protocol-identifier charset passthrough; anything else collapses to "unknown".</summary>
+    private static string SanitizeLabel(string? value)
+    {
+        if (string.IsNullOrEmpty(value) || value.Length > MaxLabelLength || !char.IsAsciiLetterLower(value[0])
+            || value.Any(c => !(char.IsAsciiLetterOrDigit(c) || c is '_' or '.')))
+            return "unknown";
+        return value;
     }
 
     public async Task CommitOutputAsync(UpstreamReferenceContext context, string bodyOrEventJson, bool native,

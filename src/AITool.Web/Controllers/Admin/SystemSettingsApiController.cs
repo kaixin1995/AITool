@@ -88,6 +88,7 @@ public sealed class SystemSettingsApiController : ControllerBase
             oauthQuotaMaxCacheHours = settings.OAuthQuotaMaxCacheHours,
             oauthAutoDisableThresholdPercent = settings.OAuthAutoDisableThresholdPercent,
             oauthInspectionCacheEnabled = settings.OAuthInspectionCacheEnabled,
+            responsesUnknownItemPolicy = string.IsNullOrWhiteSpace(settings.ResponsesUnknownItemPolicy) ? "warn" : settings.ResponsesUnknownItemPolicy,
             defaultAiTargetMappingId = settings.DefaultAiTargetMappingId,
             lastUsageLogPrunedAt = settings.LastUsageLogPrunedAt,
             lastUsageLogPrunedCount = settings.LastUsageLogPrunedCount

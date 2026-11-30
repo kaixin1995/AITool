@@ -137,6 +137,11 @@ public interface IProxyDiagnosticService
     void RecordDiagnostic(ProxyDiagnosticContext context);
 
     /// <summary>
+    /// 记录 Responses 未知条目家族放行遥测（策略=warn），写入 unknown_item_allowed 转储。
+    /// </summary>
+    void RecordUnknownItemAllowed(ProxyDiagnosticContext context);
+
+    /// <summary>
     /// 获取最近的失败诊断转储与成功样本清单。
     /// </summary>
     IReadOnlyList<ProxyDiagnosticDumpItem> ListRecentDumps(int limit = 50);
@@ -489,6 +494,67 @@ public sealed class ProxyDiagnosticService : IProxyDiagnosticService
             }
             catch
             {
+            }
+        });
+    }
+
+    /// <summary>
+    /// 未知条目家族放行遥测（策略=warn）：写入 unknown_item_allowed 转储供下一版补白名单，
+    /// 复用失败转储的开关门控与保留策略；不写失败口径的使用行。
+    /// </summary>
+    public void RecordUnknownItemAllowed(ProxyDiagnosticContext context)
+    {
+        var timestamp = DateTimeOffset.UtcNow;
+        var dateFolder = DateTime.Now.ToString("yyyy-MM-dd");
+        var baseDir = Path.Combine(AppContext.BaseDirectory, "logs", dateFolder, "unknown-items");
+        var safeRoute = SanitizeForFileName(string.IsNullOrWhiteSpace(context.RouteName) ? context.RequestModel : context.RouteName);
+        var safeModel = SanitizeForFileName(context.AttemptedModel);
+        var fileName = $"unknown_{DateTime.Now:yyyyMMdd_HHmmssfff}_{safeRoute}_{safeModel}_{context.RequestId:N}.json";
+        var fullPath = Path.Combine(baseDir, fileName);
+        var modeLabel = FormatForwardingMode(context.ForwardingMode);
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                if (!await IsDumpEnabledAsync())
+                {
+                    return;
+                }
+
+                var dumpPayload = BuildDumpPayload(context, "unknown_item_allowed", timestamp, modeLabel);
+                Directory.CreateDirectory(baseDir);
+                var jsonStr = dumpPayload.ToJsonString(JsonSerializerPresets.WriteIndented);
+                File.WriteAllText(fullPath, jsonStr, Encoding.UTF8);
+
+                PruneOldFiles(baseDir, _maxFailuresPerDay);
+
+                var dumpItem = new ProxyDiagnosticDumpItem
+                {
+                    FileName = fileName,
+                    FilePath = fullPath,
+                    Category = "unknown_item",
+                    Timestamp = timestamp,
+                    RouteName = context.RouteName,
+                    SiteName = context.TargetSiteName,
+                    RequestModel = context.RequestModel,
+                    AttemptedModel = context.AttemptedModel,
+                    ClientProtocol = context.ClientProtocol,
+                    UpstreamProtocol = context.UpstreamProtocol,
+                    ForwardingMode = context.ForwardingMode,
+                    StatusCode = context.Result.StatusCode,
+                    Success = true,
+                    TotalDurationMs = context.Result.TotalDurationMs,
+                    ErrorSummary = context.Result.ErrorMessage ?? string.Empty,
+                    FileSizeBytes = jsonStr.Length
+                };
+
+                AddRecentDumpInMemory(dumpItem);
+                _logger.LogInformation("未知条目家族遥测文件已写入: {DumpFilePath}", fullPath);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "写入未知条目遥测转储失败: {FilePath}", fullPath);
             }
         });
     }

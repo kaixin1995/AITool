@@ -316,7 +316,9 @@ public sealed class ProxyRequestMetadataCache
                             OAuthInspectionIntervalSeconds = settings.OAuthInspectionIntervalSeconds,
                             OAuthQuotaMaxCacheHours = settings.OAuthQuotaMaxCacheHours,
                             OAuthAutoDisableThresholdPercent = settings.OAuthAutoDisableThresholdPercent,
-                            OAuthInspectionCacheEnabled = settings.OAuthInspectionCacheEnabled
+                            OAuthInspectionCacheEnabled = settings.OAuthInspectionCacheEnabled,
+                            ResponsesUnknownItemPolicy = string.IsNullOrWhiteSpace(settings.ResponsesUnknownItemPolicy)
+                                ? "warn" : settings.ResponsesUnknownItemPolicy
                         };
                 }, cancellationToken)
             ?? new CachedProxyRuntimeSettings();
@@ -2431,6 +2433,10 @@ public sealed class CachedProxyRuntimeSettings
     /// OAuth 账号巡检缓存复用开关。关闭时每轮巡检都真实刷新额度；开启时未被使用的账号沿用缓存快照。
     /// </summary>
     public bool OAuthInspectionCacheEnabled { get; set; }
+    /// <summary>
+    /// Responses 未知条目家族策略："warn"（默认）放行+告警+路由优先原生透传，"reject" 一律拒绝。
+    /// </summary>
+    public string ResponsesUnknownItemPolicy { get; set; } = "warn";
 }
 
 /// <summary>

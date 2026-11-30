@@ -220,4 +220,13 @@ public sealed class SystemRuntimeSettings
     /// </summary>
     [SugarColumn(IsNullable = true)]
     public Guid? DefaultAiTargetMappingId { get; set; }
+
+    /// <summary>
+    /// Responses 输入条目「未知家族」处置策略（UpstreamReferenceGuard 白名单外的新条目类型）：
+    /// warn = 放行 + 消毒告警 + 路由优先原生 Responses 透传（默认，客户端升级零中断）；
+    /// reject = 一律 400 拒绝（旧行为）。
+    /// 显式引用、无类型 id-only、已知家族缺载荷等安全校验不受本策略影响，始终硬校验。
+    /// </summary>
+    [SugarColumn(IsNullable = true)]
+    public string? ResponsesUnknownItemPolicy { get; set; }
 }

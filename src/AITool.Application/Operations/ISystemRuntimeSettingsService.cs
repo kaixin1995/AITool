@@ -190,6 +190,12 @@ public sealed class UpdateSystemRuntimeSettingsRequest
     /// 可空语义：null 表示保持现值；Guid.Empty 表示清除配置。
     /// </summary>
     public Guid? DefaultAiTargetMappingId { get; set; }
+
+    /// <summary>
+    /// Responses 未知条目家族策略："warn"（默认）放行+告警+路由优先原生透传，"reject" 一律拒绝。
+    /// null/空 = 保持现值。
+    /// </summary>
+    public string? ResponsesUnknownItemPolicy { get; set; }
 }
 
 /// <summary>

@@ -103,6 +103,12 @@ public sealed class SystemRuntimeSettingsService : ISystemRuntimeSettingsService
                 : request.DefaultAiTargetMappingId.Value;
         }
 
+        // Responses 未知条目家族策略：仅接受白名单值，其余（含 null/空）保持现值。
+        if (request.ResponsesUnknownItemPolicy is "warn" or "reject")
+        {
+            settings.ResponsesUnknownItemPolicy = request.ResponsesUnknownItemPolicy;
+        }
+
         await _dbContext.UpdateAsync(settings, cancellationToken);
 
         // 总开关 true→false：交给每个额度提供程序禁用自己的账号和关联站点。

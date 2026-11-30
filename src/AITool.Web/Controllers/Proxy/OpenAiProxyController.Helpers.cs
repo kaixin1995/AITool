@@ -26,16 +26,95 @@ public sealed partial class OpenAiProxyController
     private bool _nativeReferenceOutput;
     private string? _observedCompletedResponseId;
 
-    private async Task<UpstreamReferenceRestriction?> ResolveReferencesAsync(string clientScope, string originalJson, CancellationToken ct)
+    /// <summary>
+    /// 解析 Responses 未知条目家族策略。缺省/无法识别的值按 warn（放行+告警）处理：可用性优先。
+    /// </summary>
+    internal static UpstreamUnknownItemPolicy ParseUnknownItemPolicy(string? value)
+        => string.Equals(value, "reject", StringComparison.OrdinalIgnoreCase)
+            ? UpstreamUnknownItemPolicy.Reject : UpstreamUnknownItemPolicy.Warn;
+
+    /// <summary>未知家族标签摘要（已消毒的协议标识符，无值）：只用于日志。</summary>
+    internal static string FormatUnknownFamilies(IReadOnlyList<UpstreamUnknownItemFamily> families)
+        => string.Join(";", families.Select(f => $"{f.Type}({string.Join(",", f.Fields)})"));
+
+    private async Task<UpstreamReferenceResolution> ResolveReferencesDetailedAsync(string clientScope, string originalJson,
+        UpstreamUnknownItemPolicy unknownItemPolicy, CancellationToken ct)
     {
         if (_referenceGuard is not null)
-            return await _referenceGuard.ResolveRequestAsync(clientScope, originalJson, ct);
+            return await _referenceGuard.ResolveRequestDetailedAsync(clientScope, originalJson, unknownItemPolicy, ct);
         // Compatibility constructors may omit services, but references must still fail closed.
         var root = JsonNode.Parse(originalJson) as JsonObject;
         if (root?.ContainsKey("previous_response_id") == true || root?.ContainsKey("conversation") == true
             || (root?["input"] is JsonArray items && items.OfType<JsonObject>().Any(i => i["type"]?.ToString() == "item_reference")))
             throw new UpstreamReferenceException("reference_store_unavailable", "Reference ownership verification is unavailable.");
-        return null;
+        return UpstreamReferenceResolution.Empty;
+    }
+
+    /// <summary>
+    /// 未知条目家族只应走 Responses 原生透传——网关不需要理解它看不懂的形状，上游才是协议权威。
+    /// 存在原生路由时收敛到原生路由；否则保留全部路由由调用方给出精确的转换不支持错误。
+    /// </summary>
+    internal static IReadOnlyList<CachedProxyRouteTarget> PreferNativeResponsesRoutes(
+        IReadOnlyList<CachedProxyRouteTarget> routes, IReadOnlyList<UpstreamUnknownItemFamily> unknownFamilies)
+    {
+        if (unknownFamilies.Count == 0) return routes;
+        var native = routes.Where(r => string.Equals(r.ResolveProtocolForClient("Responses"), "Responses",
+            StringComparison.OrdinalIgnoreCase)).ToList();
+        return native.Count > 0 ? native : routes;
+    }
+
+    /// <summary>是否存在 Responses 原生路由（决定未知家族是引导还是精确报错）。</summary>
+    internal static bool HasNativeResponsesRoute(IReadOnlyList<CachedProxyRouteTarget> routes)
+        => routes.Any(r => string.Equals(r.ResolveProtocolForClient("Responses"), "Responses",
+            StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>策略=warn 但无原生路由可用：未知家族无法安全转换，给出精确错误并写遥测转储。</summary>
+    private async Task<IActionResult> UnknownFamilyConversionError(IReadOnlyList<UpstreamUnknownItemFamily> families,
+        string requestBody, string modelName, CancellationToken cancellationToken)
+    {
+        var type = families[0].Type;
+        var correlationId = Guid.NewGuid();
+        _logger.LogWarning("Responses unknown item family cannot be converted: CorrelationId={CorrelationId} Families={Families}",
+            correlationId, FormatUnknownFamilies(families));
+        await TraceGatewayRejectionAsync(correlationId, "Responses", StatusCodes.Status400BadRequest,
+            "unsupported_item_type_for_conversion", $"item_type={type}", cancellationToken, requestBody, modelName);
+        return new JsonResult(new
+        {
+            error = new
+            {
+                type = "invalid_request_error",
+                code = "unsupported_item_type_for_conversion",
+                message = $"请求包含协议转换不支持的条目类型 \"{type}\"：当前可用站点均不支持 Responses 原生转发。" +
+                          "请为该模型配置 Responses 原生站点后重试。"
+            }
+        })
+        { StatusCode = StatusCodes.Status400BadRequest, ContentType = "application/json" };
+    }
+
+    /// <summary>未知家族放行遥测转储（unknown_item_allowed）：复用诊断转储管道，为下一版补白名单留弹药。</summary>
+    private void TryRecordUnknownItemDump(string protocolType, string requestBody, string modelName,
+        IReadOnlyList<UpstreamUnknownItemFamily> families, CancellationToken ct)
+    {
+        try
+        {
+            _diagnosticService?.RecordUnknownItemAllowed(new ProxyDiagnosticContext
+            {
+                RequestId = Guid.NewGuid(),
+                ClientProtocol = protocolType,
+                RequestSource = ResolveRequestSource(Request),
+                RequestPath = Request.Path,
+                RequestModel = modelName ?? string.Empty,
+                RouteName = "gateway unknown item",
+                RawClientRequestBody = requestBody,
+                ClientHeaders = ProxyDiagnosticContext.SnapshotHeaders(Request.Headers),
+                Result = new ProxyForwardResult
+                {
+                    Success = true, StatusCode = StatusCodes.Status200OK,
+                    ErrorMessage = $"unknown_item_allowed: {FormatUnknownFamilies(families)}"
+                }
+            });
+        }
+        catch (Exception ex) { _logger.LogWarning(ex, "Failed to record unknown item dump"); }
     }
 
     private static int ReferenceFailureStatusCode(UpstreamReferenceException error)

@@ -73,6 +73,38 @@ public sealed class UpstreamReferenceOwnerStore : IUpstreamReferenceOwnerStore
         catch { throw Unavailable(); }
     }
 
+    /// <summary>
+    /// Non-throwing single-id ownership probe for lenient unknown-family admission. Reads
+    /// cross-scope on purpose: telling a foreign-owned id apart from an absent one is the point.
+    /// Store trouble degrades to Unknown (availability-first); validation errors still throw.
+    /// </summary>
+    public async Task<UpstreamReferenceIdOwnership> ProbeOwnershipAsync(string clientScope,
+        UpstreamReferenceLookup reference, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        try
+        {
+            ValidateScope(clientScope);
+            ValidateReferences(new[] { reference });
+            using var scope = _scopeFactory.CreateScope();
+            using var client = Open(scope);
+            var now = _timeProvider.GetUtcNow().UtcTicks;
+            var row = await client.Queryable<UpstreamReferenceOwner>()
+                .FirstAsync(p => p.Kind == reference.Kind && p.LookupDigest == reference.LookupDigest, ct);
+            if (row is null || row.ExpiresAtUtcTicks <= now || !row.IsNative
+                || row.ExposureStatus != UpstreamReferenceExposureStatus.CommittedForExposure)
+                return UpstreamReferenceIdOwnership.Unknown;
+            // A sticky conflict poisons the digest for every scope: fail closed on it.
+            if (row.IsConflict) return UpstreamReferenceIdOwnership.OwnedByOther;
+            return string.Equals(row.ClientScope, clientScope, StringComparison.Ordinal)
+                ? UpstreamReferenceIdOwnership.OwnedByScope
+                : UpstreamReferenceIdOwnership.OwnedByOther;
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (UpstreamReferenceException) { throw; }
+        catch { return UpstreamReferenceIdOwnership.Unknown; }
+    }
+
     public async Task CommitAsync(UpstreamReferenceContext context,
         IReadOnlyCollection<UpstreamReferenceLookup> references, bool native, CancellationToken ct = default)
     {

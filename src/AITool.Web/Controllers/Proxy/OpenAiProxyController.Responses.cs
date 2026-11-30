@@ -71,6 +71,7 @@ public sealed partial class OpenAiProxyController
 
             AccountSessionIsolationContext isolationContext;
             UpstreamReferenceRestriction? referenceRestriction;
+            IReadOnlyList<UpstreamUnknownItemFamily> unknownFamilies;
             var exactReplay = false;
             try
             {
@@ -78,16 +79,21 @@ public sealed partial class OpenAiProxyController
                 var previousId = rawRoot?["previous_response_id"]?.ToString();
                 exactReplay = previousId is not null && sessionState.HasFullTranscript
                     && previousId == sessionState.ActualLastCompletedResponseId && sessionState.LastCompletedOwner is not null;
+                var wsUnknownItemPolicy = ParseUnknownItemPolicy(runtimeSettings.ResponsesUnknownItemPolicy);
                 try
                 {
                     // Always validate the original wire JSON, including duplicate/invalid fields,
                     // expiry and ownership. Only a proven local synthetic replay may bypass native replay.
-                    referenceRestriction = await ResolveReferencesAsync(accessKey.Id.ToString("D"), rawRequest, cancellationToken);
+                    var resolution = await ResolveReferencesDetailedAsync(accessKey.Id.ToString("D"), rawRequest, wsUnknownItemPolicy, cancellationToken);
+                    referenceRestriction = resolution.Restriction;
+                    unknownFamilies = resolution.UnknownFamilies;
                 }
                 catch (UpstreamReferenceException ex) when (exactReplay && ex.Code == "reference_replay_required")
                 {
                     rawRoot!.Remove("previous_response_id");
-                    referenceRestriction = await ResolveReferencesAsync(accessKey.Id.ToString("D"), rawRoot.ToJsonString(), cancellationToken);
+                    var resolution = await ResolveReferencesDetailedAsync(accessKey.Id.ToString("D"), rawRoot.ToJsonString(), wsUnknownItemPolicy, cancellationToken);
+                    referenceRestriction = resolution.Restriction;
+                    unknownFamilies = resolution.UnknownFamilies;
                 }
                 if (previousId is not null && !exactReplay)
                     throw new UpstreamReferenceException("reference_replay_required", "WebSocket continuation requires the exact last completed response and complete local history.");
@@ -111,6 +117,14 @@ public sealed partial class OpenAiProxyController
             {
                 await WriteResponsesWebSocketErrorAsync(webSocket, 400, "Invalid JSON request.", cancellationToken);
                 continue;
+            }
+            if (unknownFamilies.Count > 0)
+            {
+                // Policy=warn 放行遥测：消毒标签进日志与转储，供下一版补白名单。
+                _logger.LogWarning("Responses WebSocket unknown item families admitted (policy=warn): RequestId={RequestId} Families={Families}",
+                    HttpContext.TraceIdentifier, FormatUnknownFamilies(unknownFamilies));
+                TryRecordUnknownItemDump("ResponsesWebSocket", rawRequest,
+                    ProxyProtocolBridge.ExtractResponsesModel(rawRequest), unknownFamilies, cancellationToken);
             }
             if (!TryNormalizeResponsesWebSocketRequest(rawRequest,
                 sessionState.HasFullTranscript ? sessionState.LastRequestJson : string.Empty,
@@ -143,6 +157,7 @@ public sealed partial class OpenAiProxyController
                 sessionState,
                 isolationContext,
                 referenceRestriction,
+                unknownFamilies,
                 cancellationToken);
 
             if (!turnCompleted)
@@ -200,6 +215,7 @@ public sealed partial class OpenAiProxyController
     private static string SafeReferenceCode(string code) => code is
         "invalid_reference_shape" or "invalid_reference_context" or "unknown_reference" or "reference_conflict"
         or "reference_replay_required" or "reference_owner_mismatch" or "reference_store_unavailable"
+        or "unsupported_item_type_for_conversion"
         ? code : "reference_rejected";
 
     private Guid LogReferenceRejection(UpstreamReferenceException error, string phase, string transport)
@@ -241,7 +257,8 @@ public sealed partial class OpenAiProxyController
             });
             var label = category is "invalid_compaction" or "invalid_reference_shape" or "invalid_reference_context"
                 or "unknown_reference" or "reference_conflict" or "reference_replay_required"
-                or "reference_owner_mismatch" or "reference_store_unavailable" ? category : "reference_rejected";
+                or "reference_owner_mismatch" or "reference_store_unavailable"
+                or "unsupported_item_type_for_conversion" ? category : "reference_rejected";
             // The diagnostic is generated internally by the guard from allowlisted type labels.
             _traceStore.CompleteRequestFailure(traceId, statusCode,
                 diagnostic is null ? label : $"{label}: {diagnostic}",
@@ -286,10 +303,15 @@ public sealed partial class OpenAiProxyController
             Request.Headers,
             requestBody,
             SessionAffinityService.TryResolveConversationKey(Request, modelName, requestBody));
+        var runtimeSettings = await _metadataCache.GetRuntimeSettingsAsync(cancellationToken);
+        var unknownItemPolicy = ParseUnknownItemPolicy(runtimeSettings.ResponsesUnknownItemPolicy);
         UpstreamReferenceRestriction? referenceRestriction;
+        IReadOnlyList<UpstreamUnknownItemFamily> unknownFamilies;
         try
         {
-            referenceRestriction = await ResolveReferencesAsync(accessKey.Id.ToString("D"), requestBody, cancellationToken);
+            var resolution = await ResolveReferencesDetailedAsync(accessKey.Id.ToString("D"), requestBody, unknownItemPolicy, cancellationToken);
+            referenceRestriction = resolution.Restriction;
+            unknownFamilies = resolution.UnknownFamilies;
         }
         catch (UpstreamReferenceException ex)
         {
@@ -298,6 +320,13 @@ public sealed partial class OpenAiProxyController
                 ex.Diagnostic, cancellationToken, requestBody, modelName);
             return ReferenceError(ex);
         }
+        if (unknownFamilies.Count > 0)
+        {
+            // Policy=warn 放行遥测：消毒标签进日志与转储（unknown_item_allowed），供下一版补白名单。
+            _logger.LogWarning("Responses unknown item families admitted (policy=warn): RequestId={RequestId} Families={Families}",
+                HttpContext.TraceIdentifier, FormatUnknownFamilies(unknownFamilies));
+            TryRecordUnknownItemDump("Responses", requestBody, modelName, unknownFamilies, cancellationToken);
+        }
         try { requestBody = ProxyProtocolBridge.ExpandLocalCompactions(requestBody); }
         catch (FormatException)
         {
@@ -305,7 +334,6 @@ public sealed partial class OpenAiProxyController
             return BadRequest(new { error = new { message = "Invalid local compaction content.", type = "invalid_request_error", code = "invalid_compaction" } });
         }
         var requestSource = ResolveRequestSource(Request);
-        var runtimeSettings = await _metadataCache.GetRuntimeSettingsAsync(cancellationToken);
         var traceId = TryCreateDeveloperTraceSafely(runtimeSettings, requestSource, "Responses", modelName, requestBody);
 
         var allRoutes = await _metadataCache.GetRouteTargetsForModelAsync("OpenAI", modelName, cancellationToken);
@@ -330,6 +358,13 @@ public sealed partial class OpenAiProxyController
         allRoutes = await RestrictReferenceRoutesAsync(allRoutes, referenceRestriction, cancellationToken);
         if (referenceRestriction is not null && allRoutes.Count == 0)
             return ReferenceError(new UpstreamReferenceException("reference_owner_mismatch", "The reference owner is not available in the authorized route."));
+        // 未知条目家族只走 Responses 原生透传；全是转换路由时给出精确错误而不是笼统的形状拒绝。
+        if (unknownFamilies.Count > 0)
+        {
+            if (!HasNativeResponsesRoute(allRoutes))
+                return await UnknownFamilyConversionError(unknownFamilies, requestBody, modelName, cancellationToken);
+            allRoutes = PreferNativeResponsesRoutes(allRoutes, unknownFamilies);
+        }
         var conversationKey = AccountSessionIsolationService.ScopeAffinity(accessKey.Id.ToString("D"),
             ResolveConversationKeySafely(runtimeSettings, Request, modelName, requestBody));
         allRoutes = await PreorderRoutesByPolicyAsync(allRoutes, runtimeSettings, conversationKey, cancellationToken);
@@ -919,6 +954,7 @@ public sealed partial class OpenAiProxyController
         ResponsesWebSocketSessionState sessionState,
         AccountSessionIsolationContext isolationContext,
         UpstreamReferenceRestriction? referenceRestriction,
+        IReadOnlyList<UpstreamUnknownItemFamily> unknownFamilies,
         CancellationToken cancellationToken)
     {
         try { normalizedRequestBody = ProxyProtocolBridge.ExpandLocalCompactions(normalizedRequestBody); }
@@ -931,10 +967,16 @@ public sealed partial class OpenAiProxyController
         {
             // A WebSocket append may inherit native compaction from the previous output;
             // validate the merged transcript as well as the original wire request.
-            var mergedRestriction = await ResolveReferencesAsync(isolationContext.ClientScope, normalizedRequestBody, cancellationToken);
-            if (referenceRestriction is not null && mergedRestriction is not null && referenceRestriction != mergedRestriction)
+            var merged = await ResolveReferencesDetailedAsync(isolationContext.ClientScope, normalizedRequestBody,
+                ParseUnknownItemPolicy(runtimeSettings.ResponsesUnknownItemPolicy), cancellationToken);
+            if (referenceRestriction is not null && merged.Restriction is not null && referenceRestriction != merged.Restriction)
                 throw new UpstreamReferenceException("reference_owner_mismatch", "The request references different upstream owners or namespaces.");
-            referenceRestriction ??= mergedRestriction;
+            referenceRestriction ??= merged.Restriction;
+            if (merged.UnknownFamilies.Count > 0)
+            {
+                foreach (var family in merged.UnknownFamilies)
+                    if (!unknownFamilies.Contains(family)) unknownFamilies = unknownFamilies.Append(family).ToList();
+            }
         }
         catch (UpstreamReferenceException ex)
         {
@@ -987,6 +1029,20 @@ public sealed partial class OpenAiProxyController
             await WriteResponsesWebSocketErrorAsync(webSocket, 400, "The reference owner is not available in the authorized route.", cancellationToken);
             return false;
         }
+        // 未知条目家族只走 Responses 原生透传；全是转换路由时给出精确错误。
+        if (unknownFamilies.Count > 0 && !HasNativeResponsesRoute(allRoutes))
+        {
+            _logger.LogWarning("Responses WebSocket unknown item family cannot be converted: Families={Families}",
+                FormatUnknownFamilies(unknownFamilies));
+            var conversionCorrelationId = Guid.NewGuid();
+            await TraceGatewayRejectionAsync(conversionCorrelationId, "ResponsesWebSocket", StatusCodes.Status400BadRequest,
+                "unsupported_item_type_for_conversion", $"item_type={unknownFamilies[0].Type}", cancellationToken);
+            await WriteResponsesWebSocketErrorAsync(webSocket, StatusCodes.Status400BadRequest,
+                "unsupported_item_type_for_conversion: 请求包含协议转换不支持的条目类型 \"" + unknownFamilies[0].Type +
+                "\"：当前可用站点均不支持 Responses 原生转发，请为该模型配置 Responses 原生站点后重试。", cancellationToken);
+            return false;
+        }
+        allRoutes = PreferNativeResponsesRoutes(allRoutes, unknownFamilies);
         var conversationKey = AccountSessionIsolationService.ScopeAffinity(accessKeyId.ToString("D"),
             ResolveConversationKeySafely(runtimeSettings, Request, modelName, rawRequestBody));
         allRoutes = await PreorderRoutesByPolicyAsync(allRoutes, runtimeSettings, conversationKey, cancellationToken);

@@ -32,6 +32,7 @@ export interface SystemSettings {
   oauthQuotaMaxCacheHours: number
   oauthAutoDisableThresholdPercent: number
   oauthInspectionCacheEnabled: boolean
+  responsesUnknownItemPolicy: string
   defaultAiTargetMappingId: string | null
   lastUsageLogPrunedAt: string | null
   lastUsageLogPrunedCount: number

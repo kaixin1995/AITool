@@ -1382,6 +1382,9 @@ public sealed class AccountSessionIsolationTests : IDisposable
         public string? ResponseId { get; private set; }
         public Task<UpstreamReferenceRestriction?> ResolveRequestAsync(string clientScope, string originalRawJson, CancellationToken ct = default)
             => Inner.ResolveRequestAsync(clientScope, originalRawJson, ct);
+        public Task<UpstreamReferenceResolution> ResolveRequestDetailedAsync(string clientScope, string originalRawJson,
+            UpstreamUnknownItemPolicy unknownItemPolicy, CancellationToken ct = default)
+            => Inner.ResolveRequestDetailedAsync(clientScope, originalRawJson, unknownItemPolicy, ct);
         public async Task CommitOutputAsync(UpstreamReferenceContext context, string bodyOrEventJson, bool native, CancellationToken ct = default)
         {
             await Inner.CommitOutputAsync(context, bodyOrEventJson, native, ct);
@@ -1402,6 +1405,9 @@ public sealed class AccountSessionIsolationTests : IDisposable
         public int Commits { get; private set; }
         public Task<UpstreamReferenceRestriction?> ResolveRequestAsync(string clientScope, string originalRawJson, CancellationToken ct = default)
             => Task.FromResult<UpstreamReferenceRestriction?>(null);
+        public Task<UpstreamReferenceResolution> ResolveRequestDetailedAsync(string clientScope, string originalRawJson,
+            UpstreamUnknownItemPolicy unknownItemPolicy, CancellationToken ct = default)
+            => Task.FromResult(UpstreamReferenceResolution.Empty);
         public Task CommitOutputAsync(UpstreamReferenceContext context, string bodyOrEventJson, bool native, CancellationToken ct = default)
         {
             Commits++;
@@ -1415,6 +1421,9 @@ public sealed class AccountSessionIsolationTests : IDisposable
         private int _commits;
         public Task<UpstreamReferenceRestriction?> ResolveRequestAsync(string clientScope, string originalRawJson, CancellationToken ct = default)
             => Task.FromResult<UpstreamReferenceRestriction?>(null);
+        public Task<UpstreamReferenceResolution> ResolveRequestDetailedAsync(string clientScope, string originalRawJson,
+            UpstreamUnknownItemPolicy unknownItemPolicy, CancellationToken ct = default)
+            => Task.FromResult(UpstreamReferenceResolution.Empty);
         public Task CommitOutputAsync(UpstreamReferenceContext context, string bodyOrEventJson, bool native, CancellationToken ct = default)
             => Interlocked.Increment(ref _commits) >= 2
                 ? throw new UpstreamReferenceException("reference_store_unavailable", "Reference ownership storage is unavailable.")
