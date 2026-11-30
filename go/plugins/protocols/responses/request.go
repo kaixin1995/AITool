@@ -218,9 +218,10 @@ func ConvertResponsesResponseToChat(body []byte, model string, in, cached, out i
 		}
 	}
 	outObj := map[string]any{
-		"id":     orDef(str(root["id"]), "chatcmpl-responses"),
-		"object": "chat.completion",
-		"model":  model,
+		"id":      orDef(str(root["id"]), "chatcmpl-responses"),
+		"object":  "chat.completion",
+		"created": timeNowSec(),
+		"model":   model,
 		"choices": []any{map[string]any{
 			"index": 0, "finish_reason": finish,
 			"message": map[string]any{"role": "assistant", "content": content},
@@ -230,7 +231,8 @@ func ConvertResponsesResponseToChat(body []byte, model string, in, cached, out i
 			"completion_tokens": outputTokens,
 			"total_tokens":      inputTokens + cachedT + outputTokens,
 			"prompt_tokens_details": map[string]any{
-				"cached_tokens": cachedT,
+				"cached_tokens":          cachedT,
+				"cached_creation_tokens": int64(0),
 			},
 		},
 	}
