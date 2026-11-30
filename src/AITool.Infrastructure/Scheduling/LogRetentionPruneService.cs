@@ -95,7 +95,10 @@ public sealed class LogRetentionPruneService : BackgroundService
     {
         using var scope = _scopeFactory.CreateScope();
         var dbContext = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        var settings = await dbContext.SystemRuntimeSettings
+        // CopyNew 独立连接链：启动期与其它后台服务并发，不得裸用共享 SqlSugarScope。
+        using var client = dbContext.Client.CopyNew();
+        client.Ado.ExecuteCommand("PRAGMA busy_timeout=5000;");
+        var settings = await client.Queryable<Domain.Operations.SystemRuntimeSettings>()
             .FirstAsync(x => x.Id == 1, cancellationToken);
         if (settings?.LastUsageLogPrunedAt is { } lastPruned)
         {

@@ -87,7 +87,10 @@ public sealed class GoogleTokenRefreshService : BackgroundService
 
         var now = DateTimeOffset.UtcNow;
         var refreshLeadTime = now + RefreshLead;
-        var due = await dbContext.GoogleAccounts
+        // CopyNew 独立连接链：后台服务不得裸用共享 SqlSugarScope（AsyncLocal 启动继承会共享连接）。
+        using var scanClient = dbContext.Client.CopyNew();
+        scanClient.Ado.ExecuteCommand("PRAGMA busy_timeout=5000;");
+        var due = await scanClient.Queryable<GoogleAccount>()
             .Where(a => !a.RequiresReauth && !string.IsNullOrEmpty(a.RefreshToken)
                         && (a.TokenExpiresAt == null
                             || a.TokenExpiresAt <= refreshLeadTime))
@@ -131,7 +134,10 @@ public sealed class GoogleTokenRefreshService : BackgroundService
         try
         {
             using var refreshLease = await NetworkBoundOAuthClientFactory.LockCredentialsAsync("google", account.Id, ct);
-            var current = await db.GoogleAccounts.InSingleAsync(account.Id);
+            // CopyNew 独立连接链：后台服务不得裸用共享 SqlSugarScope（AsyncLocal 启动继承会共享连接）。
+            using var client = db.Client.CopyNew();
+            client.Ado.ExecuteCommand("PRAGMA busy_timeout=5000;");
+            var current = await client.Queryable<GoogleAccount>().InSingleAsync(account.Id);
             if (current is null || current.RequiresReauth || !string.Equals(current.AccessToken, account.AccessToken, StringComparison.Ordinal)) return false;
             account = current;
             if (string.IsNullOrWhiteSpace(account.RefreshToken)) return false;

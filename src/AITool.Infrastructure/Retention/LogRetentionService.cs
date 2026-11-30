@@ -42,12 +42,17 @@ public sealed class LogRetentionService : ILogRetentionService
     /// </summary>
     public async Task<LogPruneResult> PruneAsync(CancellationToken cancellationToken = default)
     {
-        var settings = await _dbContext.SystemRuntimeSettings
+        // CopyNew 独立连接链：本方法被后台保留清理服务与管理端点共同调用，
+        // 后台调用不得裸用共享 SqlSugarScope（AsyncLocal 启动继承会共享连接）。
+        using var client = _dbContext.Client.CopyNew();
+        client.Ado.ExecuteCommand("PRAGMA busy_timeout=5000;");
+
+        var settings = await client.Queryable<SystemRuntimeSettings>()
             .FirstAsync(x => x.Id == 1, cancellationToken);
         if (settings is null)
         {
             settings = new SystemRuntimeSettings { Id = 1 };
-            await _dbContext.InsertAsync(settings, cancellationToken);
+            await client.Insertable(settings).ExecuteCommandAsync(cancellationToken);
         }
 
         var now = _utcNowProvider();
@@ -56,28 +61,28 @@ public sealed class LogRetentionService : ILogRetentionService
         {
             settings.LastUsageLogPrunedAt = now;
             settings.LastUsageLogPrunedCount = 0;
-            await _dbContext.UpdateAsync(settings, cancellationToken);
+            await client.Updateable(settings).ExecuteCommandAsync(cancellationToken);
             return new LogPruneResult { UsageLogPrunedCount = 0 };
         }
 
         var usageCutoff = now.AddDays(-settings.UsageLogRetentionDays);
 
         // SqlSugar 的 Deleteable.Where 在 SQLite 下可能静默不执行，先查 Id 再 In 删除确保执行。
-        var idsToDelete = await _dbContext.ProxyUsageLogs
+        var idsToDelete = await client.Queryable<ProxyUsageLog>()
             .Where(l => l.RequestedAt < usageCutoff)
             .Select(l => l.Id)
             .ToListAsync(cancellationToken);
         var prunedCount = idsToDelete.Count;
         if (idsToDelete.Count > 0)
         {
-            await _dbContext.Client.Deleteable<ProxyUsageLog>()
+            await client.Deleteable<ProxyUsageLog>()
                 .In(idsToDelete)
                 .ExecuteCommandAsync(cancellationToken);
         }
 
         settings.LastUsageLogPrunedAt = now;
         settings.LastUsageLogPrunedCount = prunedCount;
-        await _dbContext.UpdateAsync(settings, cancellationToken);
+        await client.Updateable(settings).ExecuteCommandAsync(cancellationToken);
 
         return new LogPruneResult { UsageLogPrunedCount = prunedCount };
     }

@@ -36,6 +36,14 @@ public sealed class AppDbContext : IDisposable, IAsyncDisposable
     /// SqlSugarScope 自身的线程安全性 + SQLite WAL 模式 + busy_timeout 处理写冲突。
     /// 给所有写加全局锁会严重拖慢并发，且管理后台写并发量低，无需如此。
     /// </para>
+    /// <para>
+    /// 后台服务 DB 访问规则（违反会产生 SqliteConnection 并发竞态："Collection was modified" /
+    /// "SafeHandle cannot be null"）：后台服务的所有 DB 操作必须 <b>二选一</b>——
+    /// <c>Client.CopyNew()</c> 独立连接链（刷新循环/启动期扫描首选），或包进 <see cref="SerialExecuteAsync"/>。
+    /// 根因：SqlSugarScope 按 AsyncLocal 分发 per-context 客户端，而启动流程上首次 DB 操作设置的
+    /// AsyncLocal 会被 Host 后续启动的所有 BackgroundService 继承——后台服务彼此共享同一条连接链，
+    /// 并发操作即同一条 SqliteConnection 被多线程同时开关。Web 请求是 Kestrel 全新执行流，各自独立，不受影响。
+    /// </para>
     /// </summary>
     private readonly SemaphoreSlim _dbLock;
 

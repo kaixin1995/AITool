@@ -128,15 +128,15 @@ public sealed class XaiTokenRefreshService : BackgroundService
         try
         {
             using var refreshLease = await NetworkBoundOAuthClientFactory.LockCredentialsAsync("xai", account.Id, ct);
-            var current = await db.XaiAccounts.InSingleAsync(account.Id);
+            // CopyNew 独立连接链：后台服务不得裸用共享 SqlSugarScope（AsyncLocal 启动继承会共享连接）。
+            using var client = db.Client.CopyNew();
+            client.Ado.ExecuteCommand("PRAGMA busy_timeout=5000;");
+            var current = await client.Queryable<XaiAccount>().InSingleAsync(account.Id);
             if (current is null || current.IsDeleted || current.RequiresReauth || string.IsNullOrWhiteSpace(current.RefreshToken)
                 || !string.Equals(current.AccessToken, account.AccessToken, StringComparison.Ordinal)) return false;
             account = current;
             using var network = networkFactory?.CreateForAccount(new AccountIdentity("xai", account.Id), "background-token-refresh");
             var tokens = await (network?.XaiOAuth ?? oauthClient).RefreshTokenAsync(account.RefreshToken!, ct);
-
-            using var client = db.Client.CopyNew();
-            client.Ado.ExecuteCommand("PRAGMA busy_timeout=5000;");
 
             if (!string.IsNullOrWhiteSpace(tokens.AccessToken))
             {

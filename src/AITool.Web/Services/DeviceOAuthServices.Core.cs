@@ -733,7 +733,11 @@ public sealed class DeviceOAuthTokenRefreshService : BackgroundService
         var registry = scope.ServiceProvider.GetRequiredService<DeviceOAuthVendorRegistry>();
         var metadataCache = scope.ServiceProvider.GetRequiredService<ProxyRequestMetadataCache>();
 
-        var accounts = await db.DeviceOAuthAccounts
+        // CopyNew 独立连接链：启动期与其它后台服务并发，不得裸用共享 SqlSugarScope。
+        using var client = db.Client.CopyNew();
+        client.Ado.ExecuteCommand("PRAGMA busy_timeout=5000;");
+
+        var accounts = await client.Queryable<DeviceOAuthAccount>()
             .Where(a => !a.IsDeleted && a.LinkedSiteId != Guid.Empty)
             .ToListAsync(ct);
         if (accounts.Count == 0) return;
@@ -746,14 +750,14 @@ public sealed class DeviceOAuthTokenRefreshService : BackgroundService
             // mappings. Serialize them and reload the account after acquiring the lock.
             using var provisionLock = string.Equals(listedAccount.VendorKey, "claude", StringComparison.OrdinalIgnoreCase)
                 ? await DeviceOAuthAccountProvisioner.LockVendorProvisionAsync(listedAccount.VendorKey, ct) : null;
-            var account = provisionLock is null ? listedAccount : await db.DeviceOAuthAccounts.InSingleAsync(listedAccount.Id);
+            var account = provisionLock is null ? listedAccount : await client.Queryable<DeviceOAuthAccount>().InSingleAsync(listedAccount.Id);
             if (account is null || account.IsDeleted || account.LinkedSiteId == Guid.Empty) continue;
             if (registry.Find(account.VendorKey)?.ChatSiteConfig is not { } chat) continue;
 
             try
             {
                 var expected = DeviceOAuthAccountProvisioner.ComputeChatHeadersJson(chat, account.ExtraJson);
-                var site = await db.Sites.InSingleAsync(account.LinkedSiteId);
+                var site = await client.Queryable<Site>().InSingleAsync(account.LinkedSiteId);
                 if (site is null || site.ManagedSource != DeviceOAuthAccountProvisioner.ManagedSource)
                     continue;
 
@@ -776,7 +780,7 @@ public sealed class DeviceOAuthTokenRefreshService : BackgroundService
                         if (firstUpgrade && headers.TryGetValue(old.Name, out var value) && value.ValueKind == System.Text.Json.JsonValueKind.String
                             && value.GetString() == old.Value && headers.Remove(old.Name)) headersChanged = true;
 
-                    if (firstUpgrade && await DeviceOAuthAccountProvisioner.MigrateClaudeMappingsAsync(db.Client, site.Id, ct) > 0)
+                    if (firstUpgrade && await DeviceOAuthAccountProvisioner.MigrateClaudeMappingsAsync(client, site.Id, ct) > 0)
                         changed = true;
                 }
                 using var managed = System.Text.Json.JsonDocument.Parse(expected);
@@ -794,7 +798,7 @@ public sealed class DeviceOAuthTokenRefreshService : BackgroundService
 
                 site.ExtraHeadersJson = System.Text.Json.JsonSerializer.Serialize(
                     headers, AITool.Application.Common.JsonSerializerPresets.Compact);
-                await db.Client.Updateable(site).UpdateColumns(s => new { s.ExtraHeadersJson }).ExecuteCommandAsync(ct);
+                await client.Updateable(site).UpdateColumns(s => new { s.ExtraHeadersJson }).ExecuteCommandAsync(ct);
                 changed = true;
                 _logger.LogInformation(
                     "Device OAuth managed site {SiteId} headers synced for {Vendor} account {Id}",
@@ -830,7 +834,11 @@ public sealed class DeviceOAuthTokenRefreshService : BackgroundService
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         var metadataCache = scope.ServiceProvider.GetRequiredService<ProxyRequestMetadataCache>();
 
-        var accounts = await db.DeviceOAuthAccounts
+        // CopyNew 独立连接链：启动期与其它后台服务并发，不得裸用共享 SqlSugarScope。
+        using var client = db.Client.CopyNew();
+        client.Ado.ExecuteCommand("PRAGMA busy_timeout=5000;");
+
+        var accounts = await client.Queryable<DeviceOAuthAccount>()
             .Where(a => !a.IsDeleted)
             .ToListAsync(ct);
         if (accounts.Count == 0) return;
@@ -853,7 +861,7 @@ public sealed class DeviceOAuthTokenRefreshService : BackgroundService
                     // 旧库升级回填 DEFAULT 1 的历史账号仍满足 true==true，不能被误跳过。
                     var wasCustom = account.IsDisplayNameCustom;
                     var accountRenamed = account.DisplayName == legacyDefault
-                        && await db.Client.Updateable<DeviceOAuthAccount>()
+                        && await client.Updateable<DeviceOAuthAccount>()
                             .SetColumns(a => new DeviceOAuthAccount { DisplayName = currentDefault })
                             .Where(a => a.Id == account.Id
                                         && !a.IsDeleted
@@ -869,11 +877,11 @@ public sealed class DeviceOAuthTokenRefreshService : BackgroundService
 
                     if (account.LinkedSiteId != Guid.Empty)
                     {
-                        var site = await db.Sites.InSingleAsync(account.LinkedSiteId);
+                        var site = await client.Queryable<Site>().InSingleAsync(account.LinkedSiteId);
                         if (site is not null && site.ManagedSource == DeviceOAuthAccountProvisioner.ManagedSource && site.Name == legacyDefault)
                         {
                             // 站点改名或取消托管后 WHERE 不再匹配，跳过而不是覆盖用户值。
-                            var siteRenamed = await db.Client.Updateable<Site>()
+                            var siteRenamed = await client.Updateable<Site>()
                                 .SetColumns(s => new Site { Name = currentDefault })
                                 .Where(s => s.Id == site.Id
                                             && s.Name == legacyDefault
@@ -916,13 +924,16 @@ public sealed class DeviceOAuthTokenRefreshService : BackgroundService
         var networkVendors = scope.ServiceProvider.GetService<NetworkBoundDeviceOAuthVendorFactory>();
 
         var now = DateTimeOffset.UtcNow;
-        var due = await db.DeviceOAuthAccounts
+        // CopyNew 独立连接链：后台服务不得裸用共享 SqlSugarScope（AsyncLocal 启动继承会共享连接）。
+        using var scanClient = db.Client.CopyNew();
+        scanClient.Ado.ExecuteCommand("PRAGMA busy_timeout=5000;");
+        var due = await scanClient.Queryable<DeviceOAuthAccount>()
             .Where(a => !a.IsDeleted && a.IsEnabled && !a.RequiresReauth
                         && a.RefreshToken != null && a.RefreshToken != "")
             .ToListAsync(ct);
         var dueSiteIds = due.Select(a => a.LinkedSiteId).Where(id => id != Guid.Empty).Distinct().ToList();
         var dueSites = dueSiteIds.Count == 0 ? new List<Site>()
-            : await db.Sites.Where(s => dueSiteIds.Contains(s.Id)).ToListAsync(ct);
+            : await scanClient.Queryable<Site>().Where(s => dueSiteIds.Contains(s.Id)).ToListAsync(ct);
         var siteKeys = dueSites.ToDictionary(s => s.Id, s => s.ApiKey);
 
         foreach (var candidate in due)
@@ -940,9 +951,12 @@ public sealed class DeviceOAuthTokenRefreshService : BackgroundService
 
             using (await DeviceOAuthRefreshGate.AcquireAsync(candidate.Id, ct))
             {
+            // CopyNew 独立连接链：复读与落盘均不碰共享 SqlSugarScope。
+            using var accountClient = db.Client.CopyNew();
+            accountClient.Ado.ExecuteCommand("PRAGMA busy_timeout=5000;");
             // The scan is only a candidate list. A 401/manual refresh may have rotated it while
             // this worker waited, so never send its captured refresh token or write its entity.
-            var account = await db.DeviceOAuthAccounts.InSingleAsync(candidate.Id);
+            var account = await accountClient.Queryable<DeviceOAuthAccount>().InSingleAsync(candidate.Id);
             if (account is null || account.IsDeleted || !account.IsEnabled || account.RequiresReauth
                 || string.IsNullOrWhiteSpace(account.RefreshToken)) continue;
             // Repair previously committed rotations before checking due/backoff or stale scan.
@@ -1000,7 +1014,7 @@ public sealed class DeviceOAuthTokenRefreshService : BackgroundService
             {
                 account.RequiresReauth = true;
                 account.UpdatedAt = DateTimeOffset.UtcNow;
-                await db.Client.Updateable(account).UpdateColumns(a => new { a.RequiresReauth, a.UpdatedAt }).ExecuteCommandAsync(CancellationToken.None);
+                await accountClient.Updateable(account).UpdateColumns(a => new { a.RequiresReauth, a.UpdatedAt }).ExecuteCommandAsync(CancellationToken.None);
                 _retryAt[account.Id] = DateTimeOffset.UtcNow.Add(RefreshFailureBackoff);
                 _logger.LogWarning("Device OAuth account {Vendor}/{Id} requires re-auth: {Message}", account.VendorKey, account.Id, ex.Message);
             }
@@ -1023,9 +1037,12 @@ internal static class DeviceOAuthSiteCredentialSync
     {
         try
         {
+            // CopyNew 独立连接链：后台刷新循环调用本方法时不得裸用共享 SqlSugarScope。
+            using var client = db.Client.CopyNew();
+            client.Ado.ExecuteCommand("PRAGMA busy_timeout=5000;");
             // This commit is independent of site publication: a rejected Site update must never
             // roll back the rotated refresh token, which the provider may already have consumed.
-            var count = await db.Client.Updateable(account).UpdateColumns(a => new
+            var count = await client.Updateable(account).UpdateColumns(a => new
             {
                 a.AccessToken, a.RefreshToken, a.TokenExpiresAt, a.LastRefreshAt, a.UpdatedAt
             }).Where(a => a.Id == account.Id && !a.IsDeleted).ExecuteCommandAsync(CancellationToken.None);

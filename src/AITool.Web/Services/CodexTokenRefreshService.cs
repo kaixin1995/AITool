@@ -89,7 +89,10 @@ public sealed class CodexTokenRefreshService : BackgroundService
 
         var now = DateTimeOffset.UtcNow;
         var refreshLeadTime = now + RefreshLead;
-        var due = await dbContext.CodexAccounts
+        // CopyNew 独立连接链：后台服务不得裸用共享 SqlSugarScope（AsyncLocal 启动继承会共享连接）。
+        using var scanClient = dbContext.Client.CopyNew();
+        scanClient.Ado.ExecuteCommand("PRAGMA busy_timeout=5000;");
+        var due = await scanClient.Queryable<CodexAccount>()
             .Where(a => !a.RequiresReauth && !string.IsNullOrEmpty(a.RefreshToken)
                         && (a.TokenExpiresAt == null
                             || a.TokenExpiresAt <= refreshLeadTime))
@@ -137,7 +140,10 @@ public sealed class CodexTokenRefreshService : BackgroundService
         {
             // 账号凭证锁覆盖读取、上游轮换和落盘；数据库串行锁不覆盖 HTTP。
             using var refreshLease = await NetworkBoundOAuthClientFactory.LockCredentialsAsync("codex", account.Id, ct);
-            var current = await db.CodexAccounts.InSingleAsync(account.Id);
+            // CopyNew 独立连接链：后台服务不得裸用共享 SqlSugarScope（AsyncLocal 启动继承会共享连接）。
+            using var client = db.Client.CopyNew();
+            client.Ado.ExecuteCommand("PRAGMA busy_timeout=5000;");
+            var current = await client.Queryable<CodexAccount>().InSingleAsync(account.Id);
             if (current is null || current.RequiresReauth || string.IsNullOrWhiteSpace(current.RefreshToken)
                 || !string.Equals(current.AccessToken, account.AccessToken, StringComparison.Ordinal)) return false;
             account = current;

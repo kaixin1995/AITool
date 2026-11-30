@@ -126,15 +126,15 @@ public sealed class KimiTokenRefreshService : BackgroundService
         try
         {
             using var refreshLease = await NetworkBoundOAuthClientFactory.LockCredentialsAsync("kimi", account.Id, ct);
-            var current = await db.KimiAccounts.InSingleAsync(account.Id);
+            // CopyNew 独立连接链：后台服务不得裸用共享 SqlSugarScope（AsyncLocal 启动继承会共享连接）。
+            using var client = db.Client.CopyNew();
+            client.Ado.ExecuteCommand("PRAGMA busy_timeout=5000;");
+            var current = await client.Queryable<KimiAccount>().InSingleAsync(account.Id);
             if (current is null || current.IsDeleted || current.RequiresReauth || string.IsNullOrWhiteSpace(current.RefreshToken)
                 || !string.Equals(current.AccessToken, account.AccessToken, StringComparison.Ordinal)) return false;
             account = current;
             using var network = networkFactory?.CreateForAccount(new AccountIdentity("kimi", account.Id), "background-token-refresh");
             var tokens = await (network?.KimiOAuth ?? oauthClient).RefreshTokenAsync(account.RefreshToken!, account.DeviceId, ct);
-
-            using var client = db.Client.CopyNew();
-            client.Ado.ExecuteCommand("PRAGMA busy_timeout=5000;");
 
             if (!string.IsNullOrWhiteSpace(tokens.AccessToken))
             {
