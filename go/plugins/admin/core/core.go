@@ -1,0 +1,949 @@
+// Package core 基础管理插件（G2.1 站点 + G2.4 AccessKey/系统设置/看板）。
+// 端点形状以 frontend/src/api/*.ts + .NET 控制器为 golden source（审计基线对齐）；
+// 全部写操作后：metadata.Invalidate() + EventBus metadata.changed（300s 缓存契约）。
+// G2.2（models）与 G2.3（routes/compatibility）在 admin/models 与 admin/routes 子包。
+package core
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"io"
+	"net/http"
+	"strings"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/kaixin1995/AITool/go/internal/domain"
+	"github.com/kaixin1995/AITool/go/internal/metadata"
+	"github.com/kaixin1995/AITool/go/internal/storage"
+	"github.com/kaixin1995/AITool/go/pkg/pluginsdk"
+)
+
+// Deps 插件依赖（宿主装配时注入）。
+type Deps struct {
+	Reader *sql.DB
+	Writer *sql.DB
+	Cache  *metadata.Cache
+	Bus    busIface
+	// OnOAuthFeatureToggle OAuth 总开关变化回调（开关↔插件状态双向同步，G2.4）。
+	OnOAuthFeatureToggle func(enabled bool)
+}
+
+
+type busIface interface {
+	Publish(topic string, payload any)
+}
+
+// Plugin 管理核心插件。
+type Plugin struct {
+	d Deps
+}
+
+func New(d Deps) *Plugin { return &Plugin{d: d} }
+
+func (p *Plugin) Manifest() pluginsdk.PluginManifest {
+	return pluginsdk.PluginManifest{
+		ID: "aitool.admin.core", Name: "基础管理", Version: "1.0.0",
+		Category:       pluginsdk.CategoryAdmin,
+		Capabilities:   []pluginsdk.Capability{pluginsdk.CapAdminRoutes, pluginsdk.CapStorageRead, pluginsdk.CapStorageWrite},
+		DefaultEnabled: true,
+		Description:    "站点/密钥/系统设置/看板管理 API",
+	}
+}
+
+func (p *Plugin) Register(reg pluginsdk.Registrar) error {
+	reg.MountAdmin(pluginsdk.RouteMount{Pattern: "/api/admin/sites", Mount: p.mountSites})
+	reg.MountAdmin(pluginsdk.RouteMount{Pattern: "/api/admin/access-keys", Mount: p.mountAccessKeys})
+	reg.MountAdmin(pluginsdk.RouteMount{Pattern: "/api/admin/system", Mount: p.mountSystem})
+	reg.MountAdmin(pluginsdk.RouteMount{Pattern: "/api/admin/dashboard", Mount: p.mountDashboard})
+	return nil
+}
+
+func (p *Plugin) Start(context.Context, pluginsdk.Runtime) error { return nil }
+func (p *Plugin) Reload(context.Context, json.RawMessage) error  { return nil }
+func (p *Plugin) Stop(context.Context) error                     { return nil }
+
+var _ pluginsdk.Plugin = (*Plugin)(nil)
+
+// ---- 通用 ----
+
+func writeJSON(w http.ResponseWriter, status int, body any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(body)
+}
+
+func ok(w http.ResponseWriter, data any, message string) {
+	writeJSON(w, http.StatusOK, domain.APIResponse[any]{Success: true, Data: data, Message: message})
+}
+
+func fail(w http.ResponseWriter, status int, message, code string) {
+	writeJSON(w, status, domain.APIResponse[any]{Success: false, Data: nil, Message: message, ErrorCode: code})
+}
+
+func readBody(w http.ResponseWriter, r *http.Request, dest any) bool {
+	defer func() { _ = r.Body.Close() }()
+	data, err := io.ReadAll(io.LimitReader(r.Body, 8<<20))
+	if err != nil || json.Unmarshal(data, dest) != nil {
+		fail(w, http.StatusBadRequest, "请求体格式错误", domain.ErrInvalidBody)
+		return false
+	}
+	return true
+}
+
+// changed 写后失效钩子。
+func (p *Plugin) changed() {
+	if p.d.Cache != nil {
+		p.d.Cache.Invalidate()
+	}
+	if p.d.Bus != nil {
+		p.d.Bus.Publish("metadata.changed", pluginsdk.MetadataChangedEvent{Domains: []string{"sites"}})
+	}
+}
+
+// maskKey 脱敏：保留前 4 后 4，短值全遮。
+func maskKey(v string) string {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return ""
+	}
+	if len(v) <= 8 {
+		return strings.Repeat("*", len(v))
+	}
+	return v[:4] + "***" + v[len(v)-4:]
+}
+
+// ---- 站点管理（/api/admin/sites） ----
+
+func (p *Plugin) mountSites(r chi.Router) {
+	r.Get("/", p.listSites)
+	r.Post("/", p.createSite)
+	r.Get("/{id}", p.getSite)
+	r.Put("/{id}", p.updateSite)
+	r.Post("/{id}/toggle", p.toggleSite)
+	r.Delete("/{id}", p.deleteSite)
+	r.Post("/bulk-delete", p.bulkDeleteSites)
+	r.Get("/export", p.exportSites)
+	r.Post("/import", p.importSites)
+	r.Get("/quota/overview", p.quotaOverview)
+	r.Post("/{id}/quota/refresh", p.quotaRefresh)
+	r.Get("/{id}/keys", p.listSiteKeys)
+	r.Post("/{id}/keys", p.createSiteKey)
+	r.Put("/{id}/keys/{keyId}", p.updateSiteKey)
+	r.Delete("/{id}/keys/{keyId}", p.deleteSiteKey)
+	r.Post("/{id}/keys/{keyId}/toggle", p.toggleSiteKey)
+}
+
+type sitePayload struct {
+	Name             string  `json:"name"`
+	BaseUrl          string  `json:"baseUrl"`
+	EndpointPathMode string  `json:"endpointPathMode"`
+	ApiKey           string  `json:"apiKey"`
+	SupportsOpenAi   bool    `json:"supportsOpenAi"`
+	SupportsAnthropic bool   `json:"supportsAnthropic"`
+	SupportsResponses bool   `json:"supportsResponses"`
+	ClientEmulation  string  `json:"clientEmulation"`
+	ExtraHeadersJson string  `json:"extraHeadersJson"`
+	EgressProxyUrl   string  `json:"egressProxyUrl"`
+	IsEnabled        *bool   `json:"isEnabled"`
+	Keys             []struct {
+		KeyValue string `json:"keyValue"`
+		Remark   string `json:"remark"`
+		Priority int    `json:"priority"`
+		IsEnabled *bool `json:"isEnabled"`
+	} `json:"keys"`
+}
+
+func normalizeSitePayload(in *sitePayload) domain.Site {
+	s := domain.Site{
+		Name:              strings.TrimSpace(in.Name),
+		BaseUrl:           strings.TrimSpace(in.BaseUrl),
+		EndpointPathMode:  in.EndpointPathMode,
+		ApiKey:            in.ApiKey,
+		ProtocolType:      "OpenAI",
+		SupportsOpenAi:    in.SupportsOpenAi,
+		SupportsAnthropic: in.SupportsAnthropic,
+		SupportsResponses: in.SupportsResponses,
+		ClientEmulation:   domain.NormalizeEmulation(in.ClientEmulation),
+	}
+	if s.EndpointPathMode == "" {
+		s.EndpointPathMode = "standard-root"
+	}
+	if s.ClientEmulation == domain.EmulationNone && in.ClientEmulation != "" {
+		s.ClientEmulation = in.ClientEmulation
+	}
+	if in.ExtraHeadersJson != "" {
+		s.ExtraHeadersJson = &in.ExtraHeadersJson
+	}
+	if in.EgressProxyUrl != "" {
+		s.EgressProxyUrl = &in.EgressProxyUrl
+	}
+	s.IsEnabled = in.IsEnabled == nil || *in.IsEnabled
+	return s
+}
+
+func (p *Plugin) listSites(w http.ResponseWriter, r *http.Request) {
+	includeManaged := r.URL.Query().Get("includeManaged") == "true"
+	var sites []domain.Site
+	q := "1=1"
+	if !includeManaged {
+		q = "(ManagedSource IS NULL OR ManagedSource = '')"
+	}
+	if err := storage.QueryAll(r.Context(), p.d.Reader, &sites, q); err != nil {
+		fail(w, 500, err.Error(), domain.ErrInternal)
+		return
+	}
+	// Key 计数
+	keyCounts := map[string]int{}
+	var keys []domain.SiteKey
+	if err := storage.QueryAll(r.Context(), p.d.Reader, &keys, `IsEnabled = 1`); err == nil {
+		for _, k := range keys {
+			keyCounts[k.SiteId]++
+		}
+	}
+	items := make([]map[string]any, 0, len(sites))
+	for _, s := range sites {
+		items = append(items, map[string]any{
+			"id": s.Id, "name": s.Name, "baseUrl": s.BaseUrl,
+			"endpointPathMode": s.EndpointPathMode, "apiKeyMasked": maskKey(s.ApiKey),
+			"keyCount": keyCounts[s.Id],
+			"supportsOpenAi": s.SupportsOpenAi, "supportsAnthropic": s.SupportsAnthropic,
+			"supportsResponses": s.SupportsResponses, "protocolType": s.ProtocolType,
+			"clientEmulation": s.ClientEmulation,
+			"extraHeadersJson": deref(s.ExtraHeadersJson), "egressProxyUrl": deref(s.EgressProxyUrl),
+			"isEnabled": s.IsEnabled, "createdAt": s.CreatedAt.Time.Format("2006-01-02T15:04:05.ffffffZ07:00"),
+		})
+	}
+	ok(w, items, "")
+}
+
+func (p *Plugin) createSite(w http.ResponseWriter, r *http.Request) {
+	var in sitePayload
+	if !readBody(w, r, &in) {
+		return
+	}
+	if in.Name == "" || in.BaseUrl == "" {
+		fail(w, 400, "站点名称与 BaseUrl 必填", domain.ErrValidation)
+		return
+	}
+	s := normalizeSitePayload(&in)
+	s.Id = newGUID()
+	s.CreatedAt = domain.NowDbTime()
+	if err := storage.Insert(r.Context(), p.d.Writer, &s); err != nil {
+		fail(w, 500, err.Error(), domain.ErrInternal)
+		return
+	}
+	// ApiKey 种子 → Priority 0 默认 SiteKey（对齐 .NET 迁移语义）
+	if in.ApiKey != "" {
+		k := &domain.SiteKey{Id: newGUID(), SiteId: s.Id, KeyValue: in.ApiKey, Priority: 0,
+			IsEnabled: true, CreatedAt: domain.NowDbTime()}
+		if err := storage.Insert(r.Context(), p.d.Writer, k); err != nil {
+			fail(w, 500, err.Error(), domain.ErrInternal)
+			return
+		}
+	}
+	for _, kv := range in.Keys {
+		if kv.KeyValue == "" {
+			continue
+		}
+		k := &domain.SiteKey{Id: newGUID(), SiteId: s.Id, KeyValue: kv.KeyValue,
+			Priority: kv.Priority, IsEnabled: kv.IsEnabled == nil || *kv.IsEnabled, CreatedAt: domain.NowDbTime()}
+		if kv.Remark != "" {
+			k.Remark = &kv.Remark
+		}
+		if err := storage.Insert(r.Context(), p.d.Writer, k); err != nil {
+			fail(w, 500, err.Error(), domain.ErrInternal)
+			return
+		}
+	}
+	p.changed()
+	ok(w, map[string]any{"id": s.Id}, "创建成功")
+}
+
+func (p *Plugin) getSite(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	var s domain.Site
+	found, err := storage.QueryFirst(r.Context(), p.d.Reader, &s, `Id = ?`, id)
+	if err != nil {
+		fail(w, 500, err.Error(), domain.ErrInternal)
+		return
+	}
+	if !found {
+		fail(w, 404, "站点不存在", domain.ErrNotFound)
+		return
+	}
+	var keys []domain.SiteKey
+	if err := storage.QueryAll(r.Context(), p.d.Reader, &keys, `SiteId = ?`, id); err != nil {
+		fail(w, 500, err.Error(), domain.ErrInternal)
+		return
+	}
+	sortKeysByPriority(keys)
+	keyItems := make([]map[string]any, 0, len(keys))
+	for _, k := range keys {
+		keyItems = append(keyItems, map[string]any{
+			"id": k.Id, "keyValueMasked": maskKey(k.KeyValue),
+			"remark": deref(k.Remark), "priority": k.Priority,
+			"isEnabled": k.IsEnabled, "createdAt": k.CreatedAt.Time.Format("2006-01-02T15:04:05.ffffffZ07:00"),
+		})
+	}
+	ok(w, map[string]any{
+		"id": s.Id, "name": s.Name, "baseUrl": s.BaseUrl, "endpointPathMode": s.EndpointPathMode,
+		"supportsOpenAi": s.SupportsOpenAi, "supportsAnthropic": s.SupportsAnthropic,
+		"supportsResponses": s.SupportsResponses, "protocolType": s.ProtocolType,
+		"clientEmulation": s.ClientEmulation, "extraHeadersJson": deref(s.ExtraHeadersJson),
+		"egressProxyUrl": deref(s.EgressProxyUrl), "isEnabled": s.IsEnabled,
+		"createdAt": s.CreatedAt.Time.Format("2006-01-02T15:04:05.ffffffZ07:00"),
+		"keys":      keyItems,
+	}, "")
+}
+
+func (p *Plugin) updateSite(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	var in sitePayload
+	if !readBody(w, r, &in) {
+		return
+	}
+	var s domain.Site
+	found, _ := storage.QueryFirst(r.Context(), p.d.Reader, &s, `Id = ?`, id)
+	if !found {
+		fail(w, 404, "站点不存在", domain.ErrNotFound)
+		return
+	}
+	updated := normalizeSitePayload(&in)
+	updated.Id = s.Id
+	updated.CreatedAt = s.CreatedAt
+	updated.ManagedSource = s.ManagedSource
+	updated.QuotaBalanceJson = s.QuotaBalanceJson
+	// 编辑不直接改 ApiKey（密钥经 keys 子端点管理；兼容保留原值）
+	updated.ApiKey = s.ApiKey
+	if err := storage.Update(r.Context(), p.d.Writer, &updated, `Id = ?`, id); err != nil {
+		fail(w, 500, err.Error(), domain.ErrInternal)
+		return
+	}
+	p.changed()
+	ok(w, nil, "保存成功")
+}
+
+func (p *Plugin) toggleSite(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	var s domain.Site
+	found, _ := storage.QueryFirst(r.Context(), p.d.Reader, &s, `Id = ?`, id)
+	if !found {
+		fail(w, 404, "站点不存在", domain.ErrNotFound)
+		return
+	}
+	s.IsEnabled = !s.IsEnabled
+	if err := storage.Update(r.Context(), p.d.Writer, &s, `Id = ?`, id); err != nil {
+		fail(w, 500, err.Error(), domain.ErrInternal)
+		return
+	}
+	p.changed()
+	ok(w, map[string]any{"isEnabled": s.IsEnabled}, "")
+}
+
+// deleteSite 级联删除：Keys → Mappings → Rules → 孤儿入口 → 站点。
+func (p *Plugin) deleteSite(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	deleted, err := p.cascadeDeleteSites(r.Context(), []string{id})
+	if err != nil {
+		fail(w, 500, err.Error(), domain.ErrInternal)
+		return
+	}
+	if deleted == 0 {
+		fail(w, 404, "站点不存在", domain.ErrNotFound)
+		return
+	}
+	p.changed()
+	ok(w, nil, "已删除")
+}
+
+func (p *Plugin) bulkDeleteSites(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		SiteIds []string `json:"siteIds"`
+	}
+	if !readBody(w, r, &in) {
+		return
+	}
+	deleted, err := p.cascadeDeleteSites(r.Context(), in.SiteIds)
+	if err != nil {
+		fail(w, 500, err.Error(), domain.ErrInternal)
+		return
+	}
+	p.changed()
+	ok(w, map[string]any{"deletedCount": deleted}, "")
+}
+
+// cascadeDeleteSites 事务级联（对齐 .NET SiteCascadeDeleter 语义：映射/规则/孤儿入口）。
+func (p *Plugin) cascadeDeleteSites(ctx context.Context, ids []string) (int, error) {
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	tx, err := p.d.Writer.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	exec := func(q string, args ...any) error {
+		_, err := tx.ExecContext(ctx, q, args...)
+		return err
+	}
+	for _, id := range ids {
+		for _, q := range []string{
+			`DELETE FROM SiteKeys WHERE SiteId = ?`,
+			`DELETE FROM SiteModelMappings WHERE SiteId = ?`,
+			`DELETE FROM ProxyRouteRules WHERE SiteId = ?`,
+			`DELETE FROM AccountNetworkPolicies WHERE ProviderKey = 'device-oauth' AND AccountId IN (SELECT Id FROM DeviceOAuthAccounts WHERE LinkedSiteId = ?)`,
+		} {
+			if err := exec(q, id); err != nil {
+				return 0, err
+			}
+		}
+	}
+	// 孤儿入口清理：无任何规则且非号池托管
+	if _, err := tx.ExecContext(ctx, `DELETE FROM ProxyRouteEntries
+ WHERE ManagedByPoolId IS NULL
+   AND Id NOT IN (SELECT TargetRouteEntryId FROM ProxyRouteRules WHERE TargetRouteEntryId IS NOT NULL)
+   AND EntryName NOT IN (SELECT DISTINCT ExternalModelName FROM ProxyRouteRules)`); err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, id := range ids {
+		res, err := tx.ExecContext(ctx, `DELETE FROM Sites WHERE Id = ?`, id)
+		if err != nil {
+			return 0, err
+		}
+		if aff, _ := res.RowsAffected(); aff > 0 {
+			n++
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return n, nil
+}
+
+// exportSites 导出（站点 + 密钥回灌形态）。
+func (p *Plugin) exportSites(w http.ResponseWriter, r *http.Request) {
+	var sites []domain.Site
+	if err := storage.QueryAll(r.Context(), p.d.Reader, &sites, "(ManagedSource IS NULL OR ManagedSource = '')"); err != nil {
+		fail(w, 500, err.Error(), domain.ErrInternal)
+		return
+	}
+	var keys []domain.SiteKey
+	if err := storage.QueryAll(r.Context(), p.d.Reader, &keys, `1=1`); err != nil {
+		fail(w, 500, err.Error(), domain.ErrInternal)
+		return
+	}
+	keysBySite := map[string][]domain.SiteKey{}
+	for _, k := range keys {
+		keysBySite[k.SiteId] = append(keysBySite[k.SiteId], k)
+	}
+	out := make([]map[string]any, 0, len(sites))
+	for _, s := range sites {
+		siteKeys := keysBySite[s.Id]
+		keyArr := make([]map[string]any, 0, len(siteKeys))
+		for _, k := range siteKeys {
+			keyArr = append(keyArr, map[string]any{
+				"keyValue": k.KeyValue, "remark": deref(k.Remark), "priority": k.Priority, "isEnabled": k.IsEnabled,
+			})
+		}
+		out = append(out, map[string]any{
+			"name": s.Name, "baseUrl": s.BaseUrl, "endpointPathMode": s.EndpointPathMode,
+			"supportsOpenAi": s.SupportsOpenAi, "supportsAnthropic": s.SupportsAnthropic,
+			"supportsResponses": s.SupportsResponses, "clientEmulation": s.ClientEmulation,
+			"extraHeadersJson": deref(s.ExtraHeadersJson), "egressProxyUrl": deref(s.EgressProxyUrl),
+			"isEnabled": s.IsEnabled, "keys": keyArr,
+		})
+	}
+	ok(w, out, "")
+}
+
+// importSites 导入（按导出形态回灌）。
+func (p *Plugin) importSites(w http.ResponseWriter, r *http.Request) {
+	var items []sitePayload
+	if !readBody(w, r, &items) {
+		return
+	}
+	imported := 0
+	for _, in := range items {
+		if in.Name == "" || in.BaseUrl == "" {
+			continue
+		}
+		s := normalizeSitePayload(&in)
+		s.Id = newGUID()
+		s.CreatedAt = domain.NowDbTime()
+		if err := storage.Insert(r.Context(), p.d.Writer, &s); err != nil {
+			continue // 单条失败不中断（对齐 .NET 批量语义）
+		}
+		imported++
+		for _, kv := range in.Keys {
+			if kv.KeyValue == "" {
+				continue
+			}
+			k := &domain.SiteKey{Id: newGUID(), SiteId: s.Id, KeyValue: kv.KeyValue,
+				Priority: kv.Priority, IsEnabled: kv.IsEnabled == nil || *kv.IsEnabled, CreatedAt: domain.NowDbTime()}
+			if kv.Remark != "" {
+				k.Remark = &kv.Remark
+			}
+			if err := storage.Insert(r.Context(), p.d.Writer, k); err != nil {
+				break
+			}
+		}
+	}
+	p.changed()
+	ok(w, map[string]any{"importedCount": imported}, "")
+}
+
+// ---- 站点密钥 ----
+
+func (p *Plugin) listSiteKeys(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	var keys []domain.SiteKey
+	if err := storage.QueryAll(r.Context(), p.d.Reader, &keys, `SiteId = ?`, id); err != nil {
+		fail(w, 500, err.Error(), domain.ErrInternal)
+		return
+	}
+	sortKeysByPriority(keys)
+	items := make([]map[string]any, 0, len(keys))
+	for _, k := range keys {
+		items = append(items, map[string]any{
+			"id": k.Id, "keyValueMasked": maskKey(k.KeyValue), "remark": deref(k.Remark),
+			"priority": k.Priority, "isEnabled": k.IsEnabled,
+			"createdAt": k.CreatedAt.Time.Format("2006-01-02T15:04:05.ffffffZ07:00"),
+		})
+	}
+	ok(w, items, "")
+}
+
+func (p *Plugin) createSiteKey(w http.ResponseWriter, r *http.Request) {
+	siteID := chi.URLParam(r, "id")
+	var in struct {
+		KeyValue string `json:"keyValue"`
+		Remark   string `json:"remark"`
+		Priority int    `json:"priority"`
+	}
+	if !readBody(w, r, &in) || in.KeyValue == "" {
+		fail(w, 400, "keyValue 必填", domain.ErrValidation)
+		return
+	}
+	k := &domain.SiteKey{Id: newGUID(), SiteId: siteID, KeyValue: in.KeyValue, Priority: in.Priority,
+		IsEnabled: true, CreatedAt: domain.NowDbTime()}
+	if in.Remark != "" {
+		k.Remark = &in.Remark
+	}
+	if err := storage.Insert(r.Context(), p.d.Writer, k); err != nil {
+		fail(w, 500, err.Error(), domain.ErrInternal)
+		return
+	}
+	p.changed()
+	ok(w, map[string]any{"id": k.Id}, "已添加")
+}
+
+func (p *Plugin) updateSiteKey(w http.ResponseWriter, r *http.Request) {
+	siteID := chi.URLParam(r, "id")
+	keyID := chi.URLParam(r, "keyId")
+	var in struct {
+		KeyValue string `json:"keyValue"`
+		Remark   string `json:"remark"`
+		Priority int    `json:"priority"`
+		IsEnabled bool  `json:"isEnabled"`
+	}
+	if !readBody(w, r, &in) {
+		return
+	}
+	var k domain.SiteKey
+	found, _ := storage.QueryFirst(r.Context(), p.d.Reader, &k, `Id = ? AND SiteId = ?`, keyID, siteID)
+	if !found {
+		fail(w, 404, "密钥不存在", domain.ErrNotFound)
+		return
+	}
+	if in.KeyValue != "" {
+		k.KeyValue = in.KeyValue
+	}
+	if in.Remark != "" {
+		k.Remark = &in.Remark
+	}
+	k.Priority = in.Priority
+	k.IsEnabled = in.IsEnabled
+	if err := storage.Update(r.Context(), p.d.Writer, &k, `Id = ?`, keyID); err != nil {
+		fail(w, 500, err.Error(), domain.ErrInternal)
+		return
+	}
+	p.changed()
+	ok(w, nil, "已保存")
+}
+
+func (p *Plugin) deleteSiteKey(w http.ResponseWriter, r *http.Request) {
+	siteID := chi.URLParam(r, "id")
+	keyID := chi.URLParam(r, "keyId")
+	n, err := storage.Delete(r.Context(), p.d.Writer, &domain.SiteKey{}, `Id = ? AND SiteId = ?`, keyID, siteID)
+	if err != nil {
+		fail(w, 500, err.Error(), domain.ErrInternal)
+		return
+	}
+	if n == 0 {
+		fail(w, 404, "密钥不存在", domain.ErrNotFound)
+		return
+	}
+	p.changed()
+	ok(w, nil, "已删除")
+}
+
+func (p *Plugin) toggleSiteKey(w http.ResponseWriter, r *http.Request) {
+	siteID := chi.URLParam(r, "id")
+	keyID := chi.URLParam(r, "keyId")
+	var k domain.SiteKey
+	found, _ := storage.QueryFirst(r.Context(), p.d.Reader, &k, `Id = ? AND SiteId = ?`, keyID, siteID)
+	if !found {
+		fail(w, 404, "密钥不存在", domain.ErrNotFound)
+		return
+	}
+	k.IsEnabled = !k.IsEnabled
+	if err := storage.Update(r.Context(), p.d.Writer, &k, `Id = ?`, keyID); err != nil {
+		fail(w, 500, err.Error(), domain.ErrInternal)
+		return
+	}
+	p.changed()
+	ok(w, map[string]any{"isEnabled": k.IsEnabled}, "")
+}
+
+// ---- 站点额度（占位：Phase 8 sitequota 插件接入后返回真实数据） ----
+
+func (p *Plugin) quotaOverview(w http.ResponseWriter, r *http.Request) {
+	ok(w, []map[string]any{}, "")
+}
+
+func (p *Plugin) quotaRefresh(w http.ResponseWriter, r *http.Request) {
+	fail(w, http.StatusNotImplemented, "站点余额供应商将在 Phase 8 提供", "not_implemented")
+}
+
+func sortKeysByPriority(keys []domain.SiteKey) {
+	for i := 1; i < len(keys); i++ {
+		for j := i; j > 0 && keys[j].Priority < keys[j-1].Priority; j-- {
+			keys[j], keys[j-1] = keys[j-1], keys[j]
+		}
+	}
+}
+
+func deref(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}
+
+// ---- AccessKey 管理（/api/admin/access-keys） ----
+
+func (p *Plugin) mountAccessKeys(r chi.Router) {
+	r.Get("/", p.listAccessKeys)
+	r.Get("/{keyId}/plain", p.accessKeyPlain)
+	r.Post("/create", p.createAccessKey)
+	r.Post("/toggle/{keyId}", p.toggleAccessKey)
+	r.Post("/delete/{keyId}", p.deleteAccessKey)
+	r.Post("/update-routes/{keyId}", p.updateAccessKeyRoutes)
+}
+
+func (p *Plugin) listAccessKeys(w http.ResponseWriter, r *http.Request) {
+	var keys []domain.ProxyAccessKey
+	if err := storage.QueryAll(r.Context(), p.d.Reader, &keys, `1=1`); err != nil {
+		fail(w, 500, err.Error(), domain.ErrInternal)
+		return
+	}
+	items := make([]map[string]any, 0, len(keys))
+	for _, k := range keys {
+		items = append(items, map[string]any{
+			"id": k.Id, "keyName": k.KeyName, "maskedValue": k.MaskedValue,
+			"isEnabled": k.IsEnabled, "allowedRouteNames": parseRouteNames(k.AllowedRouteNames),
+		})
+	}
+	ok(w, items, "")
+}
+
+func parseRouteNames(jsonStr string) []string {
+	if strings.TrimSpace(jsonStr) == "" {
+		return []string{}
+	}
+	var arr []string
+	if json.Unmarshal([]byte(jsonStr), &arr) != nil {
+		return []string{}
+	}
+	if arr == nil {
+		arr = []string{}
+	}
+	return arr
+}
+
+func (p *Plugin) createAccessKey(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		KeyName          string   `json:"keyName"`
+		AllowedRouteNames []string `json:"allowedRouteNames"`
+	}
+	if !readBody(w, r, &in) || strings.TrimSpace(in.KeyName) == "" {
+		fail(w, 400, "keyName 必填", domain.ErrValidation)
+		return
+	}
+	plain := "sk-" + newGUID() + newGUID()[:8]
+	hash := metadata.AccessKeyHash(plain)
+	masked := plain[:7] + "***" + plain[len(plain)-4:]
+	routesJSON := ""
+	if len(in.AllowedRouteNames) > 0 {
+		b, _ := json.Marshal(in.AllowedRouteNames)
+		routesJSON = string(b)
+	}
+	k := &domain.ProxyAccessKey{Id: newGUID(), KeyName: in.KeyName, PlainKey: "",
+		AccessKeyHash: hash, MaskedValue: masked, IsEnabled: true, AllowedRouteNames: routesJSON}
+	if err := storage.Insert(r.Context(), p.d.Writer, k); err != nil {
+		fail(w, 500, err.Error(), domain.ErrInternal)
+		return
+	}
+	p.changed()
+	ok(w, map[string]any{"plainKey": plain}, "密钥已创建（明文仅此一次展示）") // 对齐 .NET：仅 plainKey，keyId 从列表取
+}
+
+// accessKeyPlain 明文不可恢复（启动迁移已清空 PlainKey；对齐 .NET 410 Gone）。
+func (p *Plugin) accessKeyPlain(w http.ResponseWriter, r *http.Request) {
+	fail(w, http.StatusGone, "明文密钥仅在创建时展示一次，服务端不保存可取回明文；请删除后重新创建", "plain_key_gone")
+}
+
+func (p *Plugin) toggleAccessKey(w http.ResponseWriter, r *http.Request) {
+	keyID := chi.URLParam(r, "keyId")
+	var k domain.ProxyAccessKey
+	found, _ := storage.QueryFirst(r.Context(), p.d.Reader, &k, `Id = ?`, keyID)
+	if !found {
+		fail(w, 404, "密钥不存在", domain.ErrNotFound)
+		return
+	}
+	k.IsEnabled = !k.IsEnabled
+	if err := storage.Update(r.Context(), p.d.Writer, &k, `Id = ?`, keyID); err != nil {
+		fail(w, 500, err.Error(), domain.ErrInternal)
+		return
+	}
+	p.changed()
+	ok(w, map[string]any{"isEnabled": k.IsEnabled}, "")
+}
+
+func (p *Plugin) deleteAccessKey(w http.ResponseWriter, r *http.Request) {
+	keyID := chi.URLParam(r, "keyId")
+	n, err := storage.Delete(r.Context(), p.d.Writer, &domain.ProxyAccessKey{}, `Id = ?`, keyID)
+	if err != nil {
+		fail(w, 500, err.Error(), domain.ErrInternal)
+		return
+	}
+	if n == 0 {
+		fail(w, 404, "密钥不存在", domain.ErrNotFound)
+		return
+	}
+	p.changed()
+	ok(w, nil, "已删除")
+}
+
+func (p *Plugin) updateAccessKeyRoutes(w http.ResponseWriter, r *http.Request) {
+	keyID := chi.URLParam(r, "keyId")
+	var in struct {
+		AllowedRouteNames []string `json:"allowedRouteNames"`
+	}
+	if !readBody(w, r, &in) {
+		return
+	}
+	var k domain.ProxyAccessKey
+	found, _ := storage.QueryFirst(r.Context(), p.d.Reader, &k, `Id = ?`, keyID)
+	if !found {
+		fail(w, 404, "密钥不存在", domain.ErrNotFound)
+		return
+	}
+	routesJSON := ""
+	if len(in.AllowedRouteNames) > 0 {
+		b, _ := json.Marshal(in.AllowedRouteNames)
+		routesJSON = string(b)
+	}
+	k.AllowedRouteNames = routesJSON
+	if err := storage.Update(r.Context(), p.d.Writer, &k, `Id = ?`, keyID); err != nil {
+		fail(w, 500, err.Error(), domain.ErrInternal)
+		return
+	}
+	p.changed()
+	ok(w, nil, "已更新")
+}
+
+// ---- 系统设置（/api/admin/system） ----
+
+func (p *Plugin) mountSystem(r chi.Router) {
+	r.Get("/settings", p.getSettings)
+	r.Put("/settings", p.putSettings)
+	r.Post("/clear-usage-logs", p.clearUsageLogs)
+}
+
+func (p *Plugin) getSettings(w http.ResponseWriter, r *http.Request) {
+	var s domain.SystemRuntimeSettings
+	found, err := storage.QueryFirst(r.Context(), p.d.Reader, &s, `Id = 1`)
+	if err != nil || !found {
+		fail(w, 500, "运行时设置缺失", domain.ErrInternal)
+		return
+	}
+	ok(w, s, "")
+}
+
+// putSettings 更新（JSON 名 oauth* 映射 Codex* 列——domain 标签已对齐）。
+func (p *Plugin) putSettings(w http.ResponseWriter, r *http.Request) {
+	var in domain.SystemRuntimeSettings
+	if !readBody(w, r, &in) {
+		return
+	}
+	var cur domain.SystemRuntimeSettings
+	found, _ := storage.QueryFirst(r.Context(), p.d.Reader, &cur, `Id = 1`)
+	if !found {
+		fail(w, 404, "运行时设置缺失", domain.ErrNotFound)
+		return
+	}
+	in.Id = 1
+	clampSettings(&in)
+	// 不可经 API 修改的字段保持原值
+	in.LastUsageLogPrunedAt = cur.LastUsageLogPrunedAt
+	in.LastUsageLogPrunedCount = cur.LastUsageLogPrunedCount
+	if err := storage.Update(r.Context(), p.d.Writer, &in, `Id = 1`); err != nil {
+		fail(w, 500, err.Error(), domain.ErrInternal)
+		return
+	}
+	// OAuth 总开关 ↔ 插件组同步（G2.4 双向契约；回调由宿主装配）
+	oauthChanged := cur.CodexFeaturesEnabled != in.CodexFeaturesEnabled
+	if oauthChanged && p.d.OnOAuthFeatureToggle != nil {
+		p.d.OnOAuthFeatureToggle(in.CodexFeaturesEnabled)
+	}
+	if p.d.Cache != nil {
+		p.d.Cache.Invalidate()
+	}
+	if p.d.Bus != nil {
+		p.d.Bus.Publish("metadata.changed", pluginsdk.MetadataChangedEvent{Domains: []string{"settings"}})
+	}
+	ok(w, nil, "已保存")
+}
+
+// clampSettings 数值钳制（对齐 .NET UpdateAsync 钳制范围）。
+func clampSettings(s *domain.SystemRuntimeSettings) {
+	clampInt := func(v, lo, hi int) int {
+		if v < lo {
+			return lo
+		}
+		if v > hi {
+			return hi
+		}
+		return v
+	}
+	s.ProxyRequestTimeoutSeconds = clampInt(s.ProxyRequestTimeoutSeconds, 5, 600)
+	s.ProxyStreamIdleTimeoutSeconds = clampInt(s.ProxyStreamIdleTimeoutSeconds, 10, 3600)
+	s.ProxyRetryCount = clampInt(s.ProxyRetryCount, 0, 10)
+	s.RateLimitRetryCount = clampInt(s.RateLimitRetryCount, 0, 5)
+	s.DetectionRequestTimeoutSeconds = clampInt(s.DetectionRequestTimeoutSeconds, 5, 600)
+	s.DetectionRetryCount = clampInt(s.DetectionRetryCount, 0, 5)
+	s.DetectionConcurrency = clampInt(s.DetectionConcurrency, 1, 32)
+	s.CircuitBreakerFailureThreshold = clampInt(s.CircuitBreakerFailureThreshold, 1, 100)
+	s.CircuitBreakerRecoveryMinutes = clampInt(s.CircuitBreakerRecoveryMinutes, 1, 120)
+	s.UsageLogRetentionDays = clampInt(s.UsageLogRetentionDays, 1, 365)
+	s.ConcurrencyMode = clampInt(s.ConcurrencyMode, 0, 1)
+	s.ConcurrencyQueueTimeoutSeconds = clampInt(s.ConcurrencyQueueTimeoutSeconds, 5, 3600)
+	s.CodexInspectionIntervalSeconds = clampInt(s.CodexInspectionIntervalSeconds, 30, 86400)
+	s.CodexQuotaMaxCacheHours = clampInt(s.CodexQuotaMaxCacheHours, 1, 168)
+	s.CodexAutoDisableThresholdPercent = clampInt(s.CodexAutoDisableThresholdPercent, 1, 100)
+}
+
+func (p *Plugin) clearUsageLogs(w http.ResponseWriter, r *http.Request) {
+	clearAll := r.URL.Query().Get("clearAll") == "true"
+	var in struct {
+		Source    string `json:"source"`
+		StartTime string `json:"startTime"`
+		EndTime   string `json:"endTime"`
+	}
+	_ = readBody(w, r, &in)
+	var q string
+	var args []any
+	if clearAll {
+		q = `1=1`
+	} else {
+		conds := []string{"1=1"}
+		if in.Source != "" {
+			conds = append(conds, `Source = ?`)
+			args = append(args, in.Source)
+		}
+		if in.StartTime != "" {
+			if t, err := domain.ParseDbTime(in.StartTime); err == nil {
+				conds = append(conds, `RequestedAt >= ?`)
+				args = append(args, t)
+			}
+		}
+		if in.EndTime != "" {
+			if t, err := domain.ParseDbTime(in.EndTime); err == nil {
+				conds = append(conds, `RequestedAt <= ?`)
+				args = append(args, t)
+			}
+		}
+		q = strings.Join(conds, " AND ")
+	}
+	res, err := p.d.Writer.ExecContext(r.Context(), `DELETE FROM ProxyUsageLogs WHERE `+q, args...)
+	if err != nil {
+		fail(w, 500, err.Error(), domain.ErrInternal)
+		return
+	}
+	n, _ := res.RowsAffected()
+	p.changed()
+	ok(w, map[string]any{"deletedCount": n}, "")
+}
+
+// ---- 看板（/api/admin/dashboard） ----
+
+func (p *Plugin) mountDashboard(r chi.Router) {
+	r.Get("/stats", p.dashboardStats)
+}
+
+func (p *Plugin) dashboardStats(w http.ResponseWriter, r *http.Request) {
+	count := func(q string, args ...any) int {
+		var n int
+		_ = p.d.Reader.QueryRowContext(r.Context(), q, args...).Scan(&n)
+		return n
+	}
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	base := scheme + "://" + r.Host
+	ok(w, map[string]any{
+		"siteCount":          count(`SELECT COUNT(*) FROM Sites WHERE IsEnabled = 1`),
+		"modelCount":         count(`SELECT COUNT(*) FROM ModelLibraryItems`),
+		"mappingCount":       count(`SELECT COUNT(*) FROM SiteModelMappings`),
+		"routeCount":         count(`SELECT COUNT(*) FROM ProxyRouteRules`),
+		"accessKeyCount":     count(`SELECT COUNT(*) FROM ProxyAccessKeys WHERE IsEnabled = 1`),
+		"detectionTaskCount": count(`SELECT COUNT(*) FROM DetectionTasks WHERE IsEnabled = 1`),
+		"coreBaseUrl":        base,
+		"coreStatusText":     "Web API 已就绪",
+		"coreSyncStatusText": "前后端直连",
+		"coreSyncDetailText": "当前 SPA 直接通过 REST API 管理后台数据",
+	}, "")
+}
+
+// newGUID 32 位小写 N 格式？—— 对齐 .NET Guid.NewGuid() "D" 格式（带连字符小写）。
+func newGUID() string {
+	var b [16]byte
+	for i := range b {
+		b[i] = guidRandByte()
+	}
+	// RFC 4122 v4 形态（.NET Guid.NewGuid 同样置版本位）
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	hexd := "0123456789abcdef"
+	out := make([]byte, 0, 36)
+	appendHex := func(src ...byte) {
+		for _, x := range src {
+			out = append(out, hexd[x>>4], hexd[x&0x0f])
+		}
+	}
+	appendHex(b[0], b[1], b[2], b[3])
+	out = append(out, '-')
+	appendHex(b[4], b[5])
+	out = append(out, '-')
+	appendHex(b[6], b[7])
+	out = append(out, '-')
+	appendHex(b[8], b[9])
+	out = append(out, '-')
+	appendHex(b[10], b[11], b[12], b[13], b[14], b[15])
+	return string(out)
+}

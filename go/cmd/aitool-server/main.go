@@ -19,9 +19,12 @@ import (
 	"github.com/kaixin1995/AITool/go/internal/config"
 	"github.com/kaixin1995/AITool/go/internal/crypto"
 	"github.com/kaixin1995/AITool/go/internal/kernel"
+	"github.com/kaixin1995/AITool/go/internal/metadata"
+	admincore "github.com/kaixin1995/AITool/go/plugins/admin/core"
 	"github.com/kaixin1995/AITool/go/internal/logging"
 	"github.com/kaixin1995/AITool/go/internal/metrics"
 	"github.com/kaixin1995/AITool/go/internal/web"
+	"github.com/kaixin1995/AITool/go/pkg/pluginsdk"
 	"github.com/kaixin1995/AITool/go/plugins/auth"
 	sqlite "github.com/kaixin1995/AITool/go/plugins/storage/sqlite"
 )
@@ -123,6 +126,24 @@ func main() {
 	authPlugin.Reader = backend.Reader()
 	if err := k.Register(authPlugin); err != nil {
 		logger.Error("宿主: 注册认证插件失败", "error", err)
+		os.Exit(1)
+	}
+	// 热路径元数据缓存 + 管理核心（G2.1/G2.4）
+	metaCache := metadata.NewCache(backend.Reader(), logger)
+	unsubMeta := k.Events().Subscribe([]string{"metadata.changed"}, func(ctx context.Context, evt pluginsdk.Event) error {
+		metaCache.Invalidate()
+		return nil
+	})
+	defer unsubMeta()
+	adminCore := admincore.New(admincore.Deps{
+		Reader: backend.Reader(), Writer: backend.Writer(), Cache: metaCache,
+		OnOAuthFeatureToggle: func(enabled bool) {
+			// OAuth 总开关 ↔ oauth-* 插件组启停（Phase 6 装配后生效）
+			logger.Info("开关同步: OAuth 总开关", "enabled", enabled)
+		},
+	})
+	if err := k.Register(adminCore); err != nil {
+		logger.Error("宿主: 注册管理核心失败", "error", err)
 		os.Exit(1)
 	}
 	if err := k.Register(sqlite.NewStoragePlugin(backend)); err != nil {
