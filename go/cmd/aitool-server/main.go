@@ -26,6 +26,8 @@ import (
 	"github.com/kaixin1995/AITool/go/internal/web"
 	"github.com/kaixin1995/AITool/go/pkg/pluginsdk"
 	"github.com/kaixin1995/AITool/go/plugins/auth"
+	coreproxy "github.com/kaixin1995/AITool/go/plugins/proxy/core"
+	"github.com/kaixin1995/AITool/go/plugins/proxy/inbound"
 	sqlite "github.com/kaixin1995/AITool/go/plugins/storage/sqlite"
 )
 
@@ -142,6 +144,18 @@ func main() {
 			logger.Info("开关同步: OAuth 总开关", "enabled", enabled)
 		},
 	})
+	// G3.6：OpenAI 入站 + 代理组件（熔断/并发/转发/遥测）
+	circuits := coreproxy.NewCircuitStore(0, 0)
+	limiter := coreproxy.NewConcurrencyLimiter()
+	forwarder := coreproxy.NewForwarder()
+	telemetry := coreproxy.NewUsageLogWriter(backend.Writer(), logger)
+	defer telemetry.Close()
+	inboundPlugin := inbound.New(inbound.Deps{Cache: metaCache, Circuits: circuits,
+		Concurrency: limiter, Forwarder: forwarder, Telemetry: telemetry})
+	if err := k.Register(inboundPlugin); err != nil {
+		logger.Error("宿主: 注册入站插件失败", "error", err)
+		os.Exit(1)
+	}
 	if err := k.Register(adminCore); err != nil {
 		logger.Error("宿主: 注册管理核心失败", "error", err)
 		os.Exit(1)

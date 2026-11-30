@@ -202,6 +202,18 @@ func (c *Cache) GetRuntimeSettings(ctx context.Context) (*domain.SystemRuntimeSe
 	return v.(*domain.SystemRuntimeSettings), nil
 }
 
+// IterateEnabledModels 遍历启用模型（/v1/models 展示）。
+func (c *Cache) IterateEnabledModels(ctx context.Context, fn func(m domain.ModelLibraryItem)) error {
+	var models []domain.ModelLibraryItem
+	if err := storage.QueryAll(ctx, c.reader, &models, `IsEnabled = 1`); err != nil {
+		return err
+	}
+	for _, m := range models {
+		fn(m)
+	}
+	return nil
+}
+
 // RouteEntryState 引用入口状态。
 func (c *Cache) RouteEntryState(ctx context.Context, entryName string) (domain.ProxyRouteEntry, bool, error) {
 	_, entries, err := c.buildRouteIndex(ctx)

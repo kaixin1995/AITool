@@ -337,6 +337,16 @@ func extractUsageFromMap(u map[string]any, protocolType string) (int64, int64, i
 	return input, cached, output
 }
 
+// ExtractUsageFromChunk 原始 SSE 块中的 usage 提取（流式扫描用）。
+func ExtractUsageFromChunk(chunk []byte, protocolType string) (int64, int64, int64, bool) {
+	for _, evt := range splitSSEEvents(string(chunk)) {
+		if in, cached, out, ok := extractUsageFromSSEPayload(strings.TrimSpace(evt), protocolType); ok {
+			return in, cached, out, true
+		}
+	}
+	return 0, 0, 0, false
+}
+
 // hasUsableResponse 可用性判定（对齐 .NET HasUsableResponse）。
 func hasUsableResponse(body []byte, protocolType string) bool {
 	if strings.TrimSpace(string(body)) == "" {

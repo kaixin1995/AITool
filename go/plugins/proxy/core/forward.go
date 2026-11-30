@@ -328,8 +328,15 @@ func (f *Forwarder) consumeStreaming(ctx context.Context, resp *http.Response, r
 	return res
 }
 
+// Send 暴露给入站流式直连（返回未读响应体，调用方负责关闭）。
+func (f *Forwarder) Send(ctx context.Context, req *ForwardRequest) (*http.Response, error) {
+	body, _ := prepareRequestBody(req)
+	return f.send(ctx, req, body, req.TargetAPIKey, req.EnableStreaming)
+}
+
 // send 构建并发送上游请求（认证头对齐 .NET BuildRequestMessage：Anthropic x-api-key
 // 默认 / bearer 模式切换；Gemini x-goog-api-key；其余 Bearer）。
+
 func (f *Forwarder) send(ctx context.Context, req *ForwardRequest, body []byte, apiKey string, streaming bool) (*http.Response, error) {
 	url := BuildUpstreamURL(req.TargetBaseURL, req.EndpointPathMode, req.TargetPath)
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
