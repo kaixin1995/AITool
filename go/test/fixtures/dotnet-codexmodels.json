@@ -1086,5 +1086,668 @@
    "userAgent": "Codex Desktop/0.153.3 (Windows 10.0.19045; x86_64) unknown (Codex Desktop; 26.818.61809)",
    "source": "fallback"
   }
+ },
+ {
+  "name": "codexperiod_isgeneral_five_hour",
+  "kind": "period_isgeneral",
+  "input": "five-hour",
+  "output": true
+ },
+ {
+  "name": "codexperiod_isgeneral_weekly",
+  "kind": "period_isgeneral",
+  "input": "weekly",
+  "output": true
+ },
+ {
+  "name": "codexperiod_isgeneral_monthly",
+  "kind": "period_isgeneral",
+  "input": "monthly",
+  "output": true
+ },
+ {
+  "name": "codexperiod_isgeneral_window_1",
+  "kind": "period_isgeneral",
+  "input": "window-1",
+  "output": true
+ },
+ {
+  "name": "codexperiod_isgeneral_window_2",
+  "kind": "period_isgeneral",
+  "input": "window-2",
+  "output": true
+ },
+ {
+  "name": "codexperiod_isgeneral_additional_0_five_hour",
+  "kind": "period_isgeneral",
+  "input": "additional-0-five-hour",
+  "output": false
+ },
+ {
+  "name": "codexperiod_isgeneral_code_review_five_hour",
+  "kind": "period_isgeneral",
+  "input": "code-review-five-hour",
+  "output": false
+ },
+ {
+  "name": "codexperiod_isgeneral_null",
+  "kind": "period_isgeneral",
+  "input": null,
+  "output": false
+ },
+ {
+  "name": "codexperiod_isgeneral_",
+  "kind": "period_isgeneral",
+  "input": "",
+  "output": false
+ },
+ {
+  "name": "codexperiod_links_two_fragments",
+  "kind": "period_links",
+  "input": [
+   {
+    "id": "10000000-0000-0000-0000-000000000001",
+    "accountId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+    "windowId": "five-hour",
+    "durationSeconds": 18000,
+    "startAt": 1799946000,
+    "resetAt": 1799964000,
+    "endAt": 1799964000,
+    "boundaryUncertain": false,
+    "firstObservedAt": 1799946060,
+    "lastObservedAt": 1799963970,
+    "usedPercent": 10
+   },
+   {
+    "id": "10000000-0000-0000-0000-000000000002",
+    "accountId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+    "windowId": "five-hour",
+    "durationSeconds": 18000,
+    "startAt": 1799964000,
+    "resetAt": 1799982000,
+    "endAt": 1799964600,
+    "boundaryUncertain": true,
+    "firstObservedAt": 1799964000,
+    "lastObservedAt": 1799964300,
+    "usedPercent": 0
+   },
+   {
+    "id": "10000000-0000-0000-0000-000000000003",
+    "accountId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+    "windowId": "five-hour",
+    "durationSeconds": 18000,
+    "startAt": 1799964600,
+    "resetAt": 1799982600,
+    "endAt": 1799965200,
+    "boundaryUncertain": true,
+    "firstObservedAt": 1799964600,
+    "lastObservedAt": 1799964900,
+    "usedPercent": 0
+   },
+   {
+    "id": "10000000-0000-0000-0000-000000000004",
+    "accountId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+    "windowId": "five-hour",
+    "durationSeconds": 18000,
+    "startAt": 1799965200,
+    "resetAt": 1799983200,
+    "endAt": null,
+    "boundaryUncertain": true,
+    "firstObservedAt": 1799965200,
+    "lastObservedAt": 1799965800,
+    "usedPercent": 5
+   }
+  ],
+  "output": {
+   "10000000-0000-0000-0000-000000000004": "10000000-0000-0000-0000-000000000001"
+  }
+ },
+ {
+  "name": "codexperiod_links_single_fragment",
+  "kind": "period_links",
+  "input": [
+   {
+    "id": "10000000-0000-0000-0000-000000000001",
+    "accountId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+    "windowId": "five-hour",
+    "durationSeconds": 18000,
+    "startAt": 1799946000,
+    "resetAt": 1799964000,
+    "endAt": 1799964000,
+    "boundaryUncertain": false,
+    "firstObservedAt": 1799946060,
+    "lastObservedAt": 1799963970,
+    "usedPercent": 10
+   },
+   {
+    "id": "10000000-0000-0000-0000-000000000003",
+    "accountId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+    "windowId": "five-hour",
+    "durationSeconds": 18000,
+    "startAt": 1799964600,
+    "resetAt": 1799982600,
+    "endAt": 1799965200,
+    "boundaryUncertain": true,
+    "firstObservedAt": 1799964600,
+    "lastObservedAt": 1799964900,
+    "usedPercent": 0
+   },
+   {
+    "id": "10000000-0000-0000-0000-000000000004",
+    "accountId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+    "windowId": "five-hour",
+    "durationSeconds": 18000,
+    "startAt": 1799965200,
+    "resetAt": 1799983200,
+    "endAt": null,
+    "boundaryUncertain": true,
+    "firstObservedAt": 1799965200,
+    "lastObservedAt": 1799965800,
+    "usedPercent": 5
+   }
+  ],
+  "output": {}
+ },
+ {
+  "name": "codexperiod_links_no_previous",
+  "kind": "period_links",
+  "input": [
+   {
+    "id": "10000000-0000-0000-0000-000000000002",
+    "accountId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+    "windowId": "five-hour",
+    "durationSeconds": 18000,
+    "startAt": 1799964000,
+    "resetAt": 1799982000,
+    "endAt": 1799964600,
+    "boundaryUncertain": true,
+    "firstObservedAt": 1799964000,
+    "lastObservedAt": 1799964300,
+    "usedPercent": 0
+   },
+   {
+    "id": "10000000-0000-0000-0000-000000000003",
+    "accountId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+    "windowId": "five-hour",
+    "durationSeconds": 18000,
+    "startAt": 1799964600,
+    "resetAt": 1799982600,
+    "endAt": 1799965200,
+    "boundaryUncertain": true,
+    "firstObservedAt": 1799964600,
+    "lastObservedAt": 1799964900,
+    "usedPercent": 0
+   },
+   {
+    "id": "10000000-0000-0000-0000-000000000004",
+    "accountId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+    "windowId": "five-hour",
+    "durationSeconds": 18000,
+    "startAt": 1799965200,
+    "resetAt": 1799983200,
+    "endAt": null,
+    "boundaryUncertain": true,
+    "firstObservedAt": 1799965200,
+    "lastObservedAt": 1799965800,
+    "usedPercent": 5
+   }
+  ],
+  "output": {}
+ },
+ {
+  "name": "codexperiod_links_prev_ended_early",
+  "kind": "period_links",
+  "input": [
+   {
+    "id": "10000000-0000-0000-0000-000000000001",
+    "accountId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+    "windowId": "five-hour",
+    "durationSeconds": 18000,
+    "startAt": 1799946000,
+    "resetAt": 1799964000,
+    "endAt": 1799963500,
+    "boundaryUncertain": false,
+    "firstObservedAt": 1799946060,
+    "lastObservedAt": 1799963470,
+    "usedPercent": 10
+   },
+   {
+    "id": "10000000-0000-0000-0000-000000000002",
+    "accountId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+    "windowId": "five-hour",
+    "durationSeconds": 18000,
+    "startAt": 1799964000,
+    "resetAt": 1799982000,
+    "endAt": 1799964600,
+    "boundaryUncertain": true,
+    "firstObservedAt": 1799964000,
+    "lastObservedAt": 1799964300,
+    "usedPercent": 0
+   },
+   {
+    "id": "10000000-0000-0000-0000-000000000003",
+    "accountId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+    "windowId": "five-hour",
+    "durationSeconds": 18000,
+    "startAt": 1799964600,
+    "resetAt": 1799982600,
+    "endAt": 1799965200,
+    "boundaryUncertain": true,
+    "firstObservedAt": 1799964600,
+    "lastObservedAt": 1799964900,
+    "usedPercent": 0
+   },
+   {
+    "id": "10000000-0000-0000-0000-000000000004",
+    "accountId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+    "windowId": "five-hour",
+    "durationSeconds": 18000,
+    "startAt": 1799965200,
+    "resetAt": 1799983200,
+    "endAt": null,
+    "boundaryUncertain": true,
+    "firstObservedAt": 1799965200,
+    "lastObservedAt": 1799965800,
+    "usedPercent": 5
+   }
+  ],
+  "output": {}
+ },
+ {
+  "name": "codexperiod_links_fragment_gap_too_large",
+  "kind": "period_links",
+  "input": [
+   {
+    "id": "10000000-0000-0000-0000-000000000001",
+    "accountId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+    "windowId": "five-hour",
+    "durationSeconds": 18000,
+    "startAt": 1799946000,
+    "resetAt": 1799964000,
+    "endAt": 1799964000,
+    "boundaryUncertain": false,
+    "firstObservedAt": 1799946060,
+    "lastObservedAt": 1799963970,
+    "usedPercent": 10
+   },
+   {
+    "id": "10000000-0000-0000-0000-000000000002",
+    "accountId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+    "windowId": "five-hour",
+    "durationSeconds": 18000,
+    "startAt": 1799964000,
+    "resetAt": 1799982000,
+    "endAt": 1799964600,
+    "boundaryUncertain": true,
+    "firstObservedAt": 1799964000,
+    "lastObservedAt": 1799964300,
+    "usedPercent": 0
+   },
+   {
+    "id": "10000000-0000-0000-0000-000000000003",
+    "accountId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+    "windowId": "five-hour",
+    "durationSeconds": 18000,
+    "startAt": 1799972600,
+    "resetAt": 1799990600,
+    "endAt": 1799973200,
+    "boundaryUncertain": true,
+    "firstObservedAt": 1799972600,
+    "lastObservedAt": 1799972900,
+    "usedPercent": 0
+   },
+   {
+    "id": "10000000-0000-0000-0000-000000000004",
+    "accountId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+    "windowId": "five-hour",
+    "durationSeconds": 18000,
+    "startAt": 1799973200,
+    "resetAt": 1799991200,
+    "endAt": null,
+    "boundaryUncertain": true,
+    "firstObservedAt": 1799973200,
+    "lastObservedAt": 1799973800,
+    "usedPercent": 5
+   }
+  ],
+  "output": {}
+ },
+ {
+  "name": "codexperiod_links_span_ge_duration",
+  "kind": "period_links",
+  "input": [
+   {
+    "id": "10000000-0000-0000-0000-000000000001",
+    "accountId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+    "windowId": "five-hour",
+    "durationSeconds": 18000,
+    "startAt": 1799946000,
+    "resetAt": 1799964000,
+    "endAt": 1799964000,
+    "boundaryUncertain": false,
+    "firstObservedAt": 1799946060,
+    "lastObservedAt": 1799963970,
+    "usedPercent": 10
+   },
+   {
+    "id": "10000000-0000-0000-0000-000000000011",
+    "accountId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+    "windowId": "five-hour",
+    "durationSeconds": 18000,
+    "startAt": 1799964000,
+    "resetAt": 1799982000,
+    "endAt": 1799971200,
+    "boundaryUncertain": true,
+    "firstObservedAt": 1799964000,
+    "lastObservedAt": 1799967600,
+    "usedPercent": 0
+   },
+   {
+    "id": "10000000-0000-0000-0000-000000000012",
+    "accountId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+    "windowId": "five-hour",
+    "durationSeconds": 18000,
+    "startAt": 1799971200,
+    "resetAt": 1799989200,
+    "endAt": 1799978400,
+    "boundaryUncertain": true,
+    "firstObservedAt": 1799971200,
+    "lastObservedAt": 1799974800,
+    "usedPercent": 0
+   },
+   {
+    "id": "10000000-0000-0000-0000-000000000013",
+    "accountId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+    "windowId": "five-hour",
+    "durationSeconds": 18000,
+    "startAt": 1799978400,
+    "resetAt": 1799996400,
+    "endAt": 1799985600,
+    "boundaryUncertain": true,
+    "firstObservedAt": 1799978400,
+    "lastObservedAt": 1799982000,
+    "usedPercent": 0
+   },
+   {
+    "id": "10000000-0000-0000-0000-000000000004",
+    "accountId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+    "windowId": "five-hour",
+    "durationSeconds": 18000,
+    "startAt": 1799985600,
+    "resetAt": 1800003600,
+    "endAt": null,
+    "boundaryUncertain": true,
+    "firstObservedAt": 1799985600,
+    "lastObservedAt": 1799986200,
+    "usedPercent": 5
+   }
+  ],
+  "output": {}
+ },
+ {
+  "name": "codexperiod_links_three_fragments",
+  "kind": "period_links",
+  "input": [
+   {
+    "id": "10000000-0000-0000-0000-000000000001",
+    "accountId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+    "windowId": "five-hour",
+    "durationSeconds": 18000,
+    "startAt": 1799946000,
+    "resetAt": 1799964000,
+    "endAt": 1799964000,
+    "boundaryUncertain": false,
+    "firstObservedAt": 1799946060,
+    "lastObservedAt": 1799963970,
+    "usedPercent": 10
+   },
+   {
+    "id": "10000000-0000-0000-0000-000000000021",
+    "accountId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+    "windowId": "five-hour",
+    "durationSeconds": 18000,
+    "startAt": 1799964000,
+    "resetAt": 1799982000,
+    "endAt": 1799967000,
+    "boundaryUncertain": true,
+    "firstObservedAt": 1799964000,
+    "lastObservedAt": 1799965500,
+    "usedPercent": 0
+   },
+   {
+    "id": "10000000-0000-0000-0000-000000000022",
+    "accountId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+    "windowId": "five-hour",
+    "durationSeconds": 18000,
+    "startAt": 1799967000,
+    "resetAt": 1799985000,
+    "endAt": 1799970000,
+    "boundaryUncertain": true,
+    "firstObservedAt": 1799967000,
+    "lastObservedAt": 1799968500,
+    "usedPercent": 0
+   },
+   {
+    "id": "10000000-0000-0000-0000-000000000023",
+    "accountId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+    "windowId": "five-hour",
+    "durationSeconds": 18000,
+    "startAt": 1799970000,
+    "resetAt": 1799988000,
+    "endAt": 1799973000,
+    "boundaryUncertain": true,
+    "firstObservedAt": 1799970000,
+    "lastObservedAt": 1799971500,
+    "usedPercent": 0
+   },
+   {
+    "id": "10000000-0000-0000-0000-000000000024",
+    "accountId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+    "windowId": "five-hour",
+    "durationSeconds": 18000,
+    "startAt": 1799973000,
+    "resetAt": 1799991000,
+    "endAt": null,
+    "boundaryUncertain": true,
+    "firstObservedAt": 1799973000,
+    "lastObservedAt": 1799973600,
+    "usedPercent": 5
+   }
+  ],
+  "output": {
+   "10000000-0000-0000-0000-000000000024": "10000000-0000-0000-0000-000000000001"
+  }
+ },
+ {
+  "name": "codexperiod_links_fragment_not_idle",
+  "kind": "period_links",
+  "input": [
+   {
+    "id": "10000000-0000-0000-0000-000000000001",
+    "accountId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+    "windowId": "five-hour",
+    "durationSeconds": 18000,
+    "startAt": 1799946000,
+    "resetAt": 1799964000,
+    "endAt": 1799964000,
+    "boundaryUncertain": false,
+    "firstObservedAt": 1799946060,
+    "lastObservedAt": 1799963970,
+    "usedPercent": 10
+   },
+   {
+    "id": "10000000-0000-0000-0000-000000000002",
+    "accountId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+    "windowId": "five-hour",
+    "durationSeconds": 18000,
+    "startAt": 1799964000,
+    "resetAt": 1799982000,
+    "endAt": 1799964600,
+    "boundaryUncertain": true,
+    "firstObservedAt": 1799964000,
+    "lastObservedAt": 1799964300,
+    "usedPercent": 3
+   },
+   {
+    "id": "10000000-0000-0000-0000-000000000003",
+    "accountId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+    "windowId": "five-hour",
+    "durationSeconds": 18000,
+    "startAt": 1799964600,
+    "resetAt": 1799982600,
+    "endAt": 1799965200,
+    "boundaryUncertain": true,
+    "firstObservedAt": 1799964600,
+    "lastObservedAt": 1799964900,
+    "usedPercent": 0
+   },
+   {
+    "id": "10000000-0000-0000-0000-000000000004",
+    "accountId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+    "windowId": "five-hour",
+    "durationSeconds": 18000,
+    "startAt": 1799965200,
+    "resetAt": 1799983200,
+    "endAt": null,
+    "boundaryUncertain": true,
+    "firstObservedAt": 1799965200,
+    "lastObservedAt": 1799965800,
+    "usedPercent": 5
+   }
+  ],
+  "output": {}
+ },
+ {
+  "name": "codexperiod_links_current_not_sliding",
+  "kind": "period_links",
+  "input": [
+   {
+    "id": "10000000-0000-0000-0000-000000000001",
+    "accountId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+    "windowId": "five-hour",
+    "durationSeconds": 18000,
+    "startAt": 1799946000,
+    "resetAt": 1799964000,
+    "endAt": 1799964000,
+    "boundaryUncertain": false,
+    "firstObservedAt": 1799946060,
+    "lastObservedAt": 1799963970,
+    "usedPercent": 10
+   },
+   {
+    "id": "10000000-0000-0000-0000-000000000002",
+    "accountId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+    "windowId": "five-hour",
+    "durationSeconds": 18000,
+    "startAt": 1799964000,
+    "resetAt": 1799982000,
+    "endAt": 1799964600,
+    "boundaryUncertain": true,
+    "firstObservedAt": 1799964000,
+    "lastObservedAt": 1799964300,
+    "usedPercent": 0
+   },
+   {
+    "id": "10000000-0000-0000-0000-000000000003",
+    "accountId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+    "windowId": "five-hour",
+    "durationSeconds": 18000,
+    "startAt": 1799964600,
+    "resetAt": 1799982600,
+    "endAt": 1799965200,
+    "boundaryUncertain": true,
+    "firstObservedAt": 1799964600,
+    "lastObservedAt": 1799964900,
+    "usedPercent": 0
+   },
+   {
+    "id": "10000000-0000-0000-0000-000000000004",
+    "accountId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+    "windowId": "five-hour",
+    "durationSeconds": 18000,
+    "startAt": 1799965200,
+    "resetAt": 1799983200,
+    "endAt": null,
+    "boundaryUncertain": false,
+    "firstObservedAt": 1799965200,
+    "lastObservedAt": 1799965800,
+    "usedPercent": 5
+   }
+  ],
+  "output": {}
+ },
+ {
+  "name": "codexperiod_links_other_account",
+  "kind": "period_links",
+  "input": [
+   {
+    "id": "10000000-0000-0000-0000-000000000001",
+    "accountId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+    "windowId": "five-hour",
+    "durationSeconds": 18000,
+    "startAt": 1799946000,
+    "resetAt": 1799964000,
+    "endAt": 1799964000,
+    "boundaryUncertain": false,
+    "firstObservedAt": 1799946060,
+    "lastObservedAt": 1799963970,
+    "usedPercent": 10
+   },
+   {
+    "id": "10000000-0000-0000-0000-000000000002",
+    "accountId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+    "windowId": "five-hour",
+    "durationSeconds": 18000,
+    "startAt": 1799964000,
+    "resetAt": 1799982000,
+    "endAt": 1799964600,
+    "boundaryUncertain": true,
+    "firstObservedAt": 1799964000,
+    "lastObservedAt": 1799964300,
+    "usedPercent": 0
+   },
+   {
+    "id": "10000000-0000-0000-0000-000000000003",
+    "accountId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+    "windowId": "five-hour",
+    "durationSeconds": 18000,
+    "startAt": 1799964600,
+    "resetAt": 1799982600,
+    "endAt": 1799965200,
+    "boundaryUncertain": true,
+    "firstObservedAt": 1799964600,
+    "lastObservedAt": 1799964900,
+    "usedPercent": 0
+   },
+   {
+    "id": "10000000-0000-0000-0000-000000000004",
+    "accountId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+    "windowId": "five-hour",
+    "durationSeconds": 18000,
+    "startAt": 1799965200,
+    "resetAt": 1799983200,
+    "endAt": null,
+    "boundaryUncertain": true,
+    "firstObservedAt": 1799965200,
+    "lastObservedAt": 1799965800,
+    "usedPercent": 5
+   },
+   {
+    "id": "10000000-0000-0000-0000-000000000005",
+    "accountId": "cccccccc-cccc-cccc-cccc-cccccccccccc",
+    "windowId": "five-hour",
+    "durationSeconds": 18000,
+    "startAt": 1799965200,
+    "resetAt": 1799983200,
+    "endAt": null,
+    "boundaryUncertain": true,
+    "firstObservedAt": 1799965200,
+    "lastObservedAt": 1799965800,
+    "usedPercent": 5
+   }
+  ],
+  "output": {
+   "10000000-0000-0000-0000-000000000004": "10000000-0000-0000-0000-000000000001"
+  }
  }
 ]

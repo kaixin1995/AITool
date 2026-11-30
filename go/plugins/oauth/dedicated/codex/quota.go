@@ -60,6 +60,8 @@ type QuotaService struct {
 	Invalidate func()
 	// AutoDisableDisabled 关闭自动禁用（测试/运维用）。
 	AutoDisableDisabled bool
+	// Pricing 额度周期成本估算用的定价服务（nil = 不估算成本）。
+	Pricing PeriodPricing
 
 	mu    sync.Mutex
 	cache map[string]quotaCacheEntry
@@ -193,6 +195,14 @@ func (s *QuotaService) persist(ctx context.Context, account *domain.CodexAccount
 		info.RawJSON, domain.FormatDbTime(checkedAt), account.Id); err != nil {
 		s.warn("Persist codex quota result failed for account", "accountId", account.Id, "error", err)
 		return
+	}
+	// 额度周期观察：失败只告警不影响额度结果；取消照常上抛（对齐 .NET catch 过滤）。
+	if err := ObserveQuotaPeriods(ctx, s.Writer, account.Id, account.LinkedSiteId, info, checkedAt, s.Pricing); err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			s.warn("Codex quota period observation canceled", "accountId", account.Id, "error", err)
+		} else {
+			s.warn("保存 Codex 额度周期失败", "accountId", account.Id, "error", err)
+		}
 	}
 	// 额度快照已变更，失效账号列表缓存，避免巡检读到旧 LastQuotaCheckedAt 导致缓存策略误判。
 	s.invalidate()

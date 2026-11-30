@@ -17,7 +17,9 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/kaixin1995/AITool/go/internal/domain"
 	"github.com/kaixin1995/AITool/go/internal/headerprofile"
 )
 
@@ -50,13 +52,13 @@ func TestGoldenCodexModels(t *testing.T) {
 	var fixtures []modelsFixture
 	for _, fx := range all {
 		// Kind 形如 catalog_plan / catalog_refresh / models_fetch / codexversion（前缀在 Name 上）。
-		if strings.HasPrefix(fx.Kind, "catalog_") || strings.HasPrefix(fx.Kind, "models_") || fx.Kind == "codexversion" {
+		if strings.HasPrefix(fx.Kind, "catalog_") || strings.HasPrefix(fx.Kind, "models_") || fx.Kind == "codexversion" || strings.HasPrefix(fx.Kind, "period_") {
 			fixtures = append(fixtures, fx)
 		}
 	}
 	// 样本数硬断言：过滤条件写错会静默少测（曾按 Kind 的 codex 前缀过滤只命中 13 个）。
-	if len(fixtures) != 48 {
-		t.Fatalf("样本数不符: 期望 48，实际 %d", len(fixtures))
+	if len(fixtures) != 67 {
+		t.Fatalf("样本数不符: 期望 67，实际 %d", len(fixtures))
 	}
 
 	// ---- 目录：独立 state，跨样本共享（模拟进程级 SharedState）；双源由 path 区分 ----
@@ -166,6 +168,36 @@ func TestGoldenCodexModels(t *testing.T) {
 				assertEqJSON(t, fx.Output, map[string]any{
 					"clientVersion": info.ClientVersion, "userAgent": info.UserAgent, "source": info.Source,
 				})
+
+			case "period_isgeneral":
+				var id *string
+				mustJSON(t, fx.Input, &id)
+				assertEqJSON(t, fx.Output, IsGeneralWindow(derefString(id)))
+			case "period_links":
+				var in []struct {
+					Id, AccountId, WindowId         string
+					DurationSeconds                 float64
+					StartAt, ResetAt                int64
+					EndAt                           *int64
+					BoundaryUncertain               bool
+					FirstObservedAt, LastObservedAt int64
+					UsedPercent                     *float64
+				}
+				mustJSON(t, fx.Input, &in)
+				periods := make([]domain.CodexQuotaPeriod, 0, len(in))
+				for _, r := range in {
+					p := domain.CodexQuotaPeriod{
+						Id: r.Id, AccountId: r.AccountId, SiteId: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", WindowId: r.WindowId,
+						DurationSeconds: r.DurationSeconds, StartAt: domain.NewDbTime(time.Unix(r.StartAt, 0)), ResetAt: domain.NewDbTime(time.Unix(r.ResetAt, 0)),
+						BoundaryUncertain: r.BoundaryUncertain, FirstObservedAt: domain.NewDbTime(time.Unix(r.FirstObservedAt, 0)),
+						LastObservedAt: domain.NewDbTime(time.Unix(r.LastObservedAt, 0)), UsedPercent: r.UsedPercent,
+					}
+					if r.EndAt != nil {
+						p.EndAt = dbTimePtr(time.Unix(*r.EndAt, 0))
+					}
+					periods = append(periods, p)
+				}
+				assertEqJSON(t, fx.Output, PreviousPeriodLinks(periods))
 
 			default:
 				t.Fatalf("未知类型 %s", fx.Kind)
