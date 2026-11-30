@@ -503,9 +503,7 @@ public sealed class ProxyDiagnosticService : IProxyDiagnosticService
         var fileName = $"fail_{DateTime.Now:yyyyMMdd_HHmmssfff}_{safeRoute}_{safeModel}_{context.RequestId:N}.json";
         var fullPath = Path.Combine(baseDir, fileName);
 
-        var modeLabel = string.Equals(context.ForwardingMode, "direct", StringComparison.OrdinalIgnoreCase)
-            ? "直接透传 (direct)"
-            : "兼容转换 (bridge)";
+        var modeLabel = FormatForwardingMode(context.ForwardingMode);
 
         // 转储构建/写盘整体在线程池执行：开发者功能未开启时跳过（与查看端点的门控对齐，生产不落盘）。
         _ = Task.Run(async () =>
@@ -639,9 +637,7 @@ public sealed class ProxyDiagnosticService : IProxyDiagnosticService
         var fileName = $"sample_success_{DateTime.Now:yyyyMMdd_HHmmssfff}_{safeRoute}_{safeModel}_{context.RequestId:N}.json";
         var fullPath = Path.Combine(baseDir, fileName);
 
-        var modeLabel = string.Equals(context.ForwardingMode, "direct", StringComparison.OrdinalIgnoreCase)
-            ? "直接透传 (direct)"
-            : "兼容转换 (bridge)";
+        var modeLabel = FormatForwardingMode(context.ForwardingMode);
 
         ThreadPool.QueueUserWorkItem(_ =>
         {
@@ -811,6 +807,14 @@ public sealed class ProxyDiagnosticService : IProxyDiagnosticService
         if (token.Length <= 8) return "***";
         return $"{token[..Math.Min(6, token.Length)]}...{token[^Math.Min(4, token.Length)..]}";
     }
+
+    /// <summary>空值表示尚未决定转发方式（如网关校验拒绝），不得误标为兼容转换。</summary>
+    private static string FormatForwardingMode(string? forwardingMode) => forwardingMode?.Trim().ToLowerInvariant() switch
+    {
+        "direct" => "直接透传 (direct)",
+        "bridge" => "兼容转换 (bridge)",
+        _ => "未转发 (not forwarded)"
+    };
 
     private static string SanitizeForFileName(string name)
     {

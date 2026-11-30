@@ -99,6 +99,29 @@ public sealed class UpstreamReferenceOwnerTests : IDisposable
         error.Diagnostic.Should().Contain("input[0]").And.Contain("custom_tool_call_output").And.NotContain("secret-value");
     }
 
+    [Fact]
+    public async Task Codex_namespaced_function_call_output_is_inline_without_call_id()
+    {
+        // Codex 0.171 alpha namespace tools: function_call_output correlates by name (+namespace), no call_id.
+        (await Guard().ResolveRequestAsync("client-a", """{"input":[{"type":"function_call_output","id":"fco_1","name":"codex_apps_open_page","namespace":"agent","output":"{\"page_id\":null}"}]}"""))
+            .Should().BeNull();
+        // call_id remains a valid correlation key, alone or mixed with namespace fields.
+        (await Guard().ResolveRequestAsync("client-a", """{"input":[{"type":"function_call_output","id":"fco_1","call_id":"call_1","output":"done"}]}"""))
+            .Should().BeNull();
+        (await Guard().ResolveRequestAsync("client-a", """{"input":[{"type":"function_call_output","id":"fco_1","call_id":"call_1","name":"exec","namespace":"agent","output":"done"}]}"""))
+            .Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData("{\"type\":\"function_call_output\",\"id\":\"fco_1\",\"name\":\"exec\",\"namespace\":\"agent\"}")] // no output payload
+    [InlineData("{\"type\":\"function_call_output\",\"id\":\"fco_1\",\"output\":\"done\"}")] // no correlation key
+    [InlineData("{\"type\":\"function_call_output\",\"id\":\"fco_1\",\"name\":\"exec\",\"output\":\"done\",\"unknown\":\"secret-value\"}")]
+    [InlineData("{\"type\":\"function_call_output\",\"id\":\"fco_1\",\"namespace\":42,\"output\":\"done\"}")]
+    public async Task Namespaced_function_call_output_still_requires_payload_and_known_fields(string item)
+    {
+        await Fails(() => Guard().ResolveRequestAsync("client-a", "{\"input\":[" + item + "]}"), "invalid_reference_shape");
+    }
+
     [Theory]
     [InlineData("{\"type\":\"reasoning\",\"id\":\"rs_1\",\"summary\":[]}")]
     [InlineData("{\"type\":\"reasoning\",\"id\":\"rs_1\",\"summary\":[{\"type\":\"summary_text\",\"text\":\"hmm\"}],\"encrypted_content\":\"opaque-content\"}")]

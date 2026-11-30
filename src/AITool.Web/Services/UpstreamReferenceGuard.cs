@@ -189,8 +189,10 @@ public sealed class UpstreamReferenceGuard(IUpstreamReferenceOwnerStore store) :
                 && OptionalBoolean(item, "end_turn"),
             "function_call" => HasOnly(item, "type", "id", "call_id", "name", "namespace", "arguments", "status")
                 && OptionalString(item, "namespace") && HasString(item, "call_id") && HasString(item, "name") && HasString(item, "arguments", allowEmpty: true),
-            "function_call_output" => HasOnly(item, "type", "id", "call_id", "output", "status")
-                && HasString(item, "call_id") && HasTextOrContent(item, "output"),
+            // Codex 0.171 alpha namespace tools correlate outputs by name (+namespace) instead of call_id.
+            "function_call_output" => HasOnly(item, "type", "id", "call_id", "name", "namespace", "output", "status")
+                && (HasString(item, "call_id") || (HasString(item, "name") && OptionalString(item, "namespace")))
+                && HasTextOrContent(item, "output"),
             "custom_tool_call" => HasOnly(item, "type", "id", "call_id", "name", "namespace", "input", "status")
                 && OptionalString(item, "namespace") && HasString(item, "call_id") && HasString(item, "name") && HasString(item, "input", allowEmpty: true),
             "custom_tool_call_output" => HasOnly(item, "type", "id", "call_id", "name", "output", "status")
