@@ -94,8 +94,12 @@ func TestGoldenResponses(t *testing.T) {
 				wantAll := strings.Join(fx.Outputs, "")
 				compareStreamEvents(t, wantAll, gotAll)
 			case "resp_stream_agg":
-				// Responses SSE 聚合 → Chat chunks 聚合（G4.3 后续实现）
-				t.Skip("流式聚合待 G4.3 后续实现")
+				// Responses SSE 聚合 → Chat chunks 聚合
+				got := ConvertResponsesStreamingToChat(fx.Input, fx.Model, fx.InTokens, fx.Cached, fx.OutTokens, nil)
+				if strings.TrimSpace(got) == "" && strings.TrimSpace(fx.Output) != "" {
+					t.Fatalf("流式聚合返回空")
+				}
+				compareStreamEvents(t, fx.Output, got)
 			}
 		})
 	}
@@ -208,19 +212,6 @@ func deepEq(a, b any) bool {
 	}
 	return a == b
 }
-
-// ConvertResponsesStreamingToChat Go 占位（G4.3 流式聚合方向）。
-func ConvertResponsesStreamingToChat(body []byte, model string, in, cached, out int64) ([]byte, error) {
-	// Phase 4 后续迭代：逐 SSE 事件解析→Chat chunk 聚合
-	return nil, errNotImpl
-}
-
-var errNotImpl = errNotImplemented{}
-
-type errNotImplemented struct{}
-
-func (errNotImplemented) Error() string { return "responses: 流式聚合待实现" }
-
 
 func normalizeModel(s string) {
 	var v any
