@@ -1,0 +1,292 @@
+[
+  {
+    "name": "o2a_req_simple",
+    "kind": "req",
+    "client": "OpenAI",
+    "target": "Anthropic",
+    "model": "claude-x",
+    "streaming": false,
+    "input": "{\u0022model\u0022:\u0022gpt-4o\u0022,\u0022messages\u0022:[{\u0022role\u0022:\u0022user\u0022,\u0022content\u0022:\u0022\u4F60\u597D\u0022}],\u0022max_tokens\u0022:100}",
+    "output": "{\u0022model\u0022:\u0022claude-x\u0022,\u0022messages\u0022:[{\u0022role\u0022:\u0022user\u0022,\u0022content\u0022:\u0022\\u4F60\\u597D\u0022}],\u0022stream\u0022:false,\u0022max_tokens\u0022:100}"
+  },
+  {
+    "name": "o2a_req_system_merge",
+    "kind": "req",
+    "client": "OpenAI",
+    "target": "Anthropic",
+    "model": "claude-x",
+    "streaming": false,
+    "input": "{\u0022model\u0022:\u0022g\u0022,\u0022messages\u0022:[{\u0022role\u0022:\u0022system\u0022,\u0022content\u0022:\u0022\u4F60\u662F\u52A9\u624B\u0022},{\u0022role\u0022:\u0022user\u0022,\u0022content\u0022:\u0022hi\u0022},{\u0022role\u0022:\u0022system\u0022,\u0022content\u0022:\u0022\u8865\u5145\u89C4\u5219\u0022}]}",
+    "output": "{\u0022model\u0022:\u0022claude-x\u0022,\u0022messages\u0022:[{\u0022role\u0022:\u0022user\u0022,\u0022content\u0022:\u0022hi\u0022}],\u0022stream\u0022:false,\u0022max_tokens\u0022:8192,\u0022system\u0022:[{\u0022type\u0022:\u0022text\u0022,\u0022text\u0022:\u0022\\u4F60\\u662F\\u52A9\\u624B\u0022},{\u0022type\u0022:\u0022text\u0022,\u0022text\u0022:\u0022\\u8865\\u5145\\u89C4\\u5219\u0022}]}"
+  },
+  {
+    "name": "o2a_req_tools",
+    "kind": "req",
+    "client": "OpenAI",
+    "target": "Anthropic",
+    "model": "claude-x",
+    "streaming": false,
+    "input": "{\u0022model\u0022:\u0022g\u0022,\u0022messages\u0022:[{\u0022role\u0022:\u0022user\u0022,\u0022content\u0022:\u0022\u5929\u6C14\u5982\u4F55\u0022},{\u0022role\u0022:\u0022assistant\u0022,\u0022tool_calls\u0022:[{\u0022id\u0022:\u0022call_1\u0022,\u0022type\u0022:\u0022function\u0022,\u0022function\u0022:{\u0022name\u0022:\u0022get_weather\u0022,\u0022arguments\u0022:\u0022{\\\u0022city\\\u0022:\\\u0022\u5317\u4EAC\\\u0022}\u0022}}]},{\u0022role\u0022:\u0022tool\u0022,\u0022tool_call_id\u0022:\u0022call_1\u0022,\u0022content\u0022:\u0022\u6674\u5929 25 \u5EA6\u0022}],\u0022tools\u0022:[{\u0022type\u0022:\u0022function\u0022,\u0022function\u0022:{\u0022name\u0022:\u0022get_weather\u0022,\u0022description\u0022:\u0022\u67E5\u5929\u6C14\u0022,\u0022parameters\u0022:{\u0022type\u0022:\u0022object\u0022,\u0022properties\u0022:{\u0022city\u0022:{\u0022type\u0022:\u0022string\u0022}}}}}],\u0022tool_choice\u0022:\u0022auto\u0022}",
+    "output": "{\u0022model\u0022:\u0022claude-x\u0022,\u0022messages\u0022:[{\u0022role\u0022:\u0022user\u0022,\u0022content\u0022:\u0022\\u5929\\u6C14\\u5982\\u4F55\u0022},{\u0022role\u0022:\u0022assistant\u0022,\u0022content\u0022:[{\u0022type\u0022:\u0022tool_use\u0022,\u0022id\u0022:\u0022call_1\u0022,\u0022name\u0022:\u0022get_weather\u0022,\u0022input\u0022:{\u0022city\u0022:\u0022\\u5317\\u4EAC\u0022}}]},{\u0022role\u0022:\u0022user\u0022,\u0022content\u0022:[{\u0022type\u0022:\u0022tool_result\u0022,\u0022tool_use_id\u0022:\u0022call_1\u0022,\u0022content\u0022:\u0022\\u6674\\u5929 25 \\u5EA6\u0022}]}],\u0022stream\u0022:false,\u0022max_tokens\u0022:8192,\u0022tools\u0022:[{\u0022name\u0022:\u0022get_weather\u0022,\u0022description\u0022:\u0022\\u67E5\\u5929\\u6C14\u0022,\u0022input_schema\u0022:{\u0022type\u0022:\u0022object\u0022,\u0022properties\u0022:{\u0022city\u0022:{\u0022type\u0022:\u0022string\u0022}}}}],\u0022tool_choice\u0022:{\u0022type\u0022:\u0022auto\u0022}}"
+  },
+  {
+    "name": "o2a_req_image_dataurl",
+    "kind": "req",
+    "client": "OpenAI",
+    "target": "Anthropic",
+    "model": "claude-x",
+    "streaming": false,
+    "input": "{\u0022model\u0022:\u0022g\u0022,\u0022messages\u0022:[{\u0022role\u0022:\u0022user\u0022,\u0022content\u0022:[{\u0022type\u0022:\u0022text\u0022,\u0022text\u0022:\u0022\u770B\u56FE\u0022},{\u0022type\u0022:\u0022image_url\u0022,\u0022image_url\u0022:{\u0022url\u0022:\u0022data:image/png;base64,AAAA\u0022}}]}]}",
+    "output": "{\u0022model\u0022:\u0022claude-x\u0022,\u0022messages\u0022:[{\u0022role\u0022:\u0022user\u0022,\u0022content\u0022:[{\u0022type\u0022:\u0022text\u0022,\u0022text\u0022:\u0022\\u770B\\u56FE\u0022},{\u0022type\u0022:\u0022image\u0022,\u0022source\u0022:{\u0022type\u0022:\u0022base64\u0022,\u0022media_type\u0022:\u0022image/png\u0022,\u0022data\u0022:\u0022AAAA\u0022}}]}],\u0022stream\u0022:false,\u0022max_tokens\u0022:8192}"
+  },
+  {
+    "name": "o2a_req_reasoning_high",
+    "kind": "req",
+    "client": "OpenAI",
+    "target": "Anthropic",
+    "model": "claude-x",
+    "streaming": false,
+    "input": "{\u0022model\u0022:\u0022g\u0022,\u0022messages\u0022:[{\u0022role\u0022:\u0022user\u0022,\u0022content\u0022:\u0022deep\u0022}],\u0022reasoning_effort\u0022:\u0022high\u0022}",
+    "output": "{\u0022model\u0022:\u0022claude-x\u0022,\u0022messages\u0022:[{\u0022role\u0022:\u0022user\u0022,\u0022content\u0022:\u0022deep\u0022}],\u0022stream\u0022:false,\u0022max_tokens\u0022:8192,\u0022thinking\u0022:{\u0022type\u0022:\u0022enabled\u0022,\u0022budget_tokens\u0022:4096}}"
+  },
+  {
+    "name": "o2a_req_stop_string",
+    "kind": "req",
+    "client": "OpenAI",
+    "target": "Anthropic",
+    "model": "claude-x",
+    "streaming": false,
+    "input": "{\u0022model\u0022:\u0022g\u0022,\u0022messages\u0022:[{\u0022role\u0022:\u0022user\u0022,\u0022content\u0022:\u0022x\u0022}],\u0022stop\u0022:\u0022END\u0022}",
+    "output": "{\u0022model\u0022:\u0022claude-x\u0022,\u0022messages\u0022:[{\u0022role\u0022:\u0022user\u0022,\u0022content\u0022:\u0022x\u0022}],\u0022stream\u0022:false,\u0022max_tokens\u0022:8192,\u0022stop_sequences\u0022:[\u0022END\u0022]}"
+  },
+  {
+    "name": "a2o_req_simple",
+    "kind": "req",
+    "client": "Anthropic",
+    "target": "OpenAI",
+    "model": "gpt-x",
+    "streaming": false,
+    "input": "{\u0022model\u0022:\u0022c\u0022,\u0022system\u0022:\u0022\u4F60\u662F\u52A9\u624B\u0022,\u0022max_tokens\u0022:500,\u0022messages\u0022:[{\u0022role\u0022:\u0022user\u0022,\u0022content\u0022:\u0022\u4F60\u597D\u0022}],\u0022temperature\u0022:0.5}",
+    "output": "{\u0022model\u0022:\u0022gpt-x\u0022,\u0022messages\u0022:[{\u0022role\u0022:\u0022system\u0022,\u0022content\u0022:\u0022\\\\u4F60\\\\u662F\\\\u52A9\\\\u624B\u0022},{\u0022role\u0022:\u0022user\u0022,\u0022content\u0022:\u0022\\u4F60\\u597D\u0022}],\u0022stream\u0022:false,\u0022max_tokens\u0022:500,\u0022temperature\u0022:0.5}"
+  },
+  {
+    "name": "a2o_req_tools",
+    "kind": "req",
+    "client": "Anthropic",
+    "target": "OpenAI",
+    "model": "gpt-x",
+    "streaming": false,
+    "input": "{\u0022model\u0022:\u0022c\u0022,\u0022max_tokens\u0022:1000,\u0022messages\u0022:[{\u0022role\u0022:\u0022user\u0022,\u0022content\u0022:\u0022\u5929\u6C14\u0022},{\u0022role\u0022:\u0022assistant\u0022,\u0022content\u0022:[{\u0022type\u0022:\u0022tool_use\u0022,\u0022id\u0022:\u0022call_1\u0022,\u0022name\u0022:\u0022get_weather\u0022,\u0022input\u0022:{\u0022city\u0022:\u0022\u5317\u4EAC\u0022}}]},{\u0022role\u0022:\u0022user\u0022,\u0022content\u0022:[{\u0022type\u0022:\u0022tool_result\u0022,\u0022tool_use_id\u0022:\u0022call_1\u0022,\u0022content\u0022:\u0022\u6674\u5929\u0022}]}],\u0022tools\u0022:[{\u0022name\u0022:\u0022get_weather\u0022,\u0022description\u0022:\u0022\u67E5\u5929\u6C14\u0022,\u0022input_schema\u0022:{\u0022type\u0022:\u0022object\u0022,\u0022properties\u0022:{\u0022city\u0022:{\u0022type\u0022:\u0022string\u0022}}}}],\u0022tool_choice\u0022:{\u0022type\u0022:\u0022auto\u0022}}",
+    "output": "{\u0022model\u0022:\u0022gpt-x\u0022,\u0022messages\u0022:[{\u0022role\u0022:\u0022user\u0022,\u0022content\u0022:\u0022\\u5929\\u6C14\u0022},{\u0022role\u0022:\u0022assistant\u0022,\u0022tool_calls\u0022:[{\u0022id\u0022:\u0022call_1\u0022,\u0022type\u0022:\u0022function\u0022,\u0022function\u0022:{\u0022name\u0022:\u0022get_weather\u0022,\u0022arguments\u0022:\u0022{\\u0022city\\u0022:\\u0022\\\\u5317\\\\u4EAC\\u0022}\u0022}}],\u0022content\u0022:null},{\u0022role\u0022:\u0022tool\u0022,\u0022tool_call_id\u0022:\u0022call_1\u0022,\u0022content\u0022:\u0022\\u6674\\u5929\u0022}],\u0022stream\u0022:false,\u0022max_tokens\u0022:1000,\u0022tools\u0022:[{\u0022type\u0022:\u0022function\u0022,\u0022function\u0022:{\u0022name\u0022:\u0022get_weather\u0022,\u0022description\u0022:\u0022\\u67E5\\u5929\\u6C14\u0022,\u0022parameters\u0022:{\u0022type\u0022:\u0022object\u0022,\u0022properties\u0022:{\u0022city\u0022:{\u0022type\u0022:\u0022string\u0022}}}}}],\u0022tool_choice\u0022:\u0022auto\u0022}"
+  },
+  {
+    "name": "a2o_req_thinking_keep",
+    "kind": "req",
+    "client": "Anthropic",
+    "target": "OpenAI",
+    "model": "gpt-x",
+    "streaming": false,
+    "input": "{\u0022model\u0022:\u0022c\u0022,\u0022max_tokens\u0022:4000,\u0022messages\u0022:[{\u0022role\u0022:\u0022assistant\u0022,\u0022content\u0022:[{\u0022type\u0022:\u0022thinking\u0022,\u0022thinking\u0022:\u0022\u5185\u90E8\u601D\u8003\u0022},{\u0022type\u0022:\u0022text\u0022,\u0022text\u0022:\u0022\u7B54\u6848\u0022}]},{\u0022role\u0022:\u0022user\u0022,\u0022content\u0022:\u0022\u7EE7\u7EED\u0022}],\u0022output_config\u0022:{\u0022effort\u0022:\u0022high\u0022}}",
+    "output": "{\u0022model\u0022:\u0022gpt-x\u0022,\u0022messages\u0022:[{\u0022role\u0022:\u0022assistant\u0022,\u0022reasoning_content\u0022:\u0022\\u5185\\u90E8\\u601D\\u8003\u0022,\u0022content\u0022:\u0022\\u7B54\\u6848\u0022},{\u0022role\u0022:\u0022user\u0022,\u0022content\u0022:\u0022\\u7EE7\\u7EED\u0022}],\u0022stream\u0022:false,\u0022max_tokens\u0022:4000,\u0022reasoning_effort\u0022:\u0022high\u0022}"
+  },
+  {
+    "name": "a2o_req_image_base64",
+    "kind": "req",
+    "client": "Anthropic",
+    "target": "OpenAI",
+    "model": "gpt-x",
+    "streaming": false,
+    "input": "{\u0022model\u0022:\u0022c\u0022,\u0022max_tokens\u0022:100,\u0022messages\u0022:[{\u0022role\u0022:\u0022user\u0022,\u0022content\u0022:[{\u0022type\u0022:\u0022text\u0022,\u0022text\u0022:\u0022\u770B\u56FE\u0022},{\u0022type\u0022:\u0022image\u0022,\u0022source\u0022:{\u0022type\u0022:\u0022base64\u0022,\u0022media_type\u0022:\u0022image/png\u0022,\u0022data\u0022:\u0022BBBB\u0022}}]}]}",
+    "output": "{\u0022model\u0022:\u0022gpt-x\u0022,\u0022messages\u0022:[{\u0022role\u0022:\u0022user\u0022,\u0022content\u0022:[{\u0022type\u0022:\u0022text\u0022,\u0022text\u0022:\u0022\\u770B\\u56FE\u0022},{\u0022type\u0022:\u0022image_url\u0022,\u0022image_url\u0022:{\u0022url\u0022:\u0022data:image/png;base64,BBBB\u0022}}]}],\u0022stream\u0022:false,\u0022max_tokens\u0022:100}"
+  },
+  {
+    "name": "resp_o2a_nonstream",
+    "kind": "resp",
+    "client": "Anthropic",
+    "target": "OpenAI",
+    "model": "claude-x",
+    "streaming": false,
+    "inTokens": 75,
+    "cachedTokens": 45,
+    "outTokens": 7,
+    "input": "{\u0022choices\u0022:[{\u0022message\u0022:{\u0022role\u0022:\u0022assistant\u0022,\u0022content\u0022:\u0022\u7B54\u6848\u6B63\u6587\u0022}}],\u0022usage\u0022:{\u0022prompt_tokens\u0022:120,\u0022prompt_tokens_details\u0022:{\u0022cached_tokens\u0022:45},\u0022completion_tokens\u0022:7}}",
+    "output": "{\u0022id\u0022:\u0022msg_d3843338dff34db7b5ba0e4cee732d8a\u0022,\u0022type\u0022:\u0022message\u0022,\u0022role\u0022:\u0022assistant\u0022,\u0022model\u0022:\u0022claude-x\u0022,\u0022content\u0022:[{\u0022type\u0022:\u0022text\u0022,\u0022text\u0022:\u0022\\u7B54\\u6848\\u6B63\\u6587\u0022}],\u0022stop_reason\u0022:\u0022end_turn\u0022,\u0022stop_sequence\u0022:null,\u0022usage\u0022:{\u0022input_tokens\u0022:75,\u0022cache_creation_input_tokens\u0022:0,\u0022cache_read_input_tokens\u0022:45,\u0022output_tokens\u0022:7}}"
+  },
+  {
+    "name": "resp_a2o_nonstream",
+    "kind": "resp",
+    "client": "OpenAI",
+    "target": "Anthropic",
+    "model": "gpt-x",
+    "streaming": false,
+    "inTokens": 10,
+    "cachedTokens": 0,
+    "outTokens": 3,
+    "input": "{\u0022content\u0022:[{\u0022type\u0022:\u0022text\u0022,\u0022text\u0022:\u0022Anthropic \u56DE\u7B54\u0022}],\u0022stop_reason\u0022:\u0022end_turn\u0022,\u0022usage\u0022:{\u0022input_tokens\u0022:10,\u0022output_tokens\u0022:3}}",
+    "output": "{\u0022id\u0022:\u0022chatcmpl-3c71e09f04a14cc4ba4cc8c6a331712e\u0022,\u0022object\u0022:\u0022chat.completion\u0022,\u0022created\u0022:1796017700,\u0022model\u0022:\u0022gpt-x\u0022,\u0022choices\u0022:[{\u0022index\u0022:0,\u0022message\u0022:{\u0022role\u0022:\u0022assistant\u0022,\u0022content\u0022:\u0022Anthropic \\u56DE\\u7B54\u0022},\u0022finish_reason\u0022:\u0022stop\u0022}],\u0022usage\u0022:{\u0022prompt_tokens\u0022:10,\u0022prompt_tokens_details\u0022:{\u0022cached_tokens\u0022:0,\u0022cached_creation_tokens\u0022:0},\u0022completion_tokens\u0022:3,\u0022total_tokens\u0022:13}}"
+  },
+  {
+    "name": "stream_o2a_sequence",
+    "kind": "stream",
+    "client": "Anthropic",
+    "target": "OpenAI",
+    "model": "claude-x",
+    "streaming": true,
+    "inputs": [
+      "{\u0022choices\u0022:[{\u0022delta\u0022:{\u0022role\u0022:\u0022assistant\u0022,\u0022content\u0022:\u0022\u4F60\u0022}}]}",
+      "{\u0022choices\u0022:[{\u0022delta\u0022:{\u0022content\u0022:\u0022\u597D\u0022}}]}",
+      "{\u0022choices\u0022:[{\u0022delta\u0022:{},\u0022finish_reason\u0022:\u0022stop\u0022}],\u0022usage\u0022:{\u0022prompt_tokens\u0022:30,\u0022prompt_tokens_details\u0022:{\u0022cached_tokens\u0022:10},\u0022completion_tokens\u0022:2}}"
+    ],
+    "outputs": [
+      "event: message_start\ndata: {\u0022type\u0022:\u0022message_start\u0022,\u0022message\u0022:{\u0022id\u0022:\u0022msg_9c637b85951644e7a87e897472cda80f\u0022,\u0022type\u0022:\u0022message\u0022,\u0022role\u0022:\u0022assistant\u0022,\u0022model\u0022:\u0022claude-x\u0022,\u0022usage\u0022:{\u0022input_tokens\u0022:0,\u0022cache_creation_input_tokens\u0022:0,\u0022cache_read_input_tokens\u0022:0,\u0022output_tokens\u0022:0},\u0022content\u0022:[]}}\n\n",
+      "event: content_block_start\ndata: {\u0022type\u0022:\u0022content_block_start\u0022,\u0022index\u0022:0,\u0022content_block\u0022:{\u0022type\u0022:\u0022text\u0022,\u0022text\u0022:\u0022\u0022}}\n\nevent: content_block_delta\ndata: {\u0022type\u0022:\u0022content_block_delta\u0022,\u0022index\u0022:0,\u0022delta\u0022:{\u0022type\u0022:\u0022text_delta\u0022,\u0022text\u0022:\u0022\\u4F60\u0022}}\n\n",
+      "event: content_block_delta\ndata: {\u0022type\u0022:\u0022content_block_delta\u0022,\u0022index\u0022:0,\u0022delta\u0022:{\u0022type\u0022:\u0022text_delta\u0022,\u0022text\u0022:\u0022\\u597D\u0022}}\n\n",
+      "event: content_block_stop\ndata: {\u0022type\u0022:\u0022content_block_stop\u0022,\u0022index\u0022:0}\n\nevent: message_delta\ndata: {\u0022type\u0022:\u0022message_delta\u0022,\u0022usage\u0022:{\u0022input_tokens\u0022:20,\u0022cache_creation_input_tokens\u0022:0,\u0022cache_read_input_tokens\u0022:10,\u0022output_tokens\u0022:2},\u0022delta\u0022:{\u0022stop_reason\u0022:\u0022end_turn\u0022}}\n\nevent: message_stop\ndata: {\u0022type\u0022:\u0022message_stop\u0022}\n\n"
+    ]
+  },
+  {
+    "name": "openai_passthrough_stream",
+    "client": "OpenAI",
+    "target": "OpenAI",
+    "model": "gpt-x",
+    "streaming": true,
+    "overrideEffort": null,
+    "baseUrl": null,
+    "input": "{\u0022model\u0022:\u0022old\u0022,\u0022stream\u0022:true,\u0022messages\u0022:[{\u0022role\u0022:\u0022user\u0022,\u0022content\u0022:\u0022hi\u0022}]}",
+    "output": "{\u0022model\u0022:\u0022gpt-x\u0022,\u0022stream\u0022:true,\u0022messages\u0022:[{\u0022role\u0022:\u0022user\u0022,\u0022content\u0022:\u0022hi\u0022}],\u0022stream_options\u0022:{\u0022include_usage\u0022:true}}"
+  },
+  {
+    "name": "responses_passthrough",
+    "client": "Responses",
+    "target": "Responses",
+    "model": "gpt-x",
+    "streaming": false,
+    "overrideEffort": null,
+    "baseUrl": null,
+    "input": "{\u0022model\u0022:\u0022old\u0022,\u0022input\u0022:\u0022hello\u0022}",
+    "output": "{\u0022model\u0022:\u0022gpt-x\u0022,\u0022input\u0022:\u0022hello\u0022,\u0022store\u0022:false}"
+  },
+  {
+    "name": "anthropic_passthrough",
+    "client": "Anthropic",
+    "target": "Anthropic",
+    "model": "claude-x",
+    "streaming": false,
+    "overrideEffort": null,
+    "baseUrl": null,
+    "input": "{\u0022model\u0022:\u0022old\u0022,\u0022max_tokens\u0022:100,\u0022messages\u0022:[{\u0022role\u0022:\u0022user\u0022,\u0022content\u0022:\u0022hi\u0022}]}",
+    "output": "{\u0022model\u0022:\u0022claude-x\u0022,\u0022max_tokens\u0022:100,\u0022messages\u0022:[{\u0022role\u0022:\u0022user\u0022,\u0022content\u0022:\u0022hi\u0022}]}"
+  },
+  {
+    "name": "reasoning_openai_high",
+    "client": "OpenAI",
+    "target": "OpenAI",
+    "model": "m",
+    "streaming": false,
+    "overrideEffort": "high",
+    "input": "{\u0022model\u0022:\u0022m\u0022,\u0022messages\u0022:[]}",
+    "output": "{\u0022model\u0022:\u0022m\u0022,\u0022messages\u0022:[],\u0022reasoning_effort\u0022:\u0022high\u0022}"
+  },
+  {
+    "name": "reasoning_anthropic_high",
+    "client": "Anthropic",
+    "target": "Anthropic",
+    "model": "m",
+    "streaming": false,
+    "overrideEffort": "high",
+    "input": "{\u0022model\u0022:\u0022m\u0022,\u0022max_tokens\u0022:8000,\u0022messages\u0022:[]}",
+    "output": "{\u0022model\u0022:\u0022m\u0022,\u0022max_tokens\u0022:8000,\u0022messages\u0022:[],\u0022output_config\u0022:{\u0022effort\u0022:\u0022high\u0022},\u0022thinking\u0022:{\u0022type\u0022:\u0022enabled\u0022,\u0022budget_tokens\u0022:4096}}"
+  },
+  {
+    "name": "reasoning_responses_low",
+    "client": "Responses",
+    "target": "Responses",
+    "model": "m",
+    "streaming": false,
+    "overrideEffort": "low",
+    "input": "{\u0022model\u0022:\u0022m\u0022,\u0022input\u0022:\u0022x\u0022}",
+    "output": "{\u0022model\u0022:\u0022m\u0022,\u0022input\u0022:\u0022x\u0022,\u0022reasoning\u0022:{\u0022effort\u0022:\u0022low\u0022},\u0022store\u0022:false}"
+  },
+  {
+    "name": "normalize_codex",
+    "client": "Responses",
+    "target": "Responses",
+    "model": "m",
+    "streaming": false,
+    "baseUrl": "https://chatgpt.com/backend-api/codex",
+    "input": "{\u0022model\u0022:\u0022m\u0022,\u0022input\u0022:\u0022x\u0022,\u0022temperature\u0022:0.7,\u0022metadata\u0022:{\u0022a\u0022:1},\u0022previous_response_id\u0022:\u0022r1\u0022}",
+    "output": "{\u0022model\u0022:\u0022m\u0022,\u0022input\u0022:\u0022x\u0022,\u0022store\u0022:false,\u0022stream\u0022:true}"
+  },
+  {
+    "name": "compat_rules_mixed",
+    "rules": [
+      {
+        "op": "strip",
+        "target": "metadata",
+        "from": "",
+        "to": "",
+        "key": "",
+        "value": "",
+        "scope": "all"
+      },
+      {
+        "op": "strip",
+        "target": "reasoning_content",
+        "from": "",
+        "to": "",
+        "key": "",
+        "value": "",
+        "scope": "all"
+      },
+      {
+        "op": "rename",
+        "target": "",
+        "from": "max_tokens",
+        "to": "max_output_tokens",
+        "key": "",
+        "value": "",
+        "scope": "all"
+      },
+      {
+        "op": "default",
+        "target": "",
+        "from": "",
+        "to": "",
+        "key": "temperature",
+        "value": "0.5",
+        "scope": "all"
+      }
+    ],
+    "client": "OpenAI",
+    "target": "OpenAI",
+    "model": "m",
+    "streaming": false,
+    "overrideEffort": null,
+    "baseUrl": null,
+    "input": "{\u0022model\u0022:\u0022m\u0022,\u0022messages\u0022:[{\u0022role\u0022:\u0022user\u0022,\u0022content\u0022:\u0022x\u0022,\u0022reasoning_content\u0022:\u0022think\u0022}],\u0022max_tokens\u0022:10}",
+    "output": "{\u0022model\u0022:\u0022m\u0022,\u0022messages\u0022:[{\u0022role\u0022:\u0022user\u0022,\u0022content\u0022:\u0022x\u0022}],\u0022max_output_tokens\u0022:10,\u0022temperature\u0022:0.5}"
+  },
+  {
+    "name": "compat_scope_passthrough_skip",
+    "rules": [
+      {
+        "op": "strip",
+        "target": "metadata",
+        "from": "",
+        "to": "",
+        "key": "",
+        "value": "",
+        "scope": "bridge"
+      }
+    ],
+    "isPassthrough": true,
+    "client": "OpenAI",
+    "target": "OpenAI",
+    "model": "m",
+    "streaming": false,
+    "overrideEffort": null,
+    "baseUrl": null,
+    "input": "{\u0022model\u0022:\u0022m\u0022,\u0022metadata\u0022:{\u0022a\u0022:1}}",
+    "output": "{\u0022model\u0022:\u0022m\u0022,\u0022metadata\u0022:{\u0022a\u0022:1}}"
+  }
+]

@@ -81,6 +81,8 @@ type ConverterRegistry struct {
 	AnthropicToResponses   func(body []byte, model string, streaming bool) ([]byte, error)
 	ResponsesToAnthropic   func(body []byte, model string, streaming bool) ([]byte, error)
 	GeminiInnerFromOpenAI  func(body []byte, model string) ([]byte, error)
+	// AdaptResponse 响应适配（client, upstream, body, streaming, model, in, cached, out, originalRequest）。
+	AdaptResponse func(client, upstream string, body []byte, streaming bool, model string, inTokens, cachedTokens, outTokens int64, originalRequest []byte) ([]byte, error)
 	GeminiInnerFromAnthro  func(body []byte, model string) ([]byte, error)
 	WrapGeminiUpstream     func(inner []byte, model, projectID string, antigravity bool) ([]byte, error)
 	ApplyGeminiThinking    func(inner []byte, effort, model string) ([]byte, error)
