@@ -30,16 +30,19 @@ type CredentialLease struct {
 // CredentialSnapshot 发送凭据快照（失效条件写的全部依据）。
 //
 // 条件写必须与库内存储逐字节一致：Nullable 列用指针区分 NULL 与空串，
-// LastRefreshAtRaw 保留库内原始时钟文本（.NET DateTimeOffset 列 = 本地时钟可变小数位），
-// 解析后的 LastRefreshAt 仅供调用方读取。
+// LastRefreshAtKey 为 LastRefreshAt 列的比较键（本地时钟文本 = 物理存储形态），
+// 解析后的 LastRefreshAt 供调用方读取时刻。
 type CredentialSnapshot struct {
-	Provider         string
-	AccountID        string
-	SiteID           string
-	AccessToken      string
-	RefreshToken     *string
-	LastRefreshAt    *time.Time
-	LastRefreshAtRaw *string
+	Provider      string
+	AccountID     string
+	SiteID        string
+	AccessToken   string
+	RefreshToken  *string
+	LastRefreshAt *time.Time
+	// LastRefreshAtKey LastRefreshAt 列的**比较键**：规范化的本地时钟文本
+	// （domain.FormatDbTime 形态 = 物理存储形态）。不能直接用 Scan 读回的文本——
+	// modernc 会把 datetime 列格式化成 "…T…Z"，用它做 IS/?= 比较永不匹配。
+	LastRefreshAtKey *string
 	// accessTokenNull 列为 NULL（AccessToken 因 sentToken 比较保持 string 形态）。
 	accessTokenNull bool
 }
@@ -51,7 +54,7 @@ func (s *CredentialSnapshot) CredentialSnapshotEqual(other *CredentialSnapshot) 
 	}
 	return s.Provider == other.Provider && s.AccountID == other.AccountID && s.SiteID == other.SiteID &&
 		s.AccessToken == other.AccessToken && s.accessTokenNull == other.accessTokenNull &&
-		strPtrEqual(s.RefreshToken, other.RefreshToken) && strPtrEqual(s.LastRefreshAtRaw, other.LastRefreshAtRaw)
+		strPtrEqual(s.RefreshToken, other.RefreshToken) && strPtrEqual(s.LastRefreshAtKey, other.LastRefreshAtKey)
 }
 
 // ForwardRequestInput 发送边界凭据解析输入。
@@ -84,8 +87,12 @@ type RefreshProvider interface {
 	RefreshForAccount(ctx context.Context, accountID, staleAccessToken string) (string, error)
 }
 
-// RefreshRefusedError 刷新被上游拒绝（凭据确定失效）。
-type RefreshRefusedError struct{ Reason string }
+// RefreshRefusedError 刷新被上游确定性拒绝（凭据失效：IsCredentialRejection 命中）。
+// StatusCode 为上游 HTTP 状态（400/401/403），供后台续期按状态分类退避。
+type RefreshRefusedError struct {
+	Reason     string
+	StatusCode int
+}
 
 func (e *RefreshRefusedError) Error() string { return "oauth refresh refused: " + e.Reason }
 
@@ -310,19 +317,18 @@ func (r *Resolver) Resolve(ctx context.Context, input ForwardRequestInput) (*Cre
 		return nil, BlockedError{}
 	}
 	snapshot := &CredentialSnapshot{
-		Provider:         provider,
-		AccountID:        accountID,
-		SiteID:           strings.ToLower(input.SiteID),
-		AccessToken:      accessToken.String,
-		RefreshToken:     nullStrPtr(refreshToken),
-		LastRefreshAtRaw: nullStrPtr(lastRefreshText),
-		accessTokenNull:  !accessToken.Valid,
+		Provider:        provider,
+		AccountID:       accountID,
+		SiteID:          strings.ToLower(input.SiteID),
+		AccessToken:     accessToken.String,
+		RefreshToken:    nullStrPtr(refreshToken),
+		accessTokenNull: !accessToken.Valid,
 	}
-	if snapshot.LastRefreshAtRaw != nil {
-		if dbt, perr := domain.ParseDbTime(*snapshot.LastRefreshAtRaw); perr == nil {
-			t := dbt.Time
-			snapshot.LastRefreshAt = &t
-		}
+	// 读回文本解析为时刻；比较键取其本地时钟文本（物理存储形态）。
+	if dbt, perr := domain.ParseDbStoredText(lastRefreshText.String); lastRefreshText.Valid && perr == nil {
+		t := dbt.Time
+		snapshot.LastRefreshAt = &t
+		snapshot.LastRefreshAtKey = strPtr(domain.FormatDbTime(t))
 	}
 	lease := &CredentialLease{Device: isDevice, DeviceVendor: nullStr(deviceVendor), Snapshot: snapshot}
 	if isDevice {
@@ -380,7 +386,7 @@ func (s *InvalidationService) Invalidate(ctx context.Context, sentToken string, 
 		table, liveClause)
 	res, uerr := conn.ExecContext(ctx, command,
 		snapshot.AccountID, snapshot.SiteID, accessTokenArg,
-		strArg(snapshot.RefreshToken), strArg(snapshot.LastRefreshAtRaw))
+		strArg(snapshot.RefreshToken), strArg(snapshot.LastRefreshAtKey))
 	if uerr != nil {
 		return uerr
 	}
@@ -486,6 +492,9 @@ func nullStrPtr(v sql.NullString) *string {
 	s := v.String
 	return &s
 }
+
+// strPtr 字符串取指针。
+func strPtr(s string) *string { return &s }
 
 func strArg(p *string) any {
 	if p == nil {

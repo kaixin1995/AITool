@@ -314,16 +314,14 @@ func (m *ModelRefetch) readSnapshot(ctx context.Context, old *CredentialSnapshot
 	}
 	current := &CredentialSnapshot{
 		Provider: old.Provider, AccountID: strings.ToLower(id), SiteID: strings.ToLower(siteID),
-		AccessToken:      accessToken.String,
-		RefreshToken:     nullStrPtr(refreshToken),
-		LastRefreshAtRaw: nullStrPtr(lastRefreshText),
-		accessTokenNull:  !accessToken.Valid,
+		AccessToken:     accessToken.String,
+		RefreshToken:    nullStrPtr(refreshToken),
+		accessTokenNull: !accessToken.Valid,
 	}
-	if current.LastRefreshAtRaw != nil {
-		if dbt, perr := domain.ParseDbTime(*current.LastRefreshAtRaw); perr == nil {
-			t := dbt.Time
-			current.LastRefreshAt = &t
-		}
+	if dbt, perr := domain.ParseDbStoredText(lastRefreshText.String); lastRefreshText.Valid && perr == nil {
+		t := dbt.Time
+		current.LastRefreshAt = &t
+		current.LastRefreshAtKey = strPtr(domain.FormatDbTime(t))
 	}
 	return current
 }

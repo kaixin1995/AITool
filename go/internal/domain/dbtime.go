@@ -60,6 +60,32 @@ func ParseDbTime(s string) (DbTime, error) {
 	return DbTime{}, fmt.Errorf("dbtime: 无法解析 %q", s)
 }
 
+// ParseDbStoredText 解析直接从 datetime 列 Scan 成文本的存储值。
+//
+// modernc 驱动在写入时把本地时钟文本（"2026-11-30 22:00:00"）规范化为
+// "2026-11-30T22:00:00Z"——壁钟保留但标记为 UTC。若直接用 ParseDbTime 解析会按
+// UTC 解释，在非 UTC 时区产生固定偏移的误差。此处识别这种驱动归一化形态
+// （带 Z / 偏移的 RFC3339），按壁钟分量重定基到本地时区，与 Scan 到 *DbTime 的
+// time.Time 分支语义一致。无时区的原始文本按本地解释（同 ParseDbTime）。
+//
+// 凡是把 datetime 列 Scan 到 string / sql.NullString 再解析的地方必须用本函数。
+func ParseDbStoredText(s string) (DbTime, error) {
+	pd, err := ParseDbTime(s)
+	if err != nil {
+		return pd, err
+	}
+	trimmed := strings.TrimSpace(s)
+	// 驱动归一化形态：以 Z 结尾或带 ±hh:mm 偏移的 T 分隔时间戳。
+	normalized := strings.HasSuffix(trimmed, "Z") || strings.HasSuffix(trimmed, "z") ||
+		(strings.Contains(trimmed, "T") && len(trimmed) >= 6 &&
+			(trimmed[len(trimmed)-6] == '+' || trimmed[len(trimmed)-6] == '-'))
+	if normalized {
+		u := pd.UTC()
+		pd = DbTime{time.Date(u.Year(), u.Month(), u.Day(), u.Hour(), u.Minute(), u.Second(), u.Nanosecond(), time.Local)}
+	}
+	return pd, nil
+}
+
 // Value driver.Valuer：写本地时钟文本。
 func (t DbTime) Value() (driver.Value, error) {
 	if t.IsZero() {
@@ -85,14 +111,14 @@ func (t *DbTime) Scan(src any) error {
 		}
 		return nil
 	case string:
-		pd, err := ParseDbTime(v)
+		pd, err := ParseDbStoredText(v)
 		if err != nil {
 			return err
 		}
 		*t = pd
 		return nil
 	case []byte:
-		pd, err := ParseDbTime(string(v))
+		pd, err := ParseDbStoredText(string(v))
 		if err != nil {
 			return err
 		}

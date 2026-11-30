@@ -44,6 +44,15 @@ func IsCredentialRejection(status int, body string) bool {
 	return oauthcore.IsCredentialRejection(status, body)
 }
 
+// TokenEndpointError token 端点返回非 2xx 且非确定性凭据拒绝
+// （对齐 .NET 的 InvalidOperationException "Codex token endpoint returned {status}"；
+// Go 以状态码承载语义，后台续期据此分类而非匹配错误文案）。
+type TokenEndpointError struct{ StatusCode int }
+
+func (e *TokenEndpointError) Error() string {
+	return fmt.Sprintf("Codex token endpoint returned %d", e.StatusCode)
+}
+
 // TokenSet token 端点响应（对齐 CodexTokenSet）。
 type TokenSet struct {
 	AccessToken  string
@@ -149,11 +158,12 @@ func (c *OAuthClient) postTokenEndpoint(ctx context.Context, parameters [][2]str
 		return nil, fmt.Errorf("codex oauth: 读取 token 端点响应失败: %w", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		// 确定性凭据拒绝 → RefreshRefusedError（调用方据此禁用账号）；
+		// 其余非 2xx → 结构化 TokenEndpointError（调用方按状态码分类，不靠匹配错误文案）。
 		if isRefreshGrant(parameters) && oauthcore.IsCredentialRejection(resp.StatusCode, string(raw)) {
-			return nil, &oauthcore.RefreshRefusedError{Reason: fmt.Sprintf("token endpoint returned %d", resp.StatusCode)}
+			return nil, &oauthcore.RefreshRefusedError{StatusCode: resp.StatusCode, Reason: fmt.Sprintf("token endpoint returned %d", resp.StatusCode)}
 		}
-		// 错误文案不含响应体（可能含上游细节）。
-		return nil, fmt.Errorf("codex oauth: token 端点返回 %d", resp.StatusCode)
+		return nil, &TokenEndpointError{StatusCode: resp.StatusCode}
 	}
 	return parseTokenSet(string(raw))
 }

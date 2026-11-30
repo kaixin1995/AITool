@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kaixin1995/AITool/go/internal/domain"
+
 	"github.com/kaixin1995/AITool/go/plugins/storage/sqlite"
 )
 
@@ -46,10 +48,12 @@ func (f *oauthFixture) seedManagedSite(t *testing.T) {
 
 func (f *oauthFixture) seedCodexAccount(t *testing.T) {
 	t.Helper()
+	// datetime 列按生产写法落本地时钟文本（domain.FormatDbTime），而非带 Z 的 RFC3339：
+	// 后者恰好等于驱动读回的呈现格式，会让「拿读回文本做比较」的错误实现蒙混过关。
 	_, err := f.writer.ExecContext(context.Background(), `INSERT INTO CodexAccounts
 		(Id, DisplayName, IsDisplayNameCustom, LinkedSiteId, IsEnabled, RequiresReauth, DisabledByFeatureToggle, ManuallyDisabled, IsQuotaCooling, AccessToken, RefreshToken, LastRefreshAt, CreatedAt)
 		VALUES (?, 'test', 0, ?, 1, 0, 0, 0, 0, 'tok-a', 'ref-a', ?, ?)`,
-		oauthAccID, oauthSiteID, time.Now().UTC().Format(time.RFC3339Nano), time.Now().UTC().Format(time.RFC3339Nano))
+		oauthAccID, oauthSiteID, domain.FormatDbTime(time.Now()), domain.FormatDbTime(time.Now()))
 	if err != nil {
 		t.Fatalf("seed codex account: %v", err)
 	}
@@ -149,7 +153,7 @@ func TestInvalidationSnapshotConditional(t *testing.T) {
 	lease := f.resolveCodexLease(t)
 	snapshot := lease.Snapshot
 	if snapshot == nil || snapshot.AccessToken != "tok-a" || snapshot.RefreshToken == nil || *snapshot.RefreshToken != "ref-a" ||
-		snapshot.LastRefreshAtRaw == nil || snapshot.LastRefreshAt == nil {
+		snapshot.LastRefreshAtKey == nil || snapshot.LastRefreshAt == nil {
 		t.Fatalf("快照内容错误: %+v", snapshot)
 	}
 
@@ -164,7 +168,7 @@ func TestInvalidationSnapshotConditional(t *testing.T) {
 	// 发送后令牌被后台刷新替换 → 旧快照的 401 不得禁用新凭据（条件写全快照匹配）。
 	if _, err := f.writer.ExecContext(ctx,
 		"UPDATE CodexAccounts SET AccessToken='tok-b', LastRefreshAt=? WHERE Id=?",
-		"2026-11-30 12:00:00.1234567+08:00", oauthAccID); err != nil {
+		domain.FormatDbTime(time.Now().Add(time.Minute)), oauthAccID); err != nil {
 		t.Fatal(err)
 	}
 	if err := invalidator.Invalidate(ctx, "tok-a", snapshot); err != nil {
