@@ -133,8 +133,51 @@ func (s *PolicyStore) Delete(ctx context.Context, account AccountIdentity, expec
 	return nil
 }
 
+// sqlExecer 事务内执行面：*sql.Conn（自有 BEGIN IMMEDIATE 事务）与 *sql.Tx（调用方的事务）均满足。
+type sqlExecer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+// SetInTx 对齐 SetInTransactionAsync：在调用方已持有写锁的事务内写入策略，不管理事务生命周期。
+// 仅对显式给出的选择调用；expectedRevision 为 nil 表示无条件，否则必须与现存行匹配。
+func (s *PolicyStore) SetInTx(ctx context.Context, tx *sql.Tx, account AccountIdentity, selection AccountNetworkSelection,
+	expectedRevision *string, expectedProfileRevision *int64,
+) (AccountNetworkPolicyState, error) {
+	if err := validateAccount(account); err != nil {
+		return AccountNetworkPolicyState{}, err
+	}
+	if err := validateSelection(selection); err != nil {
+		return AccountNetworkPolicyState{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return AccountNetworkPolicyState{}, err
+	}
+	state, err := s.setInTx(ctx, tx, account, selection, expectedRevision, expectedProfileRevision)
+	if err != nil {
+		return state, err
+	}
+	return state, ctx.Err()
+}
+
+// DeleteInTx 对齐 DeleteInTransactionAsync：在调用方的写锁事务内删除策略，不开启/提交/回滚事务。
+// 必须先于删除（或软删除）账号本身执行。
+func (s *PolicyStore) DeleteInTx(ctx context.Context, tx *sql.Tx, account AccountIdentity, expectedRevision *string) error {
+	if err := validateAccount(account); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := s.deleteInTx(ctx, tx, account, expectedRevision); err != nil {
+		return err
+	}
+	return ctx.Err()
+}
+
 // setInTx 写事务体（调用方持锁）。
-func (s *PolicyStore) setInTx(ctx context.Context, conn *sql.Conn, account AccountIdentity,
+func (s *PolicyStore) setInTx(ctx context.Context, conn sqlExecer, account AccountIdentity,
 	selection AccountNetworkSelection, expectedRevision *string, expectedProfileRevision *int64,
 ) (AccountNetworkPolicyState, error) {
 	if err := requireAccount(ctx, conn, account); err != nil {
@@ -176,7 +219,7 @@ func (s *PolicyStore) setInTx(ctx context.Context, conn *sql.Conn, account Accou
 	}, nil
 }
 
-func (s *PolicyStore) deleteInTx(ctx context.Context, conn *sql.Conn, account AccountIdentity, expectedRevision *string) error {
+func (s *PolicyStore) deleteInTx(ctx context.Context, conn sqlExecer, account AccountIdentity, expectedRevision *string) error {
 	if err := requireAccount(ctx, conn, account); err != nil {
 		return err
 	}
@@ -236,7 +279,7 @@ func (s *PolicyStore) Resolve(ctx context.Context, operation NetworkOperationCon
 }
 
 // resolveSelection 三态解析（对齐 .NET ResolveSelectionAsync）。
-func (s *PolicyStore) resolveSelection(ctx context.Context, conn *sql.Conn, selection AccountNetworkSelection, expectedProfileRevision *int64) (ResolvedConfiguration, error) {
+func (s *PolicyStore) resolveSelection(ctx context.Context, conn sqlExecer, selection AccountNetworkSelection, expectedProfileRevision *int64) (ResolvedConfiguration, error) {
 	if err := validateSelection(selection); err != nil {
 		return ResolvedConfiguration{}, err
 	}
@@ -452,7 +495,7 @@ func stateOf(account AccountIdentity, row *policyRow) AccountNetworkPolicyState 
 	return state
 }
 
-func findPolicy(ctx context.Context, conn *sql.Conn, account AccountIdentity) (*policyRow, error) {
+func findPolicy(ctx context.Context, conn sqlExecer, account AccountIdentity) (*policyRow, error) {
 	var mode int
 	var proxyProfileID, revision sql.NullString
 	var ticks int64
@@ -477,7 +520,7 @@ func findPolicy(ctx context.Context, conn *sql.Conn, account AccountIdentity) (*
 	return row, nil
 }
 
-func requireAccount(ctx context.Context, conn *sql.Conn, account AccountIdentity) error {
+func requireAccount(ctx context.Context, conn sqlExecer, account AccountIdentity) error {
 	at, ok := accountTables[account.ProviderKey]
 	if !ok {
 		return policyErr("account_not_found", "The account does not exist.")

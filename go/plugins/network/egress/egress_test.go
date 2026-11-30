@@ -532,3 +532,112 @@ func mustParseURL(t *testing.T, raw string) *url.URL {
 	}
 	return u
 }
+
+// SetInTx / DeleteInTx（对齐 SetInTransactionAsync / DeleteInTransactionAsync）：
+// 在调用方的事务内写入/删除，不管理事务生命周期；校验与独立事务路径一致。
+func TestPolicyStoreInTx(t *testing.T) {
+	s := newTestStore(t)
+	seedAccount(t, s, "codex", accID)
+	ctx := context.Background()
+	identity := AccountIdentity{ProviderKey: "codex", AccountID: accID}
+
+	// 事务内写入：提交前对其它连接不可见，提交后可见。
+	tx, err := s.Writer.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := s.SetInTx(ctx, tx, identity, AccountNetworkSelection{Mode: ModeDirect}, nil, nil)
+	if err != nil || state.Selection.Mode != ModeDirect || state.Revision == nil {
+		t.Fatalf("SetInTx: %+v %v", state, err)
+	}
+	if before, _ := s.GetState(ctx, identity); before.Selection.Mode != ModeLegacy {
+		t.Fatalf("提交前不应可见: %+v", before.Selection)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if after, _ := s.GetState(ctx, identity); after.Selection.Mode != ModeDirect {
+		t.Fatalf("提交后应可见: %+v", after.Selection)
+	}
+
+	// 事务内删除后回滚：策略保留。
+	tx, err = s.Writer.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteInTx(ctx, tx, identity, nil); err != nil {
+		t.Fatal(err)
+	}
+	_ = tx.Rollback()
+	if kept, _ := s.GetState(ctx, identity); kept.Selection.Mode != ModeDirect {
+		t.Fatalf("回滚后策略应保留: %+v", kept.Selection)
+	}
+
+	// 校验：账号不存在 / 非法选择 / 非法身份 / revision 冲突，均不写入。
+	tx, err = s.Writer.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name string
+		call func() error
+	}{
+		{"账号不存在", func() error {
+			_, e := s.SetInTx(ctx, tx, AccountIdentity{ProviderKey: "codex", AccountID: "11111111-1111-1111-1111-111111111111"}, AccountNetworkSelection{Mode: ModeDirect}, nil, nil)
+			return e
+		}},
+		{"非法选择", func() error {
+			_, e := s.SetInTx(ctx, tx, identity, AccountNetworkSelection{Mode: 9}, nil, nil)
+			return e
+		}},
+		{"代理方案缺 Id", func() error {
+			_, e := s.SetInTx(ctx, tx, identity, AccountNetworkSelection{Mode: ModeProxyProfile}, nil, nil)
+			return e
+		}},
+		{"非法身份", func() error {
+			_, e := s.SetInTx(ctx, tx, AccountIdentity{ProviderKey: "nope", AccountID: accID}, AccountNetworkSelection{Mode: ModeDirect}, nil, nil)
+			return e
+		}},
+		{"revision 冲突", func() error {
+			current, _ := s.GetState(ctx, identity)
+			wrong := "stale-" + *current.Revision
+			_, e := s.SetInTx(ctx, tx, identity, AccountNetworkSelection{Mode: ModeLegacy}, &wrong, nil)
+			return e
+		}},
+		{"删除账号不存在", func() error {
+			return s.DeleteInTx(ctx, tx, AccountIdentity{ProviderKey: "codex", AccountID: "11111111-1111-1111-1111-111111111111"}, nil)
+		}},
+		{"删除 revision 冲突", func() error { return s.DeleteInTx(ctx, tx, identity, ptrStr("stale")) }},
+	}
+	for _, c := range cases {
+		if err := c.call(); err == nil {
+			t.Errorf("%s 应报错", c.name)
+		} else {
+			var pe *PolicyError
+			if !errors.As(err, &pe) {
+				t.Errorf("%s 应为 PolicyError: %v", c.name, err)
+			}
+		}
+	}
+	_ = tx.Rollback()
+	if kept, _ := s.GetState(ctx, identity); kept.Selection.Mode != ModeDirect {
+		t.Fatalf("失败路径不得改写策略: %+v", kept.Selection)
+	}
+
+	// 事务内删除并提交：回到 Legacy。
+	tx, err = s.Writer.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteInTx(ctx, tx, identity, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if gone, _ := s.GetState(ctx, identity); gone.Selection.Mode != ModeLegacy {
+		t.Fatalf("提交后应回 Legacy: %+v", gone.Selection)
+	}
+}
+
+func ptrStr(s string) *string { return &s }

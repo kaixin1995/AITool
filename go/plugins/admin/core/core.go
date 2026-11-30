@@ -8,6 +8,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	"github.com/kaixin1995/AITool/go/internal/domain"
 	"github.com/kaixin1995/AITool/go/internal/metadata"
 	"github.com/kaixin1995/AITool/go/internal/pricing"
+	"github.com/kaixin1995/AITool/go/internal/routegraph"
 	"github.com/kaixin1995/AITool/go/internal/storage"
 	"github.com/kaixin1995/AITool/go/internal/vendorcatalog"
 	"github.com/kaixin1995/AITool/go/pkg/pluginsdk"
@@ -356,86 +358,106 @@ func (p *Plugin) toggleSite(w http.ResponseWriter, r *http.Request) {
 	ok(w, map[string]any{"isEnabled": s.IsEnabled}, "")
 }
 
-// deleteSite 级联删除：Keys → Mappings → Rules → 孤儿入口 → 站点。
+// deleteSite 删除单个站点（含级联清理 mappings / rules / 空路由入口）。托管站点禁止从此接口删除。
 func (p *Plugin) deleteSite(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
-	deleted, err := p.cascadeDeleteSites(r.Context(), []string{id})
+	var site domain.Site
+	found, err := storage.QueryFirst(r.Context(), p.d.Reader, &site, `Id = ?`, id)
 	if err != nil {
-		fail(w, 500, err.Error(), domain.ErrInternal)
+		fail(w, http.StatusInternalServerError, err.Error(), domain.ErrInternal)
 		return
 	}
-	if deleted == 0 {
-		fail(w, 404, "站点不存在", domain.ErrNotFound)
+	if !found {
+		fail(w, http.StatusNotFound, "站点不存在", "site_not_found")
 		return
 	}
+	if site.ManagedSource != nil && *site.ManagedSource != "" {
+		fail(w, http.StatusBadRequest, fmt.Sprintf("该站点为 %s 托管站点，请到对应账号管理页删除", *site.ManagedSource), "managed_site_protected")
+		return
+	}
+	if _, err := p.cascadeDeleteSites(r.Context(), []string{id}); err != nil {
+		fail(w, http.StatusInternalServerError, err.Error(), domain.ErrInternal)
+		return
+	}
+	// 删站点会级联删除 SiteModelMappings，需同时失效模型元数据缓存，避免 /v1/models 短时残留。
 	p.changed()
-	ok(w, nil, "已删除")
+	// .NET：ApiResponse.Ok("站点已删除")（非泛型，无 data 键）。
+	writeJSON(w, http.StatusOK, domain.Status("站点已删除"))
 }
 
+type bulkDeleteRequest struct {
+	SiteIds []string `json:"siteIds"`
+}
+
+// bulkDeleteSites 批量删除站点（仅删除用户自建站点，托管站点自动跳过）。
 func (p *Plugin) bulkDeleteSites(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		SiteIds []string `json:"siteIds"`
-	}
-	if !readBody(w, r, &in) {
+	var in bulkDeleteRequest
+	switch bindBody(w, r, &in) {
+	case bodyInvalid:
+		return
+	case bodyNull:
+		fail(w, http.StatusBadRequest, "请先选择要删除的站点", "no_selection")
 		return
 	}
-	deleted, err := p.cascadeDeleteSites(r.Context(), in.SiteIds)
+	if len(in.SiteIds) == 0 {
+		fail(w, http.StatusBadRequest, "请先选择要删除的站点", "no_selection")
+		return
+	}
+	// 仅删除用户自建站点（托管 Site 只能经 Codex 账号删除，避免 CodexAccount 成孤儿）。
+	// .NET 以 Guid 集合 Contains 匹配（不区分文本大小写）。
+	siteIds, err := p.selectUnmanagedSiteIds(r.Context(), in.SiteIds)
 	if err != nil {
-		fail(w, 500, err.Error(), domain.ErrInternal)
+		fail(w, http.StatusInternalServerError, err.Error(), domain.ErrInternal)
+		return
+	}
+	if len(siteIds) == 0 {
+		ok(w, map[string]any{"deletedCount": 0}, "没有可删除的站点")
+		return
+	}
+	deletedCount, err := p.cascadeDeleteSites(r.Context(), siteIds)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, err.Error(), domain.ErrInternal)
 		return
 	}
 	p.changed()
-	ok(w, map[string]any{"deletedCount": deleted}, "")
+	ok(w, map[string]any{"deletedCount": deletedCount}, fmt.Sprintf("已批量删除 %d 个站点", deletedCount))
 }
 
-// cascadeDeleteSites 事务级联（对齐 .NET SiteCascadeDeleter 语义：映射/规则/孤儿入口）。
-func (p *Plugin) cascadeDeleteSites(ctx context.Context, ids []string) (int, error) {
-	if len(ids) == 0 {
-		return 0, nil
+// selectUnmanagedSiteIds 请求 Id 中存在且非托管的站点 Id（Guid 等值不区分大小写；按请求顺序）。
+func (p *Plugin) selectUnmanagedSiteIds(ctx context.Context, requested []string) ([]string, error) {
+	var sites []domain.Site
+	if err := storage.QueryAll(ctx, p.d.Reader, &sites, `(ManagedSource IS NULL OR ManagedSource = '')`); err != nil {
+		return nil, err
 	}
-	tx, err := p.d.Writer.Begin()
-	if err != nil {
-		return 0, err
+	byKey := make(map[string]string, len(sites))
+	for _, s := range sites {
+		byKey[strings.ToLower(s.Id)] = s.Id
 	}
-	defer func() { _ = tx.Rollback() }()
-	exec := func(q string, args ...any) error {
-		_, err := tx.ExecContext(ctx, q, args...)
-		return err
-	}
-	for _, id := range ids {
-		for _, q := range []string{
-			`DELETE FROM SiteKeys WHERE SiteId = ?`,
-			`DELETE FROM SiteModelMappings WHERE SiteId = ?`,
-			`DELETE FROM ProxyRouteRules WHERE SiteId = ?`,
-			`DELETE FROM AccountNetworkPolicies WHERE ProviderKey = 'device-oauth' AND AccountId IN (SELECT Id FROM DeviceOAuthAccounts WHERE LinkedSiteId = ?)`,
-		} {
-			if err := exec(q, id); err != nil {
-				return 0, err
-			}
+	out := make([]string, 0, len(requested))
+	seen := map[string]bool{}
+	for _, id := range requested {
+		key := strings.ToLower(strings.TrimSpace(id))
+		if key == "" || seen[key] {
+			continue
+		}
+		if siteID, ok := byKey[key]; ok {
+			seen[key] = true
+			out = append(out, siteID)
 		}
 	}
-	// 孤儿入口清理：无任何规则且非号池托管
-	if _, err := tx.ExecContext(ctx, `DELETE FROM ProxyRouteEntries
- WHERE ManagedByPoolId IS NULL
-   AND Id NOT IN (SELECT TargetRouteEntryId FROM ProxyRouteRules WHERE TargetRouteEntryId IS NOT NULL)
-   AND EntryName NOT IN (SELECT DISTINCT ExternalModelName FROM ProxyRouteRules)`); err != nil {
-		return 0, err
-	}
-	n := 0
-	for _, id := range ids {
-		res, err := tx.ExecContext(ctx, `DELETE FROM Sites WHERE Id = ?`, id)
-		if err != nil {
-			return 0, err
-		}
-		if aff, _ := res.RowsAffected(); aff > 0 {
-			n++
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		return 0, err
-	}
-	return n, nil
+	return out, nil
 }
+
+// cascadeDeleteSites 站点级联删除（internal/routegraph，对齐 SiteCascadeDeleter）：
+// 图变更门 → 独立连接事务 → 映射 / 直接规则 / 站点密钥 / 站点 → 受影响入口中变空者；提交后失效缓存。
+func (p *Plugin) cascadeDeleteSites(ctx context.Context, ids []string) (int, error) {
+	return routegraph.NewDeleter(p.d.Writer, p).RemoveSites(ctx, ids)
+}
+
+// routegraph.CacheInvalidator：Go 元数据缓存按整体失效 + 广播变更事件实现分域失效。
+func (p *Plugin) InvalidateDeletedRouteEntry(string) { p.changed() }
+func (p *Plugin) InvalidateModelMetadata()           { p.changed() }
+func (p *Plugin) InvalidateRouteTargets()            { p.changed() }
 
 // exportSites 导出（站点 + 密钥回灌形态）。
 func (p *Plugin) exportSites(w http.ResponseWriter, r *http.Request) {
