@@ -1,5 +1,7 @@
 package domain
 
+import "github.com/kaixin1995/AITool/go/internal/decimal"
+
 // ProxyRouteEntry 路由入口（对外模型名；可被号池托管）。
 type ProxyRouteEntry struct {
 	Id              string  `db:"Id"              json:"id"`
@@ -153,19 +155,19 @@ func (AccountPoolMember) TableName() string { return "AccountPoolMembers" }
 
 // GatewayRequestMetric 网关预算独立结算账本（ticks 存时间）。
 type GatewayRequestMetric struct {
-	Id                  string  `db:"Id"                 json:"id"`
-	AccessKeyId         string  `db:"AccessKeyId"        json:"accessKeyId"`
-	SessionDigest       string  `db:"SessionDigest"      json:"sessionDigest"`
-	ParentSessionDigest string  `db:"ParentSessionDigest" json:"parentSessionDigest"`
-	StartedUtcTicks     int64   `db:"StartedUtcTicks"    json:"startedUtcTicks"`
-	RequestBytes        int64   `db:"RequestBytes"       json:"requestBytes"`
-	ResponseBytes       int64   `db:"ResponseBytes"      json:"responseBytes"`
-	DurationMs          int64   `db:"DurationMs"         json:"durationMs"`
-	StatusCode          int     `db:"StatusCode"         json:"statusCode"`
-	Tokens              int64   `db:"Tokens"             json:"tokens"`
-	CostUsd             float64 `db:"CostUsd"            json:"costUsd"`
-	Unpriced            bool    `db:"Unpriced"           json:"unpriced"`
-	Outcome             string  `db:"Outcome"            json:"outcome"`
+	Id                  string          `db:"Id"                 json:"id"`
+	AccessKeyId         string          `db:"AccessKeyId"        json:"accessKeyId"`
+	SessionDigest       string          `db:"SessionDigest"      json:"sessionDigest"`
+	ParentSessionDigest string          `db:"ParentSessionDigest" json:"parentSessionDigest"`
+	StartedUtcTicks     int64           `db:"StartedUtcTicks"    json:"startedUtcTicks"`
+	RequestBytes        int64           `db:"RequestBytes"       json:"requestBytes"`
+	ResponseBytes       int64           `db:"ResponseBytes"      json:"responseBytes"`
+	DurationMs          int64           `db:"DurationMs"         json:"durationMs"`
+	StatusCode          int             `db:"StatusCode"         json:"statusCode"`
+	Tokens              int64           `db:"Tokens"             json:"tokens"`
+	CostUsd             decimal.Decimal `db:"CostUsd"            json:"costUsd"`
+	Unpriced            bool            `db:"Unpriced"           json:"unpriced"`
+	Outcome             string          `db:"Outcome"            json:"outcome"`
 }
 
 func (GatewayRequestMetric) TableName() string { return "GatewayRequestMetrics" }

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kaixin1995/AITool/go/internal/decimal"
 	"github.com/kaixin1995/AITool/go/internal/domain"
 )
 
@@ -123,23 +124,24 @@ func periodClose(a, b time.Time) bool {
 	return d <= periodToleranceSeconds*time.Second
 }
 
-// PeriodPricing 对齐 .NET IModelPricingService 中周期聚合用到的子集：
+// PeriodPricing 对齐 .NET IModelPricingService 中周期聚合用到的子集
+// （*pricing.Service 的 CostUsdOrNull 结构化满足，无需相互导入）：
 // 返回 nil 表示该模型在该时刻无价格（计入未计价）。
 type PeriodPricing interface {
-	CalculateCostUsd(modelName string, requestedAt time.Time, inputTokens, cachedTokens, outputTokens int64) *float64
+	CostUsdOrNull(modelName string, requestedAt time.Time, inputTokens, cachedTokens, outputTokens int64) *decimal.Decimal
 }
 
 // periodModelUsage ModelsJson 数组元素（字段名与序对齐 .NET 匿名对象）。
 type periodModelUsage struct {
-	Model            string   `json:"model"`
-	Requests         int      `json:"requests"`
-	TotalTokens      int64    `json:"totalTokens"`
-	InputTokens      int64    `json:"inputTokens"`
-	CachedTokens     int64    `json:"cachedTokens"`
-	OutputTokens     int64    `json:"outputTokens"`
-	UnknownCount     int      `json:"unknownCount"`
-	UnpricedCount    *int     `json:"unpricedCount"`
-	EstimatedCostUsd *float64 `json:"estimatedCostUsd"`
+	Model            string           `json:"model"`
+	Requests         int              `json:"requests"`
+	TotalTokens      int64            `json:"totalTokens"`
+	InputTokens      int64            `json:"inputTokens"`
+	CachedTokens     int64            `json:"cachedTokens"`
+	OutputTokens     int64            `json:"outputTokens"`
+	UnknownCount     int              `json:"unknownCount"`
+	UnpricedCount    *int             `json:"unpricedCount"`
+	EstimatedCostUsd *decimal.Decimal `json:"estimatedCostUsd"`
 }
 
 // ObserveQuotaPeriods 对齐 .NET ObserveAsync：对每个通用窗口做一次周期观察。
@@ -224,7 +226,7 @@ func observeWindow(ctx context.Context, db *sql.DB, accountID, siteID string, w 
 			timeArgDb(current.FirstObservedAt), timeArgDb(current.LastObservedAt), floatArg(current.UsedPercent),
 			current.InputTokens, current.CachedTokens, current.OutputTokens, current.RequestCount,
 			current.SuccessCount, timeArgPtrDb(current.LastUsageAt), current.UnknownCount,
-			floatArg(current.EstimatedCostUsd), current.UnpricedCount, current.ModelsJson, timeArgDb(current.AggregatedAt))
+			decimalArg(current.EstimatedCostUsd), current.UnpricedCount, current.ModelsJson, timeArgDb(current.AggregatedAt))
 		return err
 	}
 	current.LastObservedAt = domain.NewDbTime(observedAt)
@@ -282,7 +284,8 @@ type rowScanner interface{ Scan(dest ...any) error }
 func scanPeriod(rs rowScanner) (*domain.CodexQuotaPeriod, error) {
 	p := &domain.CodexQuotaPeriod{}
 	var endAt, lastUsage, models sql.NullString
-	var used, cost sql.NullFloat64
+	var used sql.NullFloat64
+	var cost decimal.NullDecimal
 	var success, unpriced sql.NullInt64
 	if err := rs.Scan(&p.Id, &p.AccountId, &p.SiteId, &p.WindowId, &p.Label, &p.DurationSeconds, &p.StartAt, &p.ResetAt, &endAt,
 		&p.BoundaryUncertain, &p.FirstObservedAt, &p.LastObservedAt, &used, &p.InputTokens, &p.CachedTokens, &p.OutputTokens, &p.RequestCount,
@@ -293,7 +296,7 @@ func scanPeriod(rs rowScanner) (*domain.CodexQuotaPeriod, error) {
 	p.UsedPercent = floatPtr(used)
 	p.SuccessCount = intPtr(success)
 	p.LastUsageAt = parseDbTimePtr(lastUsage)
-	p.EstimatedCostUsd = floatPtr(cost)
+	p.EstimatedCostUsd = decimalPtr(cost)
 	p.UnpricedCount = intPtr(unpriced)
 	p.ModelsJson = nullStrPtr(models)
 	return p, nil
@@ -308,7 +311,7 @@ func updatePeriod(ctx context.Context, db *sql.DB, p *domain.CodexQuotaPeriod) e
 		p.AccountId, p.SiteId, p.WindowId, p.Label, p.DurationSeconds, timeArgDb(p.StartAt), timeArgDb(p.ResetAt), timeArgPtrDb(p.EndAt),
 		boolToInt(p.BoundaryUncertain), timeArgDb(p.FirstObservedAt), timeArgDb(p.LastObservedAt), floatArg(p.UsedPercent),
 		p.InputTokens, p.CachedTokens, p.OutputTokens, p.RequestCount, p.SuccessCount, timeArgPtrDb(p.LastUsageAt), p.UnknownCount,
-		floatArg(p.EstimatedCostUsd), p.UnpricedCount, p.ModelsJson, timeArgDb(p.AggregatedAt), p.Id)
+		decimalArg(p.EstimatedCostUsd), p.UnpricedCount, p.ModelsJson, timeArgDb(p.AggregatedAt), p.Id)
 	return err
 }
 
@@ -377,7 +380,7 @@ func aggregatePeriod(ctx context.Context, db *sql.DB, p *domain.CodexQuotaPeriod
 	p.UnknownCount = 0
 	var lastUsage *time.Time
 	// 对齐 .NET pricedRows：TotalTokens==0 的行恒不计价。
-	costs := make([]*float64, len(all))
+	costs := make([]*decimal.Decimal, len(all))
 	for i, r := range all {
 		p.InputTokens += r.in
 		p.CachedTokens += r.cached
@@ -388,7 +391,7 @@ func aggregatePeriod(ctx context.Context, db *sql.DB, p *domain.CodexQuotaPeriod
 		if r.total == 0 {
 			p.UnknownCount++
 		} else if pricing != nil {
-			costs[i] = pricing.CalculateCostUsd(r.model, r.requestedAt, r.in, r.cached, r.out)
+			costs[i] = pricing.CostUsdOrNull(r.model, r.requestedAt, r.in, r.cached, r.out)
 		}
 		if lastUsage == nil || r.requestedAt.After(*lastUsage) {
 			t := r.requestedAt
@@ -403,7 +406,7 @@ func aggregatePeriod(ctx context.Context, db *sql.DB, p *domain.CodexQuotaPeriod
 	if pricing != nil {
 		// 有用量的行里：全部无价 → 总成本 NULL；否则按有价行求和（无价行按 0）。
 		known, unpriced := 0, 0
-		sum := 0.0
+		sum := decimal.Zero
 		for i, r := range all {
 			if r.total == 0 {
 				continue
@@ -413,7 +416,9 @@ func aggregatePeriod(ctx context.Context, db *sql.DB, p *domain.CodexQuotaPeriod
 				unpriced++
 				continue
 			}
-			sum += *costs[i]
+			if sum, err = decimal.Add(sum, *costs[i]); err != nil {
+				return err
+			}
 		}
 		p.UnpricedCount = &unpriced
 		p.EstimatedCostUsd = nil
@@ -427,7 +432,7 @@ func aggregatePeriod(ctx context.Context, db *sql.DB, p *domain.CodexQuotaPeriod
 		requests               int
 		total, in, cached, out int64
 		unknown, unpriced      int
-		sum                    float64
+		sum                    decimal.Decimal
 		hasPriced              bool
 	}
 	order := []string{}
@@ -450,7 +455,9 @@ func aggregatePeriod(ctx context.Context, db *sql.DB, p *domain.CodexQuotaPeriod
 			if costs[i] == nil {
 				m.unpriced++
 			} else {
-				m.sum += *costs[i]
+				if m.sum, err = decimal.Add(m.sum, *costs[i]); err != nil {
+					return err
+				}
 				m.hasPriced = true
 			}
 		}
@@ -506,11 +513,20 @@ func floatArg(f *float64) any {
 	}
 	return *f
 }
-func floatPtr(f sql.NullFloat64) *float64 {
-	if !f.Valid {
+
+// decimalArg 可空金额的 SQL 参数（nil → NULL；否则按文本绑定，对齐 .NET 的 decimal 绑定）。
+func decimalArg(d *decimal.Decimal) any {
+	if d == nil {
 		return nil
 	}
-	v := f.Float64
+	return *d
+}
+
+func decimalPtr(n decimal.NullDecimal) *decimal.Decimal {
+	if !n.Valid {
+		return nil
+	}
+	v := n.Decimal
 	return &v
 }
 func intPtr(v sql.NullInt64) *int {
@@ -519,4 +535,12 @@ func intPtr(v sql.NullInt64) *int {
 	}
 	n := int(v.Int64)
 	return &n
+}
+
+func floatPtr(f sql.NullFloat64) *float64 {
+	if !f.Valid {
+		return nil
+	}
+	v := f.Float64
+	return &v
 }

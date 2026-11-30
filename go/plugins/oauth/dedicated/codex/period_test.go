@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kaixin1995/AITool/go/internal/decimal"
 	"github.com/kaixin1995/AITool/go/internal/domain"
 )
 
@@ -29,13 +30,22 @@ func windowInfo(id string, used float64, reset time.Time, duration float64) *Quo
 }
 
 // testPricing 对齐 .NET 测试 TestPricing：terra 有价、其余无价；TotalTokens==0 的行由聚合层排除。
+// 公式逐算子同 .NET：inputTokens + cachedTokens * 0.1m + outputTokens * 2m（decimal，保留标度）。
 type testPricing struct{}
 
-func (testPricing) CalculateCostUsd(model string, at time.Time, in, cached, out int64) *float64 {
+func (testPricing) CostUsdOrNull(model string, at time.Time, in, cached, out int64) *decimal.Decimal {
 	if model != "terra" {
 		return nil
 	}
-	v := float64(in) + float64(cached)*0.1 + float64(out)*2
+	must := func(d decimal.Decimal, err error) decimal.Decimal {
+		if err != nil {
+			panic(err)
+		}
+		return d
+	}
+	a := must(decimal.Mul(decimal.FromInt64(cached), decimal.MustParse("0.1")))
+	b := must(decimal.Mul(decimal.FromInt64(out), decimal.MustParse("2")))
+	v := must(decimal.Add(must(decimal.Add(decimal.FromInt64(in), a)), b))
 	return &v
 }
 
@@ -90,7 +100,7 @@ func insertPeriod(t *testing.T, f *credFixture, p *domain.CodexQuotaPeriod) {
 		timeArgDb(p.FirstObservedAt), timeArgDb(p.LastObservedAt), floatArg(p.UsedPercent),
 		p.InputTokens, p.CachedTokens, p.OutputTokens, p.RequestCount,
 		p.SuccessCount, timeArgPtrDb(p.LastUsageAt), p.UnknownCount,
-		floatArg(p.EstimatedCostUsd), p.UnpricedCount, p.ModelsJson, timeArgDb(p.AggregatedAt))
+		decimalArg(p.EstimatedCostUsd), p.UnpricedCount, p.ModelsJson, timeArgDb(p.AggregatedAt))
 	if err != nil {
 		t.Fatalf("insert period: %v", err)
 	}
@@ -252,12 +262,12 @@ func TestPeriodObservationsAggregateSiteAndKeepClosed(t *testing.T) {
 		t.Fatalf("聚合错误: %+v", first)
 	}
 	assertTime(t, "LastUsageAt", first.LastUsageAt.Time, now.Add(-time.Minute))
-	if first.EstimatedCostUsd == nil || *first.EstimatedCostUsd != 18 || first.UnpricedCount == nil || *first.UnpricedCount != 1 {
+	if first.EstimatedCostUsd == nil || !first.EstimatedCostUsd.EqualTo(decimal.MustParse("18")) || first.UnpricedCount == nil || *first.UnpricedCount != 1 {
 		t.Fatalf("成本: %v 未计价: %v", first.EstimatedCostUsd, first.UnpricedCount)
 	}
 	// 字段名与序对齐 .NET 匿名对象序列化（按 totalTokens 降序；无模型名的取消行单独成组）。
 	const wantModels = `[{"model":"terra","requests":1,"totalTokens":33,"inputTokens":10,"cachedTokens":20,"outputTokens":3,` +
-		`"unknownCount":0,"unpricedCount":0,"estimatedCostUsd":18},` +
+		`"unknownCount":0,"unpricedCount":0,"estimatedCostUsd":18.0},` +
 		`{"model":"unpriced","requests":1,"totalTokens":5,"inputTokens":5,"cachedTokens":0,"outputTokens":0,` +
 		`"unknownCount":0,"unpricedCount":1,"estimatedCostUsd":null},` +
 		`{"model":"","requests":1,"totalTokens":0,"inputTokens":0,"cachedTokens":0,"outputTokens":0,` +
@@ -272,7 +282,7 @@ func TestPeriodObservationsAggregateSiteAndKeepClosed(t *testing.T) {
 		t.Fatalf("应保留已关周期并开新周期: %d", len(ps))
 	}
 	if ps[0].EndAt == nil || !ps[0].BoundaryUncertain || ps[0].InputTokens != 15 ||
-		ps[0].EstimatedCostUsd == nil || *ps[0].EstimatedCostUsd != 18 || ps[0].UnpricedCount == nil || *ps[0].UnpricedCount != 1 {
+		ps[0].EstimatedCostUsd == nil || !ps[0].EstimatedCostUsd.EqualTo(decimal.MustParse("18")) || ps[0].UnpricedCount == nil || *ps[0].UnpricedCount != 1 {
 		t.Fatalf("旧周期: %+v", ps[0])
 	}
 	if !ps[1].BoundaryUncertain {
@@ -498,7 +508,7 @@ func TestQuotaPersistObservesPeriods(t *testing.T) {
 	if len(ps) != 1 {
 		t.Fatalf("额度查询后应开 1 个周期: %d", len(ps))
 	}
-	if ps[0].InputTokens != 10 || ps[0].EstimatedCostUsd == nil || *ps[0].EstimatedCostUsd != 10 || ps[0].UnpricedCount == nil || *ps[0].UnpricedCount != 0 {
+	if ps[0].InputTokens != 10 || ps[0].EstimatedCostUsd == nil || !ps[0].EstimatedCostUsd.EqualTo(decimal.MustParse("10")) || ps[0].UnpricedCount == nil || *ps[0].UnpricedCount != 0 {
 		t.Fatalf("周期聚合/成本错误: %+v", ps[0])
 	}
 	assertTime(t, "观测时刻=持久化时刻", ps[0].LastObservedAt.Time, *clock)

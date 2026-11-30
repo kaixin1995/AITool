@@ -38,7 +38,9 @@ const byNamePrefix = [
   [/^(c2r_|r2c_|resp_c2r|resp_r2c|stream_c2r|stream_r2c)/, 'dotnet-proto-resp.json'],
 ];
 // 按 kind 前缀（与名称无关的纯函数向量）。
-const byKindPrefix = [[/^decr_/, 'dotnet-decimal-random.json'], [/^dec_/, 'dotnet-decimal.json']];
+const byKindPrefix = [
+  [/^decr_/, 'dotnet-decimal-random.json'], [/^dec_/, 'dotnet-decimal.json'], [/^pricing_/, 'dotnet-pricing.json'],
+];
 
 // 样本 → 目标文件列表（历史布局：9 条 core 样本同时进 proto-core 与 proto-resp）。
 function targets(sample) {
