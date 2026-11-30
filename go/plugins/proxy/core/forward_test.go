@@ -1,0 +1,197 @@
+package proxycore
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func newForwarder() *Forwarder { return NewForwarder() }
+
+func baseReq(tsURL string, mutate func(*ForwardRequest)) *ForwardRequest {
+	req := &ForwardRequest{
+		TargetBaseURL: tsURL, EndpointPathMode: "standard-root", TargetPath: "chat/completions",
+		TargetAPIKey: "sk-test", ProtocolType: "OpenAI", TargetModelName: "test",
+		RequestBody: []byte(`{"model":"test","stream":false,"messages":[]}`),
+		EnableStreaming: false, RequestTimeoutSeconds: 10, RetryCount: 0,
+		RateLimitRetryCount: 3, ForwardHeaders: http.Header{},
+	}
+	if mutate != nil {
+		mutate(req)
+	}
+	return req
+}
+
+// 非流式 JSON 直通成功 + usage 提取。
+func TestForwardNonStreamingSuccess(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/chat/completions" {
+			t.Errorf("路径异常: %s", r.URL.Path)
+		}
+		if r.Header.Get("Authorization") != "Bearer sk-test" {
+			t.Errorf("鉴权头异常: %s", r.Header.Get("Authorization"))
+		}
+		var body map[string]any
+		_ = jsonUnmarshalForTest(r.Body, &body)
+		if body["model"] != "gpt-x" {
+			t.Errorf("model 未改写: %v", body["model"])
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"choices":[{"message":{"content":"hello"}}],"usage":{"prompt_tokens":120,"prompt_tokens_details":{"cached_tokens":45},"completion_tokens":7}}`)
+	}))
+	defer ts.Close()
+	res := newForwarder().Forward(context.Background(),
+		baseReq(ts.URL, func(r *ForwardRequest) {
+			r.TargetModelName = "gpt-x"
+			r.RequestBody = []byte(`{"model":"old","stream":false,"messages":[]}`)
+		}))
+	if !res.Success {
+		t.Fatalf("应成功: %+v", res)
+	}
+	if res.StatusCode != 200 || !strings.Contains(string(res.Body), "hello") {
+		t.Fatalf("响应异常: %+v", res)
+	}
+	// 口径：Input 不含缓存（120-45=75）
+	if res.InputTokens != 75 || res.CachedTokens != 45 || res.OutputTokens != 7 {
+		t.Fatalf("usage 口径异常: %d/%d/%d", res.InputTokens, res.CachedTokens, res.OutputTokens)
+	}
+	if res.TotalDurationMs <= 0 {
+		t.Fatal("耗时应为正")
+	}
+}
+
+// 429 Retry-After 退避后成功。
+func TestForward429RetryThenSuccess(t *testing.T) {
+	var calls atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(http.StatusTooManyRequests)
+			fmt.Fprint(w, `{"error":{"message":"rate limited"}}`)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":10,"completion_tokens":1}}`)
+	}))
+	defer ts.Close()
+	res := newForwarder().Forward(context.Background(), baseReq(ts.URL, nil))
+	if !res.Success || calls.Load() != 2 {
+		t.Fatalf("429 重试应成功: %+v calls=%d", res, calls.Load())
+	}
+	if res.RateLimitRetryCount != 1 {
+		t.Fatalf("重试计数应 1: %d", res.RateLimitRetryCount)
+	}
+	if res.InputTokens != 10 || res.OutputTokens != 1 {
+		t.Fatalf("usage: %d/%d", res.InputTokens, res.OutputTokens)
+	}
+}
+
+// 401 刷新回调重发（不消耗常规重试预算）。
+func TestForward401RefreshCallback(t *testing.T) {
+	var calls atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") == "Bearer sk-stale" && calls.Add(1) <= 1 {
+			w.WriteHeader(http.StatusUnauthorized)
+			fmt.Fprint(w, `{"error":"expired"}`)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"choices":[{"message":{"content":"fresh"}}]}`)
+	}))
+	defer ts.Close()
+	res := newForwarder().Forward(context.Background(), baseReq(ts.URL, func(r *ForwardRequest) {
+		r.TargetAPIKey = "sk-stale"
+		r.RefreshAPIKey = func(old string) (string, error) { return "sk-fresh", nil }
+	}))
+	if !res.Success || !strings.Contains(string(res.Body), "fresh") {
+		t.Fatalf("401 刷新应成功: %+v", res)
+	}
+}
+
+// 非流式请求上游回 Responses SSE → completed 聚合。
+func TestForwardResponsesSSEAggregation(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"你好\"}\n\n")
+		fmt.Fprint(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"，世界\"}\n\n")
+		fmt.Fprint(w, "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"你好，世界\"}]}],\"usage\":{\"input_tokens\":5,\"output_tokens\":3}}}\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer ts.Close()
+	res := newForwarder().Forward(context.Background(), baseReq(ts.URL, func(r *ForwardRequest) {
+		r.ProtocolType = "Responses"
+	}))
+	if !res.Success || !strings.Contains(string(res.Body), "你好，世界") {
+		t.Fatalf("Responses SSE 聚合失败: %+v body=%s", res, res.Body)
+	}
+	if res.InputTokens != 5 || res.OutputTokens != 3 {
+		t.Fatalf("聚合 usage: %d/%d", res.InputTokens, res.OutputTokens)
+	}
+}
+
+// 流式透传：首块时间/取消语义。
+func TestForwardStreaming(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		f := w.(http.Flusher)
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\n")
+		f.Flush()
+		time.Sleep(30 * time.Millisecond)
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"b\"}}]}\n\n")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":2}}\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+		f.Flush()
+	}))
+	defer ts.Close()
+	res := newForwarder().Forward(context.Background(), baseReq(ts.URL, func(r *ForwardRequest) {
+		r.EnableStreaming = true
+	}))
+	if !res.Success || res.IsStreamInterrupted {
+		t.Fatalf("流式应成功: %+v", res)
+	}
+	if !res.HasStartedStreaming || res.FirstTokenMs < 0 {
+		t.Fatalf("首块时间异常: %+v", res)
+	}
+	if res.InputTokens != 3 || res.OutputTokens != 2 {
+		t.Fatalf("流式 usage: %d/%d", res.InputTokens, res.OutputTokens)
+	}
+}
+
+// 客户端取消：IsCanceled 不重试。
+func TestForwardClientCancel(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(300 * time.Millisecond)
+		fmt.Fprint(w, `{"choices":[{"message":{"content":"late"}}]}`)
+	}))
+	defer ts.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		cancel()
+	}()
+	res := newForwarder().Forward(ctx, baseReq(ts.URL, nil))
+	if !res.IsCanceled || res.Success {
+		t.Fatalf("应取消: %+v", res)
+	}
+}
+
+// 端点路径解析（standard-root/versioned-base）。
+func TestEndpointPathResolution(t *testing.T) {
+	if got := BuildUpstreamURL("https://a.example.com/", "standard-root", "chat/completions"); got != "https://a.example.com/v1/chat/completions" {
+		t.Fatalf("standard-root: %s", got)
+	}
+	if got := BuildUpstreamURL("https://a.example.com", "versioned-base", "v1/messages"); got != "https://a.example.com/v1/messages" {
+		t.Fatalf("versioned-base: %s", got)
+	}
+}
+
+func jsonUnmarshalForTest(r io.Reader, dest any) error {
+	return json.NewDecoder(r).Decode(dest)
+}
