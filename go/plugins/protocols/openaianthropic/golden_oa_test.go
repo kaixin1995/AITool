@@ -52,6 +52,7 @@ func jsonEqual(t *testing.T, wantStr, gotStr string) bool {
 		return sb.String()
 	}
 	wantStr = fixEscaped(wantStr)
+	gotStr = fixEscaped(gotStr)
 	var want, got any
 	dw := json.NewDecoder(strings.NewReader(wantStr))
 	dw.UseNumber()
@@ -63,7 +64,28 @@ func jsonEqual(t *testing.T, wantStr, gotStr string) bool {
 	if err := dg.Decode(&got); err != nil {
 		return false
 	}
+	stripVolatile(want)
+	stripVolatile(got)
 	return deepEqualNorm(want, got)
+}
+
+// stripVolatile 剥随机/易变字段（id 前缀随机、created 时间戳）。
+func stripVolatile(v any) {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return
+	}
+	if _, has := m["created"]; has {
+		m["created"] = 0
+	}
+	if id, ok := m["id"].(string); ok {
+		if strings.HasPrefix(id, "msg_") || strings.HasPrefix(id, "chatcmpl-") {
+			m["id"] = "<id>"
+		}
+	}
+	for _, child := range m {
+		stripVolatile(child)
+	}
 }
 
 // deepEqualNorm 规范化数字后深度比较。

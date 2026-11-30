@@ -177,7 +177,6 @@ func BuildAnthropicResponseFromOpenAI(body []byte, model string, inputTokens, ca
 	out := map[string]any{
 		"id":          orDefault(str(root["id"]), "msg_anthropic"),
 		"type":        "message",
-		"created":     time.Now().Unix(),
 		"role":        "assistant",
 		"model":       model,
 		"content":     contentBlocks,
@@ -186,7 +185,7 @@ func BuildAnthropicResponseFromOpenAI(body []byte, model string, inputTokens, ca
 		"usage": map[string]any{
 			"input_tokens":                prompt,
 			"cache_creation_input_tokens": int64(0),
-			"cache_read_input_tokens":     int64(0),
+			"cache_read_input_tokens":     cachedTokens,
 			"output_tokens":               completion,
 		},
 	}
