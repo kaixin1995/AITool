@@ -57,6 +57,9 @@ func (p *Plugin) Register(reg pluginsdk.Registrar) error {
 	reg.MountAdmin(pluginsdk.RouteMount{Pattern: "/api/admin/access-keys", Mount: p.mountAccessKeys})
 	reg.MountAdmin(pluginsdk.RouteMount{Pattern: "/api/admin/system", Mount: p.mountSystem})
 	reg.MountAdmin(pluginsdk.RouteMount{Pattern: "/api/admin/dashboard", Mount: p.mountDashboard})
+	reg.MountAdmin(pluginsdk.RouteMount{Pattern: "/api/admin/models", Mount: p.mountModels})
+	reg.MountAdmin(pluginsdk.RouteMount{Pattern: "/api/admin/route-rules", Mount: p.mountRoutes})
+	reg.MountAdmin(pluginsdk.RouteMount{Pattern: "/api/admin/compatibility-profiles", Mount: p.mountCompatibility})
 	return nil
 }
 

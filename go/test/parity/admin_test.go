@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -99,20 +100,39 @@ func (h *adminHarness) do(t *testing.T, method, path string, body []byte) (int, 
 
 // jsonPathString 从信封 JSON 提取路径字段（测试用）。
 func jsonPathString(data []byte, path ...string) string {
+	cur := jsonPathValue(data, path)
+	s, _ := cur.(string)
+	return s
+}
+
+func jsonPathFloat2(data []byte, path ...string) float64 {
+	cur := jsonPathValue(data, path)
+	f, _ := cur.(float64)
+	return f
+}
+
+func jsonPathValue(data []byte, path []string) any {
 	var v any
 	if json.Unmarshal(data, &v) != nil {
-		return ""
+		return nil
 	}
 	cur := v
 	for _, p := range path {
+		if idx, err := strconv.Atoi(p); err == nil {
+			arr, ok := cur.([]any)
+			if !ok || idx >= len(arr) {
+				return nil
+			}
+			cur = arr[idx]
+			continue
+		}
 		m, ok := cur.(map[string]any)
 		if !ok {
-			return ""
+			return nil
 		}
 		cur = m[p]
 	}
-	s, _ := cur.(string)
-	return s
+	return cur
 }
 
 func jsonPathFloat(data []byte, path ...string) float64 {
@@ -299,3 +319,135 @@ func TestAdminSystemAndDashboard(t *testing.T) {
 	}
 }
 
+
+// G2.2/G2.3：模型 CRUD+映射 / 路由入口+规则整存+引用 / 兼容规则集。
+func TestAdminModelsRoutesCompat(t *testing.T) {
+	h := newAdminHarness(t)
+	// 前置：建站点
+	code, _ := h.do(t, "POST", "/api/admin/sites",
+		[]byte(`{"name":"S1","baseUrl":"https://s1.test.com","apiKey":"sk-s1","supportsOpenAi":true}`))
+	if code != 200 {
+		t.Fatal("前置站点失败")
+	}
+	code, body := h.do(t, "GET", "/api/admin/sites", nil)
+	siteID := extractFirstID(body)
+	if siteID == "" {
+		t.Fatal("站点列表缺 id")
+	}
+
+	// 模型创建 → 详情 → 映射 → 并发
+	code, body = h.do(t, "POST", "/api/admin/models", []byte(`{"modelName":"gpt-x","displayName":"X 模型","overrideReasoningEffort":"high"}`))
+	if code != 200 || jsonPathString(body, "data", "id") == "" {
+		t.Fatalf("create model: %d %s", code, body)
+	}
+	modelID := jsonPathString(body, "data", "id")
+	code, _ = h.do(t, "POST", "/api/admin/models/"+modelID+"/mappings",
+		[]byte(`{"siteId":"`+siteID+`","remoteModelName":"gpt-x-remote","maxConcurrency":3}`))
+	if code != 200 {
+		t.Fatal("add mapping")
+	}
+	code, body = h.do(t, "GET", "/api/admin/models/"+modelID, nil)
+	if !strings.Contains(string(body), `"siteMappings":[`) || !strings.Contains(string(body), "gpt-x-remote") {
+		t.Fatalf("model detail: %s", body)
+	}
+	mappingID := jsonPathString(body, "data", "siteMappings")
+	_ = mappingID
+	// 从 detail 提取 mappingId（data.siteMappings[0].mappingId）
+	mappingID = extractNestedID(body, "siteMappings")
+	code, body = h.do(t, "PUT", "/api/admin/models/mappings/"+mappingID+"/concurrency", []byte(`{"maxConcurrency":5}`))
+	if code != 200 || jsonPathFloat(body, "data", "maxConcurrency") != 5 {
+		t.Fatalf("concurrency: %d %s", code, body)
+	}
+	// 模型列表（vendorGroups 形态）
+	code, body = h.do(t, "GET", "/api/admin/models", nil)
+	if !strings.Contains(string(body), `"vendorGroups":[`) {
+		t.Fatalf("models list: %s", body)
+	}
+
+	// 路由：入口 → 规则整存 → 列表 → 引用目标
+	code, _ = h.do(t, "POST", "/api/admin/route-rules/entries", []byte(`{"entryName":"main"}`))
+	if code != 200 {
+		t.Fatal("create entry")
+	}
+	code, _ = h.do(t, "POST", "/api/admin/route-rules/entries", []byte(`{"entryName":"main"}`))
+	if code != http.StatusConflict {
+		t.Fatalf("重复入口应 409: %d", code)
+	}
+	code, body = h.do(t, "GET", "/api/admin/route-rules/entries", nil)
+	_ = extractFirstID(body) // entryID 经入口名寻址
+	saveBody := `{"externalModelName":"main","supportsRouteReferences":true,"rules":[` +
+		`{"targetKind":"Site","siteId":"` + siteID + `","siteModelName":"gpt-x-remote","upstreamModelName":"gpt-x","isEnabled":true,"availabilityMode":"AllDay"}]}`
+	code, _ = h.do(t, "POST", "/api/admin/route-rules/save", []byte(saveBody))
+	if code != 200 {
+		t.Fatal("save rules")
+	}
+	code, body = h.do(t, "GET", "/api/admin/route-rules/list?modelName=main", nil)
+	if !strings.Contains(string(body), `"priority":0`) || !strings.Contains(string(body), "gpt-x-remote") {
+		t.Fatalf("rules list: %s", body)
+	}
+	// RouteRuleItem 契约字段为 ruleId（非 id）
+	ruleID := jsonPathString(body, "data", "0", "ruleId")
+	code, _ = h.do(t, "POST", "/api/admin/route-rules/toggle/"+ruleID, nil)
+	if code != 200 {
+		t.Fatal("toggle rule")
+	}
+	// toggle 回启用（后续热路径断言需要规则生效）
+	code, _ = h.do(t, "POST", "/api/admin/route-rules/toggle/"+ruleID, nil)
+	if code != 200 {
+		t.Fatal("toggle rule back")
+	}
+	// 唯一入口 main 被自引用排除 → 空
+	code, body = h.do(t, "GET", "/api/admin/route-rules/reference-targets?parentEntryName=main", nil)
+	if !strings.Contains(string(body), `"data":[]`) {
+		t.Fatalf("reference targets 自排除: %s", body)
+	}
+	// 第二入口 entry-b（含 1 条规则）→ 出现在候选中
+	h.do(t, "POST", "/api/admin/route-rules/entries", []byte(`{"entryName":"entry-b"}`))
+	h.do(t, "POST", "/api/admin/route-rules/save", []byte(`{"externalModelName":"entry-b","supportsRouteReferences":true,"rules":[{"targetKind":"Site","siteId":"`+siteID+`","siteModelName":"gpt-x-remote","upstreamModelName":"gpt-x","isEnabled":true,"availabilityMode":"AllDay"}]}`))
+	code, body = h.do(t, "GET", "/api/admin/route-rules/reference-targets?parentEntryName=main", nil)
+	if !strings.Contains(string(body), `"entryName":"entry-b"`) || !strings.Contains(string(body), `"candidateCount":1`) {
+		t.Fatalf("reference targets: %s", body)
+	}
+	// 热路径联动：入口展开经缓存可见（metadata 失效已触发）
+	targets, err := h.Cache.GetRouteTargets(context.Background(), "main")
+	if err != nil || len(targets) != 1 {
+		t.Fatalf("热路径展开应 1 条: %v %d", err, len(targets))
+	}
+	if targets[0].CircuitKey == (circuitKeyZero()) {
+		t.Fatal("熔断键未派生")
+	}
+
+	// 兼容规则集
+	code, _ = h.do(t, "POST", "/api/admin/compatibility-profiles",
+		[]byte(`{"name":"宽松","description":"d","rulesJson":"[{\"op\":\"strip\",\"target\":\"metadata\"}]","isEnabled":true}`))
+	if code != 200 {
+		t.Fatal("create profile")
+	}
+	code, body = h.do(t, "GET", "/api/admin/compatibility-profiles", nil)
+	if !strings.Contains(string(body), `"ruleCount":1`) {
+		t.Fatalf("profiles list: %s", body)
+	}
+	profileID := extractFirstID(body)
+	code, _ = h.do(t, "DELETE", "/api/admin/compatibility-profiles/"+profileID, nil)
+	if code != 200 {
+		t.Fatal("delete profile")
+	}
+}
+
+func circuitKeyZero() (k circuitKeyAlias) { return }
+
+type circuitKeyAlias = [16]byte
+
+func extractFirstID(body []byte) string {
+	return jsonPathString(body, "data", "0", "id")
+}
+
+func extractNestedID(body []byte, field string) string {
+	return jsonPathString(body, "data", field, "0", "mappingId")
+}
+
+// jsonPath 支持数组下标（"0"/"1"…）。
+func init() {
+	orig := jsonPathString
+	_ = orig
+}
