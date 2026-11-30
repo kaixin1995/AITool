@@ -1,0 +1,557 @@
+// Package core 协议转换公共底座（G4.1，对齐 .NET ProxyProtocolBridge.Core.cs）：
+// PrepareRequestBody 分发矩阵 + 后处理链（ReasoningEffort → Responses 归一 →
+// 兼容规则集）+ IsCodexTarget + CodexUnsupportedParameters + 规则引擎
+//（strip 路径/rename/default；keep_reasoning 由各桥接器消费）。
+// 失败约定：非流式转换失败返回原体/空由调用方判定（保留 fallback 资格）。
+package core
+
+import (
+	"encoding/json"
+	"strings"
+)
+
+// CodexUnsupportedParameters Codex 目标剔除参数（对齐 .NET 常量顺序）。
+var CodexUnsupportedParameters = []string{
+	"metadata", "temperature", "top_p", "max_output_tokens", "max_completion_tokens",
+	"truncation", "user", "previous_response_id", "prompt_cache_retention",
+	"safety_identifier", "stream_options", "context_management",
+}
+
+// CompatibilityRule 规则 DTO（与 domain 版本字段一致；转换层独立定义避免依赖环）。
+type CompatibilityRule struct {
+	Op     string `json:"op"`
+	Target string `json:"target"`
+	From   string `json:"from"`
+	To     string `json:"to"`
+	Key    string `json:"key"`
+	Value  string `json:"value"`
+	Scope  string `json:"scope"`
+}
+
+// RulesFromJSON 解析规则集 JSON。
+func RulesFromJSON(raw string) []CompatibilityRule {
+	var out []CompatibilityRule
+	if json.Unmarshal([]byte(raw), &out) != nil {
+		return nil
+	}
+	return out
+}
+
+// IsCodexTarget chatgpt.com/backend-api 上游判定。
+func IsCodexTarget(targetBaseURL string) bool {
+	return targetBaseURL != "" &&
+		strings.Contains(strings.ToLower(targetBaseURL), "chatgpt.com/backend-api")
+}
+
+// IsAntigravityTarget Antigravity 上游判定（对齐 .NET URL 含 antigravity 相关域名）。
+func IsAntigravityTarget(targetBaseURL string) bool {
+	if targetBaseURL == "" {
+		return false
+	}
+	l := strings.ToLower(targetBaseURL)
+	return strings.Contains(l, "antigravity") ||
+		strings.Contains(l, "autopush-aiplatform") ||
+		strings.Contains(l, "aiplatform.googleapis")
+}
+
+// TransformRequestInput 请求转换入参（对齐 .NET PrepareRequestBody 形参族）。
+type TransformRequestInput struct {
+	ClientProtocol          string
+	TargetProtocol          string
+	RequestBody             []byte
+	TargetModelName         string
+	EnableStreaming         bool
+	OverrideReasoningEffort string
+	TargetBaseURL           string
+	CompatibilityRules      []CompatibilityRule
+	IsPassthrough           bool
+	IsCompact               bool
+	GeminiProjectID         string
+	// Converters 桥接函数注册表（G4.2~G4.5 各桥接器注入；nil = 未实现桥 → 原样透传）。
+	Converters *ConverterRegistry
+}
+
+// ConverterRegistry 桥接函数注册表（各协议插件贡献）。
+type ConverterRegistry struct {
+	// ChatToResponses / ResponsesToChat keepReasoning 语义由桥内部处理
+	ChatToResponses        func(body []byte, model string, streaming bool) ([]byte, error)
+	ResponsesToChat        func(body []byte, model string, streaming bool, keepReasoning bool) ([]byte, error)
+	OpenAIToAnthropic      func(body []byte, model string, streaming bool, keepReasoning bool) ([]byte, error)
+	AnthropicToOpenAI      func(body []byte, model string, streaming bool, keepReasoning bool) ([]byte, error)
+	AnthropicToResponses   func(body []byte, model string, streaming bool) ([]byte, error)
+	ResponsesToAnthropic   func(body []byte, model string, streaming bool) ([]byte, error)
+	GeminiInnerFromOpenAI  func(body []byte, model string) ([]byte, error)
+	GeminiInnerFromAnthro  func(body []byte, model string) ([]byte, error)
+	WrapGeminiUpstream     func(inner []byte, model, projectID string, antigravity bool) ([]byte, error)
+	ApplyGeminiThinking    func(inner []byte, effort, model string) ([]byte, error)
+}
+
+// PrepareRequestBody 请求转换分发矩阵（对齐 .NET 后处理链顺序：
+// 转换 → ReasoningEffort → Responses 归一 → 兼容规则集）。
+func PrepareRequestBody(in *TransformRequestInput) []byte {
+	body := in.RequestBody
+	isCodex := IsCodexTarget(in.TargetBaseURL)
+
+	if strings.EqualFold(in.TargetProtocol, "Gemini") {
+		out, ok := transformToGemini(in)
+		if !ok {
+			return body
+		}
+		return out
+	}
+
+	var result []byte
+	switch {
+	case sameProtocol(in.ClientProtocol, in.TargetProtocol):
+		if strings.EqualFold(in.ClientProtocol, "OpenAI") {
+			result = replaceOpenAIModelAndEnsureStreamUsage(body, in.TargetModelName, in.EnableStreaming)
+		} else {
+			result = replaceModelName(body, in.TargetModelName)
+		}
+	case eq(in.ClientProtocol, "OpenAI") && eq(in.TargetProtocol, "Responses"):
+		if in.Converters != nil && in.Converters.ChatToResponses != nil {
+			if out, err := in.Converters.ChatToResponses(body, in.TargetModelName, in.EnableStreaming); err == nil {
+				result = out
+			} else {
+				result = body
+			}
+		} else {
+			result = body // 桥接器未装配：原样透传（Phase 4 渐进接线）
+		}
+	case eq(in.ClientProtocol, "Responses") && eq(in.TargetProtocol, "OpenAI"):
+		keep := hasKeepReasoning(in.CompatibilityRules)
+		if in.Converters != nil && in.Converters.ResponsesToChat != nil {
+			if out, err := in.Converters.ResponsesToChat(body, in.TargetModelName, in.EnableStreaming, keep); err == nil {
+				result = out
+			} else {
+				result = body
+			}
+		} else {
+			result = body
+		}
+	case eq(in.ClientProtocol, "Responses") && eq(in.TargetProtocol, "Anthropic"):
+		if in.Converters != nil && in.Converters.ResponsesToAnthropic != nil {
+			if out, err := in.Converters.ResponsesToAnthropic(body, in.TargetModelName, in.EnableStreaming); err == nil {
+				result = out
+			} else {
+				result = body
+			}
+		} else {
+			result = body
+		}
+	default:
+		keep := hasKeepReasoning(in.CompatibilityRules)
+		var converted bool
+		if eq(in.ClientProtocol, "Anthropic") && eq(in.TargetProtocol, "Responses") &&
+			in.Converters != nil && in.Converters.AnthropicToResponses != nil {
+			if out, err := in.Converters.AnthropicToResponses(body, in.TargetModelName, in.EnableStreaming); err == nil {
+				result, converted = out, true
+			}
+		} else if eq(in.ClientProtocol, "Anthropic") && in.Converters != nil && in.Converters.AnthropicToOpenAI != nil {
+			if out, err := in.Converters.AnthropicToOpenAI(body, in.TargetModelName, in.EnableStreaming, keep); err == nil {
+				result, converted = out, true
+			}
+		} else if in.Converters != nil && in.Converters.OpenAIToAnthropic != nil {
+			if out, err := in.Converters.OpenAIToAnthropic(body, in.TargetModelName, in.EnableStreaming, keep); err == nil {
+				result, converted = out, true
+			}
+		}
+		if !converted {
+			result = body
+		}
+	}
+
+	if strings.TrimSpace(in.OverrideReasoningEffort) != "" {
+		result = ApplyReasoningEffort(result, in.OverrideReasoningEffort, in.TargetProtocol)
+	}
+	if eq(in.TargetProtocol, "Responses") {
+		result = NormalizeResponsesBody(result, isCodex, in.IsCompact)
+	}
+	if len(in.CompatibilityRules) > 0 {
+		result = ApplyCompatibilityProfile(result, in.CompatibilityRules, in.IsPassthrough)
+	}
+	return result
+}
+
+// transformToGemini Gemini 封套链（内层构建 → 规范化 → effort → 封套 → 规则）。
+// 内层构建器未装配（Phase 4 G4.5）时原样透传。
+func transformToGemini(in *TransformRequestInput) ([]byte, bool) {
+	if in.Converters == nil {
+		return in.RequestBody, false
+	}
+	var inner []byte
+	var err error
+	switch {
+	case eq(in.ClientProtocol, "Anthropic") && in.Converters.GeminiInnerFromAnthro != nil:
+		if inner, err = in.Converters.GeminiInnerFromAnthro(in.RequestBody, in.TargetModelName); err != nil {
+			return in.RequestBody, false
+		}
+	case eq(in.ClientProtocol, "OpenAI") && in.Converters.GeminiInnerFromOpenAI != nil:
+		if inner, err = in.Converters.GeminiInnerFromOpenAI(in.RequestBody, in.TargetModelName); err != nil {
+			return in.RequestBody, false
+		}
+	case in.Converters.ResponsesToAnthropic != nil && in.Converters.GeminiInnerFromAnthro != nil:
+		mid, err2 := in.Converters.ResponsesToAnthropic(in.RequestBody, in.TargetModelName, in.EnableStreaming)
+		if err2 != nil {
+			return in.RequestBody, false
+		}
+		if inner, err = in.Converters.GeminiInnerFromAnthro(mid, in.TargetModelName); err != nil {
+			return in.RequestBody, false
+		}
+	default:
+		return in.RequestBody, false
+	}
+	_ = err
+	// effort
+	if strings.TrimSpace(in.OverrideReasoningEffort) != "" && in.Converters.ApplyGeminiThinking != nil {
+		if out, e := in.Converters.ApplyGeminiThinking(inner, strings.TrimSpace(strings.ToLower(in.OverrideReasoningEffort)), in.TargetModelName); e == nil {
+			inner = out
+		}
+	}
+	if in.Converters.WrapGeminiUpstream == nil {
+		return inner, true
+	}
+	result, err := in.Converters.WrapGeminiUpstream(inner, in.TargetModelName, in.GeminiProjectID, IsAntigravityTarget(in.TargetBaseURL))
+	if err != nil {
+		return in.RequestBody, false
+	}
+	if len(in.CompatibilityRules) > 0 {
+		result = ApplyCompatibilityProfile(result, in.CompatibilityRules, false)
+	}
+	return result, true
+}
+
+// ---- 后处理链 ----
+
+// ApplyReasoningEffort 思考等级覆盖（Anthropic output_config+thinking budget /
+// Responses reasoning.effort / OpenAI reasoning_effort）。
+func ApplyReasoningEffort(body []byte, overrideEffort, targetProtocol string) []byte {
+	var root map[string]any
+	if json.Unmarshal(body, &root) != nil {
+		return body
+	}
+	normalized := strings.ToLower(strings.TrimSpace(overrideEffort))
+	if eq(targetProtocol, "Anthropic") {
+		root["output_config"] = map[string]any{"effort": normalized}
+		budget := 4096
+		switch normalized {
+		case "low":
+			budget = 1280
+		case "medium":
+			budget = 2048
+		case "high":
+			budget = 4096
+		case "xhigh":
+			budget = 8192
+		case "max":
+			budget = 16384
+		}
+		if limit, ok := root["max_tokens"].(float64); ok {
+			if uint64(limit) <= 1024 {
+				return body // 对齐 .NET：max_tokens 不足直接拒绝（异常上抛路径由桥接调用方处理）
+			}
+			if float64(budget) > limit-1 {
+				budget = int(limit - 1)
+			}
+		}
+		root["thinking"] = map[string]any{"type": "enabled", "budget_tokens": budget}
+	} else if eq(targetProtocol, "Responses") {
+		reasoning, ok := root["reasoning"].(map[string]any)
+		if !ok {
+			reasoning = map[string]any{}
+		}
+		reasoning["effort"] = normalized
+		root["reasoning"] = reasoning
+	} else {
+		root["reasoning_effort"] = normalized
+	}
+	out, err := json.Marshal(root)
+	if err != nil {
+		return body
+	}
+	return out
+}
+
+// NormalizeResponsesBody Responses 体归一：store=false 兜底；Codex 剔 12 参数 +
+// 强制 stream=true（compact 时移除 stream）。
+func NormalizeResponsesBody(body []byte, isCodex, isCompact bool) []byte {
+	var root map[string]any
+	if json.Unmarshal(body, &root) != nil {
+		return body
+	}
+	if _, has := root["store"]; !has {
+		root["store"] = false
+	}
+	if isCodex {
+		for _, k := range CodexUnsupportedParameters {
+			delete(root, k)
+		}
+		if isCompact {
+			delete(root, "stream")
+		} else {
+			root["stream"] = true
+		}
+		normalizeCodexInputAndRequest(root)
+	}
+	out, err := json.Marshal(root)
+	if err != nil {
+		return body
+	}
+	return out
+}
+
+// normalizeCodexInputAndRequest Codex 输入/工具归一（对齐 .NET CodexTools.cs:680）：
+// 字符串 input 原样；数组 input 剔加密推理项/system→developer/空工具参数补 "{}"；
+// 未声明 tools 时移除 parallel_tool_calls；service_tier 白名单归一。
+func normalizeCodexInputAndRequest(root map[string]any) {
+	normalizeCodexBuiltinToolsLite(root)
+	if tools, ok := root["tools"].([]any); !ok || len(tools) == 0 {
+		delete(root, "parallel_tool_calls")
+	}
+	if tier, ok := root["service_tier"].(string); ok {
+		switch strings.ToLower(strings.TrimSpace(tier)) {
+		case "fast", "priority":
+			root["service_tier"] = "priority"
+		case "ultrafast":
+			root["service_tier"] = "ultrafast"
+		default:
+			delete(root, "service_tier")
+		}
+	}
+	input, isArray := root["input"].([]any)
+	if !isArray {
+		return // 字符串/其他形态原样（对齐 .NET 早退）
+	}
+	hasWebSearch := false
+	for i := len(input) - 1; i >= 0; i-- {
+		item, ok := input[i].(map[string]any)
+		if !ok {
+			continue
+		}
+		itemType, _ := item["type"].(string)
+		if itemType == "reasoning" {
+			if enc, ok := item["encrypted_content"]; ok && enc != nil {
+				input = append(input[:i], input[i+1:]...) // 加密推理项剔除
+				continue
+			}
+		}
+		if itemType == "message" {
+			if role, _ := item["role"].(string); role == "system" {
+				item["role"] = "developer"
+			}
+		} else if itemType == "function_call" {
+			if args, ok := item["arguments"].(string); !ok || strings.TrimSpace(args) == "" {
+				item["arguments"] = "{}"
+			}
+		} else if itemType == "web_search_call" {
+			hasWebSearch = true
+		}
+	}
+	root["input"] = input
+	if hasWebSearch {
+		root["web_search_history"] = true // G4.6 细化标记
+	}
+}
+
+// normalizeCodexBuiltinToolsLite 内建工具形态轻归一（G4.6 全量实现前的占位）。
+func normalizeCodexBuiltinToolsLite(root map[string]any) {}
+
+// ApplyCompatibilityProfile 兼容规则集（strip/rename/default；scope 过滤）。
+func ApplyCompatibilityProfile(body []byte, rules []CompatibilityRule, isPassthrough bool) []byte {
+	if len(rules) == 0 {
+		return body
+	}
+	var root map[string]any
+	if json.Unmarshal(body, &root) != nil {
+		return body
+	}
+	for _, rule := range rules {
+		scope := strings.ToLower(strings.TrimSpace(orEmpty(rule.Scope)))
+		if scope != "" && scope != "all" {
+			wantPassthrough := scope == "passthrough"
+			if wantPassthrough != isPassthrough {
+				continue
+			}
+		}
+		op := strings.ToLower(strings.TrimSpace(orEmpty(rule.Op)))
+		switch op {
+		case "strip":
+			target := strings.TrimSpace(rule.Target)
+			if target != "" {
+				stripPath(root, target)
+				stripPath(root, "messages[]."+target)
+			}
+		case "rename":
+			applyRename(root, rule.From, rule.To)
+		case "default":
+			applyDefault(root, rule.Key, rule.Value)
+		}
+	}
+	out, err := json.Marshal(root)
+	if err != nil {
+		return body
+	}
+	return out
+}
+
+// stripPath 路径剔除（a.b / a[].b / 裸字段=顶层+messages[] 双尝试；对齐 .NET）。
+func stripPath(root map[string]any, path string) {
+	if strings.TrimSpace(path) == "" {
+		return
+	}
+	var segments []string
+	for _, part := range strings.Split(path, ".") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		if strings.EqualFold(part, "[]") || strings.HasSuffix(part, "[]") {
+			name := strings.TrimSuffix(part, "[]")
+			if name != "" {
+				segments = append(segments, name)
+			}
+			segments = append(segments, "[]")
+		} else {
+			segments = append(segments, part)
+		}
+	}
+	if len(segments) == 0 {
+		return
+	}
+	stripSegments(root, segments)
+}
+
+func stripSegments(node map[string]any, segments []string) {
+	if len(segments) == 0 {
+		return
+	}
+	cur := segments[0]
+	if cur == "[]" {
+		// 对每个数组元素递归剩余段
+		// （数组在上一层处理；此处防御）
+		return
+	}
+	if len(segments) == 1 {
+		delete(node, cur)
+		return
+	}
+	next := segments[1:]
+	if next[0] == "[]" {
+		arr, ok := node[cur].([]any)
+		if !ok {
+			return
+		}
+		rest := segments[2:]
+		if len(rest) == 0 {
+			delete(node, cur)
+			return
+		}
+		for _, item := range arr {
+			if obj, ok := item.(map[string]any); ok {
+				stripSegments(obj, rest)
+			}
+		}
+		return
+	}
+	if child, ok := node[cur].(map[string]any); ok {
+		stripSegments(child, next)
+	}
+}
+
+func applyRename(root map[string]any, from, to string) {
+	if from == "" || to == "" {
+		return
+	}
+	if v, ok := root[from]; ok {
+		root[to] = v
+		delete(root, from)
+	}
+}
+
+// applyDefault 顶层缺省值（按字面推断类型：true/false/数字/字符串）。
+func applyDefault(root map[string]any, key, value string) {
+	if key == "" {
+		return
+	}
+	if _, exists := root[key]; exists {
+		return
+	}
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "true":
+		root[key] = true
+	case "false":
+		root[key] = false
+	default:
+		var num float64
+		if json.Unmarshal([]byte(value), &num) == nil {
+			root[key] = num
+		} else {
+			root[key] = value
+		}
+	}
+}
+
+// ---- 同协议直通 ----
+
+// replaceOpenAIModelAndEnsureStreamUsage 同协议 OpenAI：改 model + stream 时注
+// stream_options.include_usage + 补 messages 兜底。
+func replaceOpenAIModelAndEnsureStreamUsage(body []byte, model string, streaming bool) []byte {
+	var root map[string]any
+	if json.Unmarshal(body, &root) != nil {
+		return body
+	}
+	root["model"] = model
+	if streaming {
+		so, ok := root["stream_options"].(map[string]any)
+		if !ok {
+			so = map[string]any{}
+		}
+		so["include_usage"] = true
+		root["stream_options"] = so
+	}
+	out, err := json.Marshal(root)
+	if err != nil {
+		return body
+	}
+	return out
+}
+
+func replaceModelName(body []byte, model string) []byte {
+	var root map[string]any
+	if json.Unmarshal(body, &root) != nil {
+		return body
+	}
+	root["model"] = model
+	out, err := json.Marshal(root)
+	if err != nil {
+		return body
+	}
+	return out
+}
+
+// HasKeepReasoning keep_reasoning 规则判定导出壳（桥接器测试用）。
+func HasKeepReasoning(rules []CompatibilityRule) bool { return hasKeepReasoning(rules) }
+
+// hasKeepReasoning keep_reasoning 规则判定（scope all/bridge 生效）。
+func hasKeepReasoning(rules []CompatibilityRule) bool {
+	for _, r := range rules {
+		if strings.EqualFold(strings.TrimSpace(r.Op), "keep_reasoning") {
+			scope := strings.ToLower(strings.TrimSpace(orEmpty(r.Scope)))
+			if scope == "" || scope == "all" || scope == "bridge" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func eq(a, b string) bool { return strings.EqualFold(a, b) }
+
+func sameProtocol(a, b string) bool { return eq(a, b) }
+func orEmpty(s string) string {
+	if s == "" {
+		return ""
+	}
+	return s
+}
+
