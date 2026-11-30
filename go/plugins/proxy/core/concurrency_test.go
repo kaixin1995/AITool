@@ -3,7 +3,6 @@ package proxycore
 import (
 	"context"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -37,7 +36,6 @@ func TestWaitForSlotQueuesAndTimesOut(t *testing.T) {
 		t.Fatal("应排队超时")
 	}
 	// 释放后排队者获得移交
-	var got atomic.Bool
 	done := make(chan *AcquireResult, 1)
 	go func() {
 		done <- l.Acquire(context.Background(), "k|m", 1, ModeWaitForSlot, time.Second)
