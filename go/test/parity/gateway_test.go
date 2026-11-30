@@ -2,6 +2,7 @@ package parity
 
 import (
 	"context"
+	"os"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -355,4 +356,62 @@ func TestGatewayFallback(t *testing.T) {
 	if rows := h.countUsageLogs(); rows < 2 {
 		t.Fatalf("两次尝试都应落库: %d", rows)
 	}
+}
+
+// 真实上游入站冒烟（默认跳过；AI_TOOL_REAL_UPSTREAM=1 + 三个 REAL_* 环境变量启用）。
+// 全链路：管理 API 建站/模型/映射/路由/密钥 → /v1/chat/completions → 遥测落库。
+func TestRealGatewayInbound(t *testing.T) {
+	if os.Getenv("AI_TOOL_REAL_UPSTREAM") != "1" {
+		t.Skip("未设置 AI_TOOL_REAL_UPSTREAM")
+	}
+	base := os.Getenv("AI_TOOL_REAL_BASE")
+	key := os.Getenv("AI_TOOL_REAL_KEY")
+	model := os.Getenv("AI_TOOL_REAL_MODEL")
+	if base == "" || key == "" || model == "" {
+		t.Skip("REAL_* 环境变量不全")
+	}
+	h := newGatewayHarness(t, base)
+	code, _ := h.adminDo(t, "POST", "/api/admin/sites",
+		[]byte(`{"name":"REAL","baseUrl":"`+base+`","apiKey":"`+key+`","supportsOpenAi":true,"supportsResponses":true}`))
+	if code != 200 {
+		t.Fatalf("建真实站点: %d", code)
+	}
+	realSite := h.siteIDByName(t, "REAL")
+	if realSite == "" {
+		t.Fatal("真实站点缺失")
+	}
+	h.setupProxyRoute(t, realSite, model, model)
+	proxyKey := h.createAccessKey(t, model)
+
+	// 非流式
+	code, body := DoJSON(t, h.Client, "POST", h.URL+"/v1/chat/completions",
+		[]byte(`{"model":"`+model+`","stream":false,"messages":[{"role":"user","content":"回复两个字：好的"}]}`),
+		map[string]string{"Authorization": "Bearer " + proxyKey})
+	if code != 200 {
+		t.Fatalf("真实入站非流式失败: %d %s", code, body)
+	}
+	t.Logf("入站非流式 OK: %s", truncated(string(body), 260))
+
+	// 流式
+	req, _ := http.NewRequest("POST", h.URL+"/v1/chat/completions",
+		strings.NewReader(`{"model":"`+model+`","stream":true,"messages":[{"role":"user","content":"从1数到3"}]}`))
+	req.Header.Set("Authorization", "Bearer "+proxyKey)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := h.Client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	all := readAllString(resp.Body)
+	if resp.StatusCode != 200 || !strings.Contains(all, "data: [DONE]") {
+		t.Fatalf("真实入站流式失败: %d %s", resp.StatusCode, truncated(all, 300))
+	}
+	t.Logf("入站流式 OK: %d 字节", len(all))
+}
+
+func truncated(s string, n int) string {
+	if len(s) > n {
+		return strings.TrimSpace(s[:n]) + "…"
+	}
+	return s
 }
