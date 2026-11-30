@@ -21,6 +21,8 @@ type a2rFixture struct {
 	OutTokens int64  `json:"outTokens"`
 	Input     string `json:"input"`
 	Output    string `json:"output"`
+	Inputs    []string `json:"inputs"`
+	Outputs   []string `json:"outputs"`
 }
 
 func TestGoldenA2R(t *testing.T) {
@@ -41,6 +43,7 @@ func TestGoldenA2R(t *testing.T) {
 		fx := fx
 		t.Run(name, func(t *testing.T) {
 			var got []byte
+			var gotEvents []string
 			var err error
 			switch fx.Kind {
 			case "req":
@@ -57,6 +60,41 @@ func TestGoldenA2R(t *testing.T) {
 					// 上游 Responses → 客户端 Anthropic
 					got, err = ConvertResponsesResponseToAnthropic([]byte(fx.Input), fx.Model, fx.InTokens, fx.Cached, fx.OutTokens, nil)
 				}
+			case "stream":
+				// 聚合式整流转换（非流式请求 SSE 回写场景）
+				if strings.EqualFold(fx.Client, "Anthropic") {
+					gotEvents = []string{BuildResponsesStreamFromAnthropic(fx.Input)}
+				} else {
+					gotEvents = []string{BuildAnthropicStreamFromResponses(fx.Input, fx.Model, fx.InTokens, fx.Cached, fx.OutTokens, nil)}
+				}
+				compareSSE(t, fx.Output, gotEvents[0])
+				return
+			case "stream_events":
+				// 逐事件直转回放（对齐控制器：首个非空输出前补 message_start，末尾补收尾）
+				state := NewResponsesToAnthropicStreamState()
+				state.Model = fx.Model
+				for _, ev := range fx.Inputs {
+					idx := strings.Index(ev, "\n")
+					if idx < 0 {
+						continue
+					}
+					evName := strings.TrimSpace(strings.TrimPrefix(ev[:idx], "event: "))
+					evData := ev[idx+1:]
+					if strings.EqualFold(strings.TrimSpace(evData), "[DONE]") {
+						continue
+					}
+					converted := ConvertResponsesSseEventToAnthropic(evName, evData, state)
+					if converted == "" {
+						continue
+					}
+					if len(gotEvents) == 0 {
+						gotEvents = append(gotEvents, state.StreamStart(fx.Model))
+					}
+					gotEvents = append(gotEvents, converted)
+				}
+				gotEvents = append(gotEvents, state.Complete())
+				compareSSEChunks(t, fx.Outputs, gotEvents)
+				return
 			}
 			if err != nil {
 				t.Fatalf("err: %v", err)
@@ -144,4 +182,103 @@ func deepEqA2R(a, b any) bool {
 		return true
 	}
 	return a == b
+}
+
+// parseSSEEvents 把 SSE 文本拆成 (eventType, dataPayload) 序列。
+func parseSSEEvents(sse string) [][2]string {
+	var events [][2]string
+	var curEvent, data strings.Builder
+	flush := func() {
+		if data.Len() == 0 {
+			curEvent.Reset()
+			return
+		}
+		events = append(events, [2]string{curEvent.String(), data.String()})
+		curEvent.Reset()
+		data.Reset()
+	}
+	for _, line := range strings.Split(sse, "\n") {
+		line = strings.TrimRight(line, "\r")
+		switch {
+		case strings.HasPrefix(line, "event:"):
+			curEvent.WriteString(strings.TrimSpace(strings.TrimPrefix(line, "event:")))
+		case strings.HasPrefix(line, "data:"):
+			data.WriteString(strings.TrimPrefix(strings.TrimPrefix(line, "data:"), " "))
+		case line == "":
+			flush()
+		}
+	}
+	flush()
+	return events
+}
+
+// stripSSEVolatile 剥随机/易变字段（id 前缀、created_at、item_id、toolu_ 随机 id）。
+func stripSSEVolatile(v any) {
+	switch t := v.(type) {
+	case map[string]any:
+		if _, has := t["created_at"]; has {
+			t["created_at"] = 0
+		}
+		if id, ok := t["id"].(string); ok {
+			for _, prefix := range []string{"msg_", "resp_", "fc_", "rs_", "toolu_", "call_"} {
+				if strings.HasPrefix(id, prefix) {
+					t["id"] = "<id>"
+					break
+				}
+			}
+		}
+		if itemID, ok := t["item_id"].(string); ok && itemID != "" {
+			t["item_id"] = "<item_id>"
+		}
+		if msg, ok := t["message"].(map[string]any); ok {
+			if _, has := msg["id"]; has {
+				msg["id"] = "<id>"
+			}
+		}
+		for _, child := range t {
+			stripSSEVolatile(child)
+		}
+	case []any:
+		for _, item := range t {
+			stripSSEVolatile(item)
+		}
+	}
+}
+
+// normalizeEvent 返回规范化后的 (eventType, dataJSON)。
+func normalizeEvent(ev [2]string) [2]string {
+	var v any
+	if json.Unmarshal([]byte(ev[1]), &v) != nil {
+		return ev
+	}
+	stripSSEVolatile(v)
+	b, _ := json.Marshal(v)
+	return [2]string{ev[0], string(b)}
+}
+
+// compareSSE 整段 SSE 文本按事件序列语义比对。
+func compareSSE(t *testing.T, wantSSE, gotSSE string) {
+	t.Helper()
+	want := parseSSEEvents(wantSSE)
+	got := parseSSEEvents(gotSSE)
+	if len(want) != len(got) {
+		t.Fatalf("SSE 事件数不一致: want %d got %d\nwant=%s\ngot=%s", len(want), len(got), wantSSE, gotSSE)
+	}
+	for i := range want {
+		wn, gn := normalizeEvent(want[i]), normalizeEvent(got[i])
+		if wn != gn {
+			t.Fatalf("SSE 事件 %d 不一致:\n want = %s | %s\n got  = %s | %s", i, wn[0], wn[1], gn[0], gn[1])
+		}
+	}
+}
+
+// compareSSEChunks 逐 chunk（每 chunk 可含多事件）比对：拼接后按事件序列比对。
+func compareSSEChunks(t *testing.T, wantChunks, gotChunks []string) {
+	t.Helper()
+	if len(wantChunks) != len(gotChunks) {
+		t.Fatalf("chunk 数不一致: want %d got %d\nwant=%q\ngot=%q", len(wantChunks), len(gotChunks), wantChunks, gotChunks)
+	}
+	for i := range wantChunks {
+		compareSSE(t, wantChunks[i], gotChunks[i])
+	}
 }
