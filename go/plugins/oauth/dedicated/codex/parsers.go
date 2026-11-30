@@ -9,7 +9,9 @@
 package codex
 
 import (
+	crand "crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -860,4 +862,11 @@ func FormatResetLabel(remaining time.Duration) string {
 		return "<1分钟后重置"
 	}
 	return strings.Join(parts, "") + "后重置"
+}
+
+// newGUIDN 32 位无连字符随机 GUID（.NET Guid.NewGuid().ToString("N")）。
+func newGUIDN() string {
+	b := make([]byte, 16)
+	_, _ = crand.Read(b)
+	return hex.EncodeToString(b)
 }
