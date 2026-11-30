@@ -20,12 +20,14 @@ import (
 	"github.com/kaixin1995/AITool/go/internal/logging"
 	"github.com/kaixin1995/AITool/go/internal/metrics"
 	"github.com/kaixin1995/AITool/go/internal/web"
+	sqlite "github.com/kaixin1995/AITool/go/plugins/storage/sqlite"
 )
 
 func main() {
 	configPath := flag.String("config", "appsettings.json", "配置文件路径")
 	wwwroot := flag.String("wwwroot", "wwwroot", "前端静态资源目录")
 	port := flag.Int("port", 0, "覆盖监听端口（优先于配置/环境变量）")
+	dbPath := flag.String("db", "aitool.db", "SQLite 数据库路径")
 	flag.Parse()
 
 	// 可执行目录兜底：发布形态下配置与 wwwroot 随二进制同目录
@@ -77,8 +79,24 @@ func main() {
 		logger.Warn("宿主: 未找到 wwwroot/index.html，仅提供 API", "wwwroot", srv.WWWRoot)
 	}
 
-	// Phase 1 起：在此装配各内置插件（storage/crypto/auth/admin/...）。
-	// Phase 0 仅内核 + 控制面。
+	// Phase 1：存储底座（30 表幂等初始化 + 老库补列迁移）。
+	backend, err := sqlite.Open(resolvePath(*dbPath), logger)
+	if err != nil {
+		logger.Error("宿主: 打开数据库失败", "error", err, "path", *dbPath)
+		os.Exit(1)
+	}
+	if err := backend.InitializeDatabase(context.Background()); err != nil {
+		logger.Error("宿主: 数据库初始化失败", "error", err)
+		os.Exit(1)
+	}
+	if err := k.Register(sqlite.NewStoragePlugin(backend)); err != nil {
+		logger.Error("宿主: 注册存储插件失败", "error", err)
+		os.Exit(1)
+	}
+	if err := k.ActivateAll(context.Background()); err != nil {
+		logger.Error("宿主: 插件激活失败", "error", err)
+		os.Exit(1)
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()

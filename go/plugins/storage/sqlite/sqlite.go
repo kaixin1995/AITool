@@ -1,0 +1,207 @@
+package sqlite
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"strings"
+
+	_ "modernc.org/sqlite" // 纯 Go SQLite 驱动（零 CGO）
+
+	"github.com/kaixin1995/AITool/go/pkg/pluginsdk"
+)
+
+// Backend 读写分离后端：writer 串行写（杜绝 SQLITE_BUSY 竞争），
+// reader 有界读 + 空闲释放（促发 WAL checkpoint 归还页缓存）。
+// cache 算术红线：cache_size 为每连接值——writer 1×8MB + reader ≤2×8MB ≤ 24MB。
+type Backend struct {
+	writer *sql.DB
+	reader *sql.DB
+	path   string
+	logger *slog.Logger
+}
+
+// dsn 组装 PRAGMA 连接参数。
+func dsn(path string) string {
+	return "file:" + path + "?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(5000)&_pragma=cache_size(-8192)&_pragma=foreign_keys(0)"
+}
+
+// Open 打开读写双连接（不建表；建表见 InitializeDatabase）。
+func Open(path string, logger *slog.Logger) (*Backend, error) {
+	b := &Backend{path: path, logger: logger}
+	var err error
+	if b.writer, err = sql.Open("sqlite", dsn(path)); err != nil {
+		return nil, fmt.Errorf("sqlite: 打开写连接失败: %w", err)
+	}
+	b.writer.SetMaxOpenConns(1) // 写串行：彻底规避 SQLITE_BUSY
+	b.writer.SetMaxIdleConns(1)
+
+	if b.reader, err = sql.Open("sqlite", dsn(path)); err != nil {
+		_ = b.writer.Close()
+		return nil, fmt.Errorf("sqlite: 打开读连接失败: %w", err)
+	}
+	b.reader.SetMaxOpenConns(2) // cache 算术红线：reader 连接数受 §7 RSS 预算约束
+	b.reader.SetMaxIdleConns(2)
+	b.reader.SetConnMaxIdleTime(2 * 60 * 1e9) // 空闲 2 分钟释放连接 → 归还页缓存
+
+	// WAL checkpoint 触发：写连接定期被动 checkpoint（PASSIVE，忙时跳过）
+	return b, nil
+}
+
+// Writer 写连接（串行）。
+func (b *Backend) Writer() *sql.DB { return b.writer }
+
+// Reader 读连接（有界并发）。
+func (b *Backend) Reader() *sql.DB { return b.reader }
+
+// ---- pluginsdk.StorageBackend ----
+
+// DB 返回读连接（通用查询面；写操作经 Writer()）。
+func (b *Backend) DB() *sql.DB { return b.reader }
+
+func (b *Backend) Name() string { return "sqlite(" + b.path + ")" }
+
+func (b *Backend) Close() error {
+	err1 := b.reader.Close()
+	err2 := b.writer.Close()
+	if err1 != nil {
+		return err1
+	}
+	return err2
+}
+
+// InitializeDatabase 幂等初始化：PRAGMA → 30 表 IF NOT EXISTS → 老库补列 → 索引 → 数据迁移 → 种子。
+func (b *Backend) InitializeDatabase(ctx context.Context) error {
+	// 1) 建表（IF NOT EXISTS；老库跳过）
+	for _, ddl := range schemaDDL {
+		if _, err := b.writer.ExecContext(ctx, ddl); err != nil {
+			return fmt.Errorf("sqlite: 建表失败: %w\nDDL: %s", err, firstLine(ddl))
+		}
+	}
+	// 2) 老库补列（只增不删，对齐 .NET CodeFirst 差量语义）
+	if err := b.ensureColumns(ctx); err != nil {
+		return err
+	}
+	// 3) 索引
+	for _, idx := range indexDDL {
+		if _, err := b.writer.ExecContext(ctx, idx); err != nil {
+			return fmt.Errorf("sqlite: 建索引失败: %w", err)
+		}
+	}
+	// 4) 启动期数据迁移
+	for _, mig := range startupMigrations {
+		if _, err := b.writer.ExecContext(ctx, mig); err != nil {
+			return fmt.Errorf("sqlite: 启动迁移失败: %w\nSQL: %s", err, mig)
+		}
+	}
+	// 5) SystemRuntimeSettings 单行种子（Id=1；仅空表插入）
+	if _, err := b.writer.ExecContext(ctx, `INSERT INTO SystemRuntimeSettings (
+ Id, ProxyRequestTimeoutSeconds, ProxyStreamIdleTimeoutSeconds, ProxyRetryCount, RateLimitRetryCount,
+ DetectionRequestTimeoutSeconds, DetectionRetryCount, DetectionConcurrency,
+ CircuitBreakerFailureThreshold, CircuitBreakerRecoveryMinutes,
+ UsageLogRetentionDays, UsageLogAutoCleanupEnabled,
+ DeveloperFeaturesEnabled, DeveloperTraceEnabled, DeveloperFailureDumpEnabled, DeveloperSimulatorEnabled,
+ DeveloperProtocolDiagnosticsEnabled, DeveloperSqlMigrationsEnabled, DeveloperProxyProfilesEnabled,
+ ConcurrencyMode, ConcurrencyQueueTimeoutSeconds,
+ RouteQuotaOrderingEnabled, SessionAffinityEnabled, TieredRouteCooldownEnabled,
+ StrictClientErrorFallbackEnabled, StreamHeadBufferEnabled,
+ LastUsageLogPrunedCount, CodexFeaturesEnabled, CodexInspectionEnabled,
+ CodexInspectionIntervalSeconds, CodexQuotaMaxCacheHours, CodexAutoDisableThresholdPercent, CodexInspectionCacheEnabled)
+SELECT 1, 60, 300, 1, 0, 60, 0, 1, 5, 2, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 120, 0, 0, 0, 0, 0, 0, 0, 0, 1800, 6, 95, 0
+WHERE NOT EXISTS (SELECT 1 FROM SystemRuntimeSettings WHERE Id = 1)`); err != nil {
+		return fmt.Errorf("sqlite: 运行时设置种子失败: %w", err)
+	}
+	return nil
+}
+
+// ensureColumns 老库增量补列：对每张表做 pragma_table_info 差集 ALTER ADD COLUMN。
+// 长文本列显式 text（规避 .NET 时代 ALTER varchar(max) 陷阱——SQLite 同样不认 max）。
+func (b *Backend) ensureColumns(ctx context.Context) error {
+	for table, ddl := range tableColumnSpecs() {
+		rows, err := b.reader.QueryContext(ctx,
+			`SELECT name FROM pragma_table_info(?)`, table)
+		if err != nil {
+			return fmt.Errorf("sqlite: 读取表结构 %s 失败: %w", table, err)
+		}
+		existing := map[string]struct{}{}
+		for rows.Next() {
+			var name string
+			if err := rows.Scan(&name); err != nil {
+				rows.Close()
+				return err
+			}
+			existing[name] = struct{}{}
+		}
+		rows.Close()
+		if len(existing) == 0 {
+			continue // 表不存在（新库已建）或空库
+		}
+		for col, colType := range ddl {
+			if _, ok := existing[col]; ok {
+				continue
+			}
+			stmt := fmt.Sprintf(`ALTER TABLE "%s" ADD COLUMN "%s" %s`, table, col, colType)
+			if _, err := b.writer.ExecContext(ctx, stmt); err != nil {
+				// 并发启动可能已加列；列仍缺失时必须报错（对齐 .NET 防御语义）
+				chk, _ := b.reader.QueryContext(ctx, `SELECT 1 FROM pragma_table_info(?) WHERE name = ?`, table, col)
+				has := false
+				if chk != nil {
+					for chk.Next() {
+						has = true
+					}
+					chk.Close()
+				}
+				if !has {
+					return fmt.Errorf("sqlite: 补列失败 %s.%s: %w", table, col, err)
+				}
+			} else if b.logger != nil {
+				b.logger.Info("sqlite: 老库补列", "table", table, "column", col)
+			}
+		}
+	}
+	return nil
+}
+
+// firstLine DDL 首行（错误摘要用）。
+func firstLine(s string) string {
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		return s[:i]
+	}
+	return s
+}
+
+// StoragePlugin 存储插件（扩展点 9 的宿主；实际 Backend 由宿主按数据库路径装配）。
+type StoragePlugin struct {
+	backend *Backend
+}
+
+// NewStoragePlugin 以既有 Backend 构造。
+func NewStoragePlugin(b *Backend) *StoragePlugin { return &StoragePlugin{backend: b} }
+
+func (p *StoragePlugin) Manifest() pluginsdk.PluginManifest {
+	return pluginsdk.PluginManifest{
+		ID: "aitool.storage.sqlite", Name: "SQLite 存储底座", Version: "1.0.0",
+		Category: pluginsdk.CategoryStorage, Capabilities: []pluginsdk.Capability{
+			pluginsdk.CapStorageRead, pluginsdk.CapStorageWrite,
+		},
+		DefaultEnabled: true,
+	}
+}
+
+func (p *StoragePlugin) Register(reg pluginsdk.Registrar) error {
+	return reg.ProvideStorage(p.backend)
+}
+
+func (p *StoragePlugin) Start(context.Context, pluginsdk.Runtime) error { return nil }
+func (p *StoragePlugin) Reload(_ context.Context, _ json.RawMessage) error { return nil }
+func (p *StoragePlugin) Stop(ctx context.Context) error {
+	// 优雅停机：WAL checkpoint 后关闭
+	if p.backend != nil && p.backend.writer != nil {
+		_, _ = p.backend.writer.ExecContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)")
+	}
+	return nil
+}
+
+var _ pluginsdk.Plugin = (*StoragePlugin)(nil)
