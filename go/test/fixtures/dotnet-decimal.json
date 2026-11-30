@@ -1,0 +1,5456 @@
+[
+ {
+  "kind": "dec_parse",
+  "input": "0",
+  "result": "0",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "0.0",
+  "result": "0.0",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "-0.0",
+  "result": "0.0",
+  "scale": 1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_parse",
+  "input": "0.0148",
+  "result": "0.0148",
+  "scale": 4,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "5",
+  "result": "5",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "7.60",
+  "result": "7.60",
+  "scale": 2,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "1E-2",
+  "result": "0.01",
+  "scale": 2,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "1e2",
+  "result": "100",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "1.5E+3",
+  "result": "1500",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": ".5",
+  "result": "0.5",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "5.",
+  "result": "5",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": " 1.5 ",
+  "result": "1.5",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "+2.50",
+  "result": "2.50",
+  "scale": 2,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "1234567.891",
+  "result": "1234567.891",
+  "scale": 3,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "79228162514264337593543950335",
+  "result": "79228162514264337593543950335",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "-79228162514264337593543950335",
+  "result": "-79228162514264337593543950335",
+  "scale": 0,
+  "sign": -1
+ },
+ {
+  "kind": "dec_parse",
+  "input": "0.0000000000000000000000000001",
+  "result": "0.0000000000000000000000000001",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "1.2345678901234567890123456789",
+  "result": "1.2345678901234567890123456789",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "1.00000000000000000000000000000",
+  "result": "1.0000000000000000000000000000",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "0.1000000000000000000000000000000",
+  "result": "0.1000000000000000000000000000",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "79228162514264337593543950336",
+  "result": "error:OverflowException",
+  "scale": -1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_parse",
+  "input": "1E+29",
+  "result": "error:OverflowException",
+  "scale": -1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_parse",
+  "input": "1E-29",
+  "result": "0.0000000000000000000000000000",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "1.5E29",
+  "result": "error:OverflowException",
+  "scale": -1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_parse",
+  "input": "0.9E29",
+  "result": "error:OverflowException",
+  "scale": -1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_parse",
+  "input": "",
+  "result": "error:FormatException",
+  "scale": -1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_parse",
+  "input": "abc",
+  "result": "error:FormatException",
+  "scale": -1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_parse",
+  "input": "1,234",
+  "result": "error:FormatException",
+  "scale": -1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_parse",
+  "input": "1.2.3",
+  "result": "error:FormatException",
+  "scale": -1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_parse",
+  "input": "NaN",
+  "result": "error:FormatException",
+  "scale": -1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_parse",
+  "input": "-1.5",
+  "result": "-1.5",
+  "scale": 1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_parse",
+  "input": "007",
+  "result": "7",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "0.10",
+  "result": "0.10",
+  "scale": 2,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "0.00000000000000000000000000005",
+  "result": "0.0000000000000000000000000000",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "0.00000000000000000000000000015",
+  "result": "0.0000000000000000000000000002",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "0.00000000000000000000000000025",
+  "result": "0.0000000000000000000000000002",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "1.00000000000000000000000000005",
+  "result": "1.0000000000000000000000000000",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "1.00000000000000000000000000015",
+  "result": "1.0000000000000000000000000002",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "1.00000000000000000000000000004",
+  "result": "1.0000000000000000000000000000",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "1.000000000000000000000000000049",
+  "result": "1.0000000000000000000000000000",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "123456789012345678901234.56785",
+  "result": "123456789012345678901234.56785",
+  "scale": 5,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "1.23456789012345678901234567895",
+  "result": "1.2345678901234567890123456790",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "7922816251426433759354395033.45",
+  "result": "7922816251426433759354395033.4",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "7922816251426433759354395033.5",
+  "result": "7922816251426433759354395033.5",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "9999999999999999999999999999.99",
+  "result": "10000000000000000000000000000",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "1E28",
+  "result": "10000000000000000000000000000",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "1.5E27",
+  "result": "1500000000000000000000000000",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "12345E-32",
+  "result": "0.0000000000000000000000000001",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "1e-28",
+  "result": "0.0000000000000000000000000001",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "7922816251426433759354395033.44",
+  "result": "7922816251426433759354395033.4",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "1E+28",
+  "result": "10000000000000000000000000000",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "0.000000000000000000000000000149",
+  "result": "0.0000000000000000000000000001",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "0.000000000000000000000000000150",
+  "result": "0.0000000000000000000000000002",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "-0.00000000000000000000000000005",
+  "result": "0.0000000000000000000000000000",
+  "scale": 28,
+  "sign": -1
+ },
+ {
+  "kind": "dec_parse",
+  "input": "-1.00000000000000000000000000015",
+  "result": "-1.0000000000000000000000000002",
+  "scale": 28,
+  "sign": -1
+ },
+ {
+  "kind": "dec_parse",
+  "input": "5E-1",
+  "result": "0.5",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "5e-1",
+  "result": "0.5",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "1.50E1",
+  "result": "15.0",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "1.50E+0",
+  "result": "1.50",
+  "scale": 2,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "0E-28",
+  "result": "0.0000000000000000000000000000",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "1.7976931348623157E+308",
+  "result": "error:OverflowException",
+  "scale": -1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_parse",
+  "input": "1E-1000",
+  "result": "0.0000000000000000000000000000",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "  +0012.3400  ",
+  "result": "12.3400",
+  "scale": 4,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "1_000",
+  "result": "error:FormatException",
+  "scale": -1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_parse",
+  "input": "١٢٣",
+  "result": "error:FormatException",
+  "scale": -1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_parse",
+  "input": "7922816251426433759354395033.4505",
+  "result": "7922816251426433759354395033.5",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "7922816251426433759354395033.4504",
+  "result": "7922816251426433759354395033.5",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "7922816251426433759354395033.4495",
+  "result": "7922816251426433759354395033.4",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "7922816251426433759354395033.455",
+  "result": "7922816251426433759354395033.5",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "9999999999999999999999999999.9949",
+  "result": "10000000000000000000000000000",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "9999999999999999999999999999.995",
+  "result": "10000000000000000000000000000",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "9999999999999999999999999999.99499",
+  "result": "10000000000000000000000000000",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "7922816251426433759354395033.45050000000000000000000000005",
+  "result": "7922816251426433759354395033.5",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "1.4505",
+  "result": "1.4505",
+  "scale": 4,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "1.45051",
+  "result": "1.45051",
+  "scale": 5,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "1E+28",
+  "result": "10000000000000000000000000000",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "1E+27",
+  "result": "1000000000000000000000000000",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "9E+28",
+  "result": "error:OverflowException",
+  "scale": -1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_parse",
+  "input": "8E+28",
+  "result": "error:OverflowException",
+  "scale": -1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_parse",
+  "input": "7.9E+28",
+  "result": "79000000000000000000000000000",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "7.93E+28",
+  "result": "error:OverflowException",
+  "scale": -1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_parse",
+  "input": "0.79228162514264337593543950335E+29",
+  "result": "79228162514264337593543950335",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "792281625142643375935439503350E-1",
+  "result": "79228162514264337593543950335",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "7922816251426433759354395033599E-2",
+  "result": "error:OverflowException",
+  "scale": -1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_parse",
+  "input": "00000",
+  "result": "0",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "0.0000",
+  "result": "0.0000",
+  "scale": 4,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "-0",
+  "result": "0",
+  "scale": 0,
+  "sign": -1
+ },
+ {
+  "kind": "dec_parse",
+  "input": "+0",
+  "result": "0",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "0e5",
+  "result": "0",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "0E-5",
+  "result": "0.00000",
+  "scale": 5,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "0.0e-5",
+  "result": "0.000000",
+  "scale": 6,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "1e",
+  "result": "error:FormatException",
+  "scale": -1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_parse",
+  "input": "1e+",
+  "result": "error:FormatException",
+  "scale": -1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_parse",
+  "input": "1E-",
+  "result": "error:FormatException",
+  "scale": -1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_parse",
+  "input": "e5",
+  "result": "error:FormatException",
+  "scale": -1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_parse",
+  "input": "1 e5",
+  "result": "error:FormatException",
+  "scale": -1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_parse",
+  "input": "1.5 ",
+  "result": "1.5",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": " 1.5",
+  "result": "1.5",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "1.5e3.5",
+  "result": "error:FormatException",
+  "scale": -1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_parse",
+  "input": "--1",
+  "result": "error:FormatException",
+  "scale": -1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_parse",
+  "input": "+-1",
+  "result": "error:FormatException",
+  "scale": -1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_parse",
+  "input": "1-5",
+  "result": "error:FormatException",
+  "scale": -1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_parse",
+  "input": "١",
+  "result": "error:FormatException",
+  "scale": -1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_parse",
+  "input": "1 ",
+  "result": "error:FormatException",
+  "scale": -1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_parse",
+  "input": " 1",
+  "result": "error:FormatException",
+  "scale": -1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_parse",
+  "input": "1\t",
+  "result": "1",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "\t1",
+  "result": "1",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "1\n",
+  "result": "1",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "1\u000b",
+  "result": "1",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "1\f",
+  "result": "1",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "1\r",
+  "result": "1",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "+",
+  "result": "error:FormatException",
+  "scale": -1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_parse",
+  "input": "-",
+  "result": "error:FormatException",
+  "scale": -1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_parse",
+  "input": ".",
+  "result": "error:FormatException",
+  "scale": -1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_parse",
+  "input": "+.",
+  "result": "error:FormatException",
+  "scale": -1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_parse",
+  "input": "-.e5",
+  "result": "error:FormatException",
+  "scale": -1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_parse",
+  "input": "5e05",
+  "result": "500000",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "1E00005",
+  "result": "100000",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "7922816251426433759354395033.499950",
+  "result": "7922816251426433759354395033.5",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "7922816251426433759354395033.450000000000000000000000000049",
+  "result": "7922816251426433759354395033.5",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "79228162514264337593543950335.5",
+  "result": "error:OverflowException",
+  "scale": -1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_parse",
+  "input": "79228162514264337593543950335.4",
+  "result": "79228162514264337593543950335",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "79228162514264337593543950335.49",
+  "result": "79228162514264337593543950335",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "79228162514264337593543950334.95",
+  "result": "79228162514264337593543950335",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "79228162514264337593543950334.94",
+  "result": "79228162514264337593543950335",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "0E-29",
+  "result": "0.0000000000000000000000000000",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "0E-100",
+  "result": "0.0000000000000000000000000000",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "0.00E-27",
+  "result": "0.0000000000000000000000000000",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "0.00E-30",
+  "result": "0.0000000000000000000000000000",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "0.5E-29",
+  "result": "0.0000000000000000000000000000",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "0.6E-29",
+  "result": "0.0000000000000000000000000000",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "0.15E-28",
+  "result": "0.0000000000000000000000000000",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "1.0000000000000000000000000000499999",
+  "result": "1.0000000000000000000000000000",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "9999999999999999999999999999.94999",
+  "result": "10000000000000000000000000000",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "99999999999999999999999999999.5",
+  "result": "error:OverflowException",
+  "scale": -1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_parse",
+  "input": "99999999999999999999999999999.4",
+  "result": "error:OverflowException",
+  "scale": -1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_parse",
+  "input": "1.23456789012345678901234567890123456789",
+  "result": "1.2345678901234567890123456789",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "1.23456789012345678901234567895000",
+  "result": "1.2345678901234567890123456790",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "1.23456789012345678901234567895001",
+  "result": "1.2345678901234567890123456790",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "12345678901234567890123456789012345E-40",
+  "result": "0.0000012345678901234567890123",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "12345678901234567890123456789012345E-30",
+  "result": "12345.678901234567890123456789",
+  "scale": 24,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "1E+96",
+  "result": "error:OverflowException",
+  "scale": -1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_parse",
+  "input": "1E+97",
+  "result": "error:OverflowException",
+  "scale": -1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_parse",
+  "input": "9E+96",
+  "result": "error:OverflowException",
+  "scale": -1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_parse",
+  "input": "1E+1000",
+  "result": "error:OverflowException",
+  "scale": -1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_parse",
+  "input": "0.99999999999999999999999999999995",
+  "result": "1.0000000000000000000000000000",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "0.9999999999999999999999999999999",
+  "result": "1.0000000000000000000000000000",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "0.9999999999999999999999999994",
+  "result": "0.9999999999999999999999999994",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "0.9999999999999999999999999995",
+  "result": "0.9999999999999999999999999995",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "0.9999999999999999999999999996",
+  "result": "0.9999999999999999999999999996",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "0.999999999999999999999999999959",
+  "result": "1.0000000000000000000000000000",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "0.999999999999999999999999999949",
+  "result": "0.9999999999999999999999999999",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "0.99999999999999999999999999950000",
+  "result": "0.9999999999999999999999999995",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "0.99999999999999999999999999950001",
+  "result": "0.9999999999999999999999999995",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "0.1000000000000000000000000000049",
+  "result": "0.1000000000000000000000000000",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "0.29999999999999999999999999999999",
+  "result": "0.3000000000000000000000000000",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "0.000000000000000000000000000015",
+  "result": "0.0000000000000000000000000000",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "9999999999999999999999999999.999999999999999999999999999999",
+  "result": "10000000000000000000000000000",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "9999999999999999999999999999.9999999999999999999999999994",
+  "result": "10000000000000000000000000000",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "9999999999999999999999999999.9999999999999999999999999995",
+  "result": "10000000000000000000000000000",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_parse",
+  "input": "9999999999999999999999999999.9999999999999999999999999996",
+  "result": "10000000000000000000000000000",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_unop",
+  "op": "floor",
+  "a": "-0.5",
+  "digits": null,
+  "result": "-1",
+  "scale": 0,
+  "sign": -1
+ },
+ {
+  "kind": "dec_unop",
+  "op": "ceil",
+  "a": "-0.5",
+  "digits": null,
+  "result": "0",
+  "scale": 0,
+  "sign": -1
+ },
+ {
+  "kind": "dec_unop",
+  "op": "trunc",
+  "a": "-0.5",
+  "digits": null,
+  "result": "0",
+  "scale": 0,
+  "sign": -1
+ },
+ {
+  "kind": "dec_unop",
+  "op": "floor",
+  "a": "-0.0",
+  "digits": null,
+  "result": "0",
+  "scale": 0,
+  "sign": -1
+ },
+ {
+  "kind": "dec_unop",
+  "op": "ceil",
+  "a": "-0.0",
+  "digits": null,
+  "result": "0",
+  "scale": 0,
+  "sign": -1
+ },
+ {
+  "kind": "dec_unop",
+  "op": "trunc",
+  "a": "-0.001",
+  "digits": null,
+  "result": "0",
+  "scale": 0,
+  "sign": -1
+ },
+ {
+  "kind": "dec_unop",
+  "op": "floor",
+  "a": "-1.5",
+  "digits": null,
+  "result": "-2",
+  "scale": 0,
+  "sign": -1
+ },
+ {
+  "kind": "dec_unop",
+  "op": "ceil",
+  "a": "1.5",
+  "digits": null,
+  "result": "2",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_unop",
+  "op": "ceil",
+  "a": "0.0",
+  "digits": null,
+  "result": "0",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_unop",
+  "op": "floor",
+  "a": "0.5",
+  "digits": null,
+  "result": "0",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_unop",
+  "op": "round_even",
+  "a": "-0.5",
+  "digits": 0,
+  "result": "0",
+  "scale": 0,
+  "sign": -1
+ },
+ {
+  "kind": "dec_unop",
+  "op": "round_away",
+  "a": "-0.5",
+  "digits": 0,
+  "result": "-1",
+  "scale": 0,
+  "sign": -1
+ },
+ {
+  "kind": "dec_unop",
+  "op": "round_even",
+  "a": "-1.5",
+  "digits": 0,
+  "result": "-2",
+  "scale": 0,
+  "sign": -1
+ },
+ {
+  "kind": "dec_unop",
+  "op": "round_even",
+  "a": "-2.5",
+  "digits": 0,
+  "result": "-2",
+  "scale": 0,
+  "sign": -1
+ },
+ {
+  "kind": "dec_unop",
+  "op": "round_even",
+  "a": "-0.125",
+  "digits": 2,
+  "result": "-0.12",
+  "scale": 2,
+  "sign": -1
+ },
+ {
+  "kind": "dec_unop",
+  "op": "round_even",
+  "a": "-0.135",
+  "digits": 2,
+  "result": "-0.14",
+  "scale": 2,
+  "sign": -1
+ },
+ {
+  "kind": "dec_unop",
+  "op": "round_even",
+  "a": "0",
+  "digits": 2,
+  "result": "0",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_unop",
+  "op": "round_even",
+  "a": "-0.0",
+  "digits": 2,
+  "result": "0.0",
+  "scale": 1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_unop",
+  "op": "round_even",
+  "a": "1.5",
+  "digits": 1,
+  "result": "1.5",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_unop",
+  "op": "round_even",
+  "a": "1.5",
+  "digits": 5,
+  "result": "1.5",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_unop",
+  "op": "round_even",
+  "a": "-1.005",
+  "digits": 2,
+  "result": "-1.00",
+  "scale": 2,
+  "sign": -1
+ },
+ {
+  "kind": "dec_unop",
+  "op": "round_even",
+  "a": "9999999999999999999999999999.5",
+  "digits": 0,
+  "result": "10000000000000000000000000000",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_unop",
+  "op": "round_even",
+  "a": "792281625142643375935439503.35",
+  "digits": 1,
+  "result": "792281625142643375935439503.4",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_unop",
+  "op": "round_even",
+  "a": "792281625142643375935439503.34",
+  "digits": 1,
+  "result": "792281625142643375935439503.3",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_unop",
+  "op": "round_away",
+  "a": "792281625142643375935439503.35",
+  "digits": 1,
+  "result": "792281625142643375935439503.4",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_unop",
+  "op": "round_even",
+  "a": "123.456789",
+  "digits": 28,
+  "result": "123.456789",
+  "scale": 6,
+  "sign": 0
+ },
+ {
+  "kind": "dec_unop",
+  "op": "round_even",
+  "a": "-123.456",
+  "digits": 2,
+  "result": "-123.46",
+  "scale": 2,
+  "sign": -1
+ },
+ {
+  "kind": "dec_unop",
+  "op": "round_away",
+  "a": "-123.455",
+  "digits": 2,
+  "result": "-123.46",
+  "scale": 2,
+  "sign": -1
+ },
+ {
+  "kind": "dec_unop",
+  "op": "neg",
+  "a": "-0",
+  "digits": null,
+  "result": "0",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_unop",
+  "op": "abs",
+  "a": "-0",
+  "digits": null,
+  "result": "0",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_unop",
+  "op": "neg",
+  "a": "0E-28",
+  "digits": null,
+  "result": "0.0000000000000000000000000000",
+  "scale": 28,
+  "sign": -1
+ },
+ {
+  "kind": "dec_unop",
+  "op": "trunc",
+  "a": "0E-28",
+  "digits": null,
+  "result": "0",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "add",
+  "a": "0",
+  "b": "0",
+  "result": "0",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "add",
+  "a": "1",
+  "b": "1",
+  "result": "2",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "add",
+  "a": "1.0",
+  "b": "2.00",
+  "result": "3.00",
+  "scale": 2,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "add",
+  "a": "-1.5",
+  "b": "2.5",
+  "result": "1.0",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "add",
+  "a": "0.1",
+  "b": "0.2",
+  "result": "0.3",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "add",
+  "a": "0.1",
+  "b": "0.7",
+  "result": "0.8",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "add",
+  "a": "79228162514264337593543950335",
+  "b": "1",
+  "result": "error:OverflowException",
+  "scale": -1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_binop",
+  "op": "add",
+  "a": "0.0000000000000000000000000001",
+  "b": "0.0000000000000000000000000001",
+  "result": "0.0000000000000000000000000002",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "add",
+  "a": "-0.0",
+  "b": "0.0",
+  "result": "0.0",
+  "scale": 1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_binop",
+  "op": "add",
+  "a": "0.0",
+  "b": "-0.0",
+  "result": "0.0",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "add",
+  "a": "0",
+  "b": "-0.0",
+  "result": "0.0",
+  "scale": 1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_binop",
+  "op": "add",
+  "a": "-0.0",
+  "b": "-0.0",
+  "result": "0.0",
+  "scale": 1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_binop",
+  "op": "add",
+  "a": "1.234567890123456789012345678",
+  "b": "0.000000000000000000000000001",
+  "result": "1.234567890123456789012345679",
+  "scale": 27,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "add",
+  "a": "-79228162514264337593543950335",
+  "b": "-1",
+  "result": "error:OverflowException",
+  "scale": -1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_binop",
+  "op": "add",
+  "a": "999",
+  "b": "0.009",
+  "result": "999.009",
+  "scale": 3,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "sub",
+  "a": "1.00",
+  "b": "0.5",
+  "result": "0.50",
+  "scale": 2,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "sub",
+  "a": "0.5",
+  "b": "1.00",
+  "result": "-0.50",
+  "scale": 2,
+  "sign": -1
+ },
+ {
+  "kind": "dec_binop",
+  "op": "sub",
+  "a": "0",
+  "b": "0.00",
+  "result": "0.00",
+  "scale": 2,
+  "sign": -1
+ },
+ {
+  "kind": "dec_binop",
+  "op": "sub",
+  "a": "1",
+  "b": "1.000",
+  "result": "0.000",
+  "scale": 3,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "sub",
+  "a": "0.3",
+  "b": "0.1",
+  "result": "0.2",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "sub",
+  "a": "0.3",
+  "b": "0.1",
+  "result": "0.2",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "sub",
+  "a": "0",
+  "b": "0",
+  "result": "0",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "sub",
+  "a": "1.5",
+  "b": "1.5",
+  "result": "0.0",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "2.5",
+  "b": "4",
+  "result": "10.0",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "1.5",
+  "b": "1.5",
+  "result": "2.25",
+  "scale": 2,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "0.1",
+  "b": "3",
+  "result": "0.3",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "-2",
+  "b": "0.05",
+  "result": "-0.10",
+  "scale": 2,
+  "sign": -1
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "0",
+  "b": "0.0000000000000000000000000001",
+  "result": "0.0000000000000000000000000000",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "3.14159",
+  "b": "2.71828",
+  "result": "8.5397212652",
+  "scale": 10,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "18446744073709551616",
+  "b": "1.5",
+  "result": "27670116110564327424.0",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "79228162514264337593543950335",
+  "b": "0.5",
+  "result": "39614081257132168796771975168",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "0.5",
+  "b": "0.0000000000000000000000000001",
+  "result": "0.0000000000000000000000000000",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "1.5",
+  "b": "0.0000000000000000000000000001",
+  "result": "0.0000000000000000000000000002",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "2.5",
+  "b": "0.0000000000000000000000000001",
+  "result": "0.0000000000000000000000000002",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "0.05",
+  "b": "0.00000000000000000000000000001",
+  "result": "0.0000000000000000000000000000",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "1.234567890123456789012345678",
+  "b": "1.000000000000000000000000001",
+  "result": "1.2345678901234567890123456792",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "7922816251426433759354395033",
+  "b": "1.0000000000000000000000000001",
+  "result": "7922816251426433759354395034",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "1000000",
+  "b": "0.5",
+  "result": "500000.0",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "200000",
+  "b": "0.5",
+  "result": "100000.0",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "100000",
+  "b": "25",
+  "result": "2500000",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "1000000",
+  "b": "5",
+  "result": "5000000",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "-0.0",
+  "b": "5",
+  "result": "0.0",
+  "scale": 1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "0",
+  "b": "-1.5",
+  "result": "0.0",
+  "scale": 1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "1",
+  "b": "3",
+  "result": "0.3333333333333333333333333333",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "1.0",
+  "b": "3",
+  "result": "0.3333333333333333333333333333",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "100",
+  "b": "3",
+  "result": "33.333333333333333333333333333",
+  "scale": 27,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "1",
+  "b": "7",
+  "result": "0.1428571428571428571428571429",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "10",
+  "b": "4",
+  "result": "2.5",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "1.00",
+  "b": "2",
+  "result": "0.50",
+  "scale": 2,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "1",
+  "b": "2",
+  "result": "0.5",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "1",
+  "b": "4",
+  "result": "0.25",
+  "scale": 2,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "1.000",
+  "b": "4",
+  "result": "0.250",
+  "scale": 3,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "22",
+  "b": "7",
+  "result": "3.1428571428571428571428571429",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "1",
+  "b": "0",
+  "result": "error:DivideByZeroException",
+  "scale": -1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "-1",
+  "b": "3",
+  "result": "-0.3333333333333333333333333333",
+  "scale": 28,
+  "sign": -1
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "0",
+  "b": "3",
+  "result": "0",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "0.00",
+  "b": "3",
+  "result": "0.00",
+  "scale": 2,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "1",
+  "b": "1.0",
+  "result": "1",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "2.5",
+  "b": "0.5",
+  "result": "5",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "0.1",
+  "b": "0.01",
+  "result": "10",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "1",
+  "b": "0.3333333333333333333333333333",
+  "result": "3.0000000000000000000000000003",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "1",
+  "b": "200",
+  "result": "0.005",
+  "scale": 3,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "1",
+  "b": "1024",
+  "result": "0.0009765625",
+  "scale": 10,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "79228162514264337593543950335",
+  "b": "0.0000000000000000000000000001",
+  "result": "error:OverflowException",
+  "scale": -1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "1.00",
+  "b": "0.20",
+  "result": "5",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "10",
+  "b": "0.1",
+  "result": "100",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "1",
+  "b": "10",
+  "result": "0.1",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "1.0",
+  "b": "10",
+  "result": "0.1",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "100",
+  "b": "0.01",
+  "result": "10000",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "1",
+  "b": "0.0",
+  "result": "error:DivideByZeroException",
+  "scale": -1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "0",
+  "b": "0",
+  "result": "error:DivideByZeroException",
+  "scale": -1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "-7.5",
+  "b": "2.5",
+  "result": "-3",
+  "scale": 0,
+  "sign": -1
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "7.5",
+  "b": "-2",
+  "result": "-3.75",
+  "scale": 2,
+  "sign": -1
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "5000000",
+  "b": "1000000",
+  "result": "5",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "100000.0",
+  "b": "1000000",
+  "result": "0.1",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "2500000",
+  "b": "1000000",
+  "result": "2.5",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "12345",
+  "b": "1000000",
+  "result": "0.012345",
+  "scale": 6,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "1234500",
+  "b": "1000000",
+  "result": "1.2345",
+  "scale": 4,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "123450000",
+  "b": "1000000",
+  "result": "123.45",
+  "scale": 2,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "79228162514264337593543950335",
+  "b": "3",
+  "result": "26409387504754779197847983445",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "1",
+  "b": "6",
+  "result": "0.1666666666666666666666666667",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "2",
+  "b": "3",
+  "result": "0.6666666666666666666666666667",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "1",
+  "b": "9",
+  "result": "0.1111111111111111111111111111",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "1",
+  "b": "1024000000",
+  "result": "0.0000000009765625",
+  "scale": 16,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "0.0000000000000000000000000001",
+  "b": "2",
+  "result": "0",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "123456789012345678901234.5678",
+  "b": "7",
+  "result": "17636684144620811271604.938257",
+  "scale": 6,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "123456789012345678901234.5678",
+  "b": "0.0000000000000000000000000001",
+  "result": "error:OverflowException",
+  "scale": -1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_binop",
+  "op": "add",
+  "a": "-0.0",
+  "b": "0.00",
+  "result": "0.00",
+  "scale": 2,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "add",
+  "a": "0.00",
+  "b": "-0.0",
+  "result": "0.00",
+  "scale": 2,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "add",
+  "a": "0.0",
+  "b": "-0.00",
+  "result": "0.00",
+  "scale": 2,
+  "sign": -1
+ },
+ {
+  "kind": "dec_binop",
+  "op": "add",
+  "a": "-0.00",
+  "b": "0.0",
+  "result": "0.00",
+  "scale": 2,
+  "sign": -1
+ },
+ {
+  "kind": "dec_binop",
+  "op": "add",
+  "a": "1.5",
+  "b": "-1.50",
+  "result": "0.00",
+  "scale": 2,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "add",
+  "a": "-1.5",
+  "b": "1.50",
+  "result": "0.00",
+  "scale": 2,
+  "sign": -1
+ },
+ {
+  "kind": "dec_binop",
+  "op": "add",
+  "a": "-1.50",
+  "b": "1.5",
+  "result": "0.00",
+  "scale": 2,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "add",
+  "a": "2.50",
+  "b": "-2.5",
+  "result": "0.00",
+  "scale": 2,
+  "sign": -1
+ },
+ {
+  "kind": "dec_binop",
+  "op": "add",
+  "a": "-2.50",
+  "b": "2.5",
+  "result": "0.00",
+  "scale": 2,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "add",
+  "a": "0.0",
+  "b": "0.00",
+  "result": "0.00",
+  "scale": 2,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "add",
+  "a": "0.00",
+  "b": "0.0",
+  "result": "0.00",
+  "scale": 2,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "add",
+  "a": "0",
+  "b": "0",
+  "result": "0",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "add",
+  "a": "0.0",
+  "b": "0.0",
+  "result": "0.0",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "sub",
+  "a": "0.0",
+  "b": "0.00",
+  "result": "0.00",
+  "scale": 2,
+  "sign": -1
+ },
+ {
+  "kind": "dec_binop",
+  "op": "sub",
+  "a": "0.00",
+  "b": "0.0",
+  "result": "0.00",
+  "scale": 2,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "sub",
+  "a": "-0.0",
+  "b": "0.0",
+  "result": "0.0",
+  "scale": 1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_binop",
+  "op": "sub",
+  "a": "1.5",
+  "b": "1.50",
+  "result": "0.00",
+  "scale": 2,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "sub",
+  "a": "1.50",
+  "b": "1.5",
+  "result": "0.00",
+  "scale": 2,
+  "sign": -1
+ },
+ {
+  "kind": "dec_binop",
+  "op": "sub",
+  "a": "-1.5",
+  "b": "-1.50",
+  "result": "0.00",
+  "scale": 2,
+  "sign": -1
+ },
+ {
+  "kind": "dec_binop",
+  "op": "sub",
+  "a": "0.0",
+  "b": "0",
+  "result": "0.0",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "sub",
+  "a": "0",
+  "b": "0.0",
+  "result": "0.0",
+  "scale": 1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "1",
+  "b": "2000000000000000000000000000",
+  "result": "0.0000000000000000000000000005",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "1",
+  "b": "3000000000000000000000000000",
+  "result": "0.0000000000000000000000000003",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "1",
+  "b": "1500000000000000000000000000",
+  "result": "0.0000000000000000000000000007",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "3",
+  "b": "3000000000000000000000000000",
+  "result": "0.000000000000000000000000001",
+  "scale": 27,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "1",
+  "b": "600000000000000000000000000",
+  "result": "0.0000000000000000000000000017",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "2000000000000000000000000000",
+  "b": "3000000000000000000000000000",
+  "result": "0.6666666666666666666666666667",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "10",
+  "b": "4000000000000000000000000000",
+  "result": "0.0000000000000000000000000025",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "1",
+  "b": "40",
+  "result": "0.025",
+  "scale": 3,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "1.0",
+  "b": "40",
+  "result": "0.025",
+  "scale": 3,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "1.000",
+  "b": "8",
+  "result": "0.125",
+  "scale": 3,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "1.00",
+  "b": "8",
+  "result": "0.125",
+  "scale": 3,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "1.0000",
+  "b": "8",
+  "result": "0.1250",
+  "scale": 4,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "1",
+  "b": "5",
+  "result": "0.2",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "1.0",
+  "b": "5",
+  "result": "0.2",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "1.00",
+  "b": "5",
+  "result": "0.20",
+  "scale": 2,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "10",
+  "b": "5",
+  "result": "2",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "10.0",
+  "b": "5",
+  "result": "2.0",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "10.00",
+  "b": "4",
+  "result": "2.50",
+  "scale": 2,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "100",
+  "b": "8",
+  "result": "12.5",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "1",
+  "b": "30000000000000000000000000000",
+  "result": "0",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "5000000000000000000000000000",
+  "b": "3000000000000000000000000000",
+  "result": "1.6666666666666666666666666667",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "79228162514264337593543950335",
+  "b": "7",
+  "result": "11318308930609191084791992905",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "30000000000000000000000000000",
+  "b": "3",
+  "result": "10000000000000000000000000000",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "29999999999999999999999999999",
+  "b": "3",
+  "result": "10000000000000000000000000000",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "79228162514264337593543950335",
+  "b": "0.5",
+  "result": "error:OverflowException",
+  "scale": -1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "0.0000000000000000000000000005",
+  "b": "2",
+  "result": "0.0000000000000000000000000002",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "0.0000000000000000000000000015",
+  "b": "2",
+  "result": "0.0000000000000000000000000008",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "1.5",
+  "b": "0.0000000000000000000000000001",
+  "result": "15000000000000000000000000000",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "15",
+  "b": "0.0000000000000000000000000001",
+  "result": "error:OverflowException",
+  "scale": -1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "150",
+  "b": "0.0000000000000000000000000001",
+  "result": "error:OverflowException",
+  "scale": -1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "1",
+  "b": "0.0000000000000000000000000003",
+  "result": "3333333333333333333333333333.3",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "0.10",
+  "b": "4",
+  "result": "0.025",
+  "scale": 3,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "0.0000001",
+  "b": "4",
+  "result": "0.000000025",
+  "scale": 9,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "12345.6789",
+  "b": "0.001",
+  "result": "12345678.9",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "1",
+  "b": "0.0000001",
+  "result": "10000000",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "0",
+  "b": "0.0000000000000000000000000001",
+  "result": "0",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "1.2345",
+  "b": "10",
+  "result": "0.12345",
+  "scale": 5,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "1.2345",
+  "b": "100",
+  "result": "0.012345",
+  "scale": 6,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "1.2345",
+  "b": "1000000",
+  "result": "0.0000012345",
+  "scale": 10,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "100000",
+  "b": "1000000",
+  "result": "0.1",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "1000000",
+  "b": "1000000",
+  "result": "1",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "1500000",
+  "b": "1000000",
+  "result": "1.5",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "1",
+  "b": "3000000",
+  "result": "0.0000003333333333333333333333",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "1.0",
+  "b": "3000000",
+  "result": "0.0000003333333333333333333333",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "1.00",
+  "b": "3000000",
+  "result": "0.0000003333333333333333333333",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "100",
+  "b": "3000000",
+  "result": "0.0000333333333333333333333333",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "1000",
+  "b": "3000000",
+  "result": "0.0003333333333333333333333333",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "10000000",
+  "b": "3000000",
+  "result": "3.3333333333333333333333333333",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "1.0000000000000000000000000001",
+  "b": "1.5",
+  "result": "1.5000000000000000000000000002",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "123456789.123456789",
+  "b": "987654321.987654321",
+  "result": "121932631356500531.34720316911",
+  "scale": 11,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "1451",
+  "b": "0.00000000000000000000000000001",
+  "result": "0.0000000000000000000000000000",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "1449",
+  "b": "0.00000000000000000000000000001",
+  "result": "0.0000000000000000000000000000",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "14505",
+  "b": "0.0000000000000000000000000000001",
+  "result": "0.0000000000000000000000000000",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "-0.5",
+  "b": "0.0000000000000000000000000001",
+  "result": "0.0000000000000000000000000000",
+  "scale": 28,
+  "sign": -1
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "-1.5",
+  "b": "0.0000000000000000000000000001",
+  "result": "-0.0000000000000000000000000002",
+  "scale": 28,
+  "sign": -1
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "-2.5",
+  "b": "0.0000000000000000000000000001",
+  "result": "-0.0000000000000000000000000002",
+  "scale": 28,
+  "sign": -1
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "1.00",
+  "b": "3E28",
+  "result": "0",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "1",
+  "b": "1.02E27",
+  "result": "0.000000000000000000000000001",
+  "scale": 27,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "1",
+  "b": "9.8E26",
+  "result": "0.000000000000000000000000001",
+  "scale": 27,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "1E28",
+  "b": "3",
+  "result": "3333333333333333333333333333.3",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "1E26",
+  "b": "3",
+  "result": "33333333333333333333333333.333",
+  "scale": 3,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "1E27",
+  "b": "3",
+  "result": "333333333333333333333333333.33",
+  "scale": 2,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "1.0004",
+  "b": "9.8E26",
+  "result": "0.000000000000000000000000001",
+  "scale": 27,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "1.0004000000000000000000000000",
+  "b": "9.8E26",
+  "result": "0.000000000000000000000000001",
+  "scale": 27,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "3E28",
+  "b": "3",
+  "result": "10000000000000000000000000000",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "49999999999999999999999999999",
+  "b": "5",
+  "result": "10000000000000000000000000000",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "2",
+  "b": "3",
+  "result": "0.6666666666666666666666666667",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "7",
+  "b": "11",
+  "result": "0.6363636363636363636363636364",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "1",
+  "b": "13",
+  "result": "0.0769230769230769230769230769",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "1.5",
+  "b": "0.3",
+  "result": "5",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "1.50",
+  "b": "0.3",
+  "result": "5.0",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "1.5",
+  "b": "0.30",
+  "result": "5",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "1.50",
+  "b": "0.30",
+  "result": "5",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "0.0000003",
+  "b": "0.3",
+  "result": "0.000001",
+  "scale": 6,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "0.00000030",
+  "b": "0.3",
+  "result": "0.0000010",
+  "scale": 7,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "10.00",
+  "b": "2.50",
+  "result": "4",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "10.00",
+  "b": "0.25",
+  "result": "40",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "1.00",
+  "b": "0.125",
+  "result": "8",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "0.100",
+  "b": "0.020",
+  "result": "5",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "0.100",
+  "b": "0.0250",
+  "result": "4",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "1",
+  "b": "3.3333333333333333333333333333",
+  "result": "0.3",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "100",
+  "b": "33333333333333333333333333333",
+  "result": "0.000000000000000000000000003",
+  "scale": 27,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "3",
+  "b": "10000000000000000000000000001",
+  "result": "0.0000000000000000000000000003",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "1.5",
+  "b": "0.0000000000000000000000000002",
+  "result": "7500000000000000000000000000",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "79228162514264337593543950335",
+  "b": "0.3333333333333333333333333333",
+  "result": "error:OverflowException",
+  "scale": -1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "1.00",
+  "b": "4000000000000000000000000000",
+  "result": "0.0000000000000000000000000002",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "1.000",
+  "b": "4000000000000000000000000000",
+  "result": "0.0000000000000000000000000002",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "-1",
+  "b": "3E28",
+  "result": "0",
+  "scale": 0,
+  "sign": -1
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "-1",
+  "b": "1.5E27",
+  "result": "-0.0000000000000000000000000007",
+  "scale": 28,
+  "sign": -1
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "-0.5",
+  "b": "0.0000000000000000000000000001",
+  "result": "-5000000000000000000000000000",
+  "scale": 0,
+  "sign": -1
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "0",
+  "b": "7",
+  "result": "0",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "0.000",
+  "b": "7",
+  "result": "0.000",
+  "scale": 3,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "-0.0",
+  "b": "7",
+  "result": "0.0",
+  "scale": 1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "7",
+  "b": "-0.5",
+  "result": "-14",
+  "scale": 0,
+  "sign": -1
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "3",
+  "b": "-0.5",
+  "result": "-6",
+  "scale": 0,
+  "sign": -1
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "2.5",
+  "b": "-0.5",
+  "result": "-5",
+  "scale": 0,
+  "sign": -1
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "79228162514264337593543950335",
+  "b": "-3",
+  "result": "-26409387504754779197847983445",
+  "scale": 0,
+  "sign": -1
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "-79228162514264337593543950335",
+  "b": "-3",
+  "result": "26409387504754779197847983445",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "-79228162514264337593543950335",
+  "b": "3",
+  "result": "-26409387504754779197847983445",
+  "scale": 0,
+  "sign": -1
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "1.451",
+  "b": "1E-27",
+  "result": "0.0000000000000000000000000015",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "1.451",
+  "b": "1E-26",
+  "result": "0.0000000000000000000000000145",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "1.551",
+  "b": "1E-27",
+  "result": "0.0000000000000000000000000016",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "1.455",
+  "b": "1E-27",
+  "result": "0.0000000000000000000000000015",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "1.555",
+  "b": "1E-27",
+  "result": "0.0000000000000000000000000016",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "1.4515",
+  "b": "1E-28",
+  "result": "0.0000000000000000000000000001",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "12.51",
+  "b": "1E-29",
+  "result": "0.0000000000000000000000000000",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "12.55",
+  "b": "1E-29",
+  "result": "0.0000000000000000000000000000",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "1.00005",
+  "b": "1E-32",
+  "result": "0.0000000000000000000000000000",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "1E-14",
+  "b": "1E-14",
+  "result": "0.0000000000000000000000000001",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "1.00000000000005",
+  "b": "1E-14",
+  "result": "0.0000000000000100000000000005",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "1E28",
+  "b": "0.1",
+  "result": "1000000000000000000000000000.0",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "1E28",
+  "b": "0.5",
+  "result": "5000000000000000000000000000.0",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "1E28",
+  "b": "0.01",
+  "result": "100000000000000000000000000.00",
+  "scale": 2,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "-1E28",
+  "b": "0.5",
+  "result": "-5000000000000000000000000000.0",
+  "scale": 1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "792281625142643375935439503.35",
+  "b": "10",
+  "result": "7922816251426433759354395033.5",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "792281625142643375935439503.35",
+  "b": "10.0",
+  "result": "7922816251426433759354395033.5",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "792281625142643375935439503.4",
+  "b": "10",
+  "result": "7922816251426433759354395034",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "1E-28",
+  "b": "1E-28",
+  "result": "0",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "0.5E-28",
+  "b": "0.1",
+  "result": "0.0000000000000000000000000000",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "0.25E-28",
+  "b": "0.1",
+  "result": "0.0000000000000000000000000000",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "0.05E-28",
+  "b": "0.1",
+  "result": "0.0000000000000000000000000000",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "0.15E-28",
+  "b": "0.1",
+  "result": "0.0000000000000000000000000000",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "0.000000000000000000000000001",
+  "b": "1E3",
+  "result": "0.000000000000000000000001000",
+  "scale": 27,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "0.000000000000000000000000001",
+  "b": "1E27",
+  "result": "1.000000000000000000000000000",
+  "scale": 27,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "0.000000000000000000000000001",
+  "b": "1E28",
+  "result": "10.000000000000000000000000000",
+  "scale": 27,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "79228162514264337593543950333.6",
+  "b": "10",
+  "result": "7922816251426433759354395033.4",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "79228162514264337593543950333.7",
+  "b": "10",
+  "result": "7922816251426433759354395033.4",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "79228162514264337593543950333.65",
+  "b": "10",
+  "result": "7922816251426433759354395033.4",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "55459713759985046275480765235",
+  "b": "7",
+  "result": "7922816251426435182211537891",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "-55459713759985046275480765235",
+  "b": "7",
+  "result": "-7922816251426435182211537891",
+  "scale": 0,
+  "sign": -1
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "55459713759985046275480765235",
+  "b": "-7",
+  "result": "-7922816251426435182211537891",
+  "scale": 0,
+  "sign": -1
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "79228162514264337593543950335",
+  "b": "1.0",
+  "result": "79228162514264337593543950335",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "79228162514264337593543950335",
+  "b": "1.2",
+  "result": "66023468761886947994619958612",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "79228162514264337593543950335",
+  "b": "20",
+  "result": "3961408125713216879677197516.8",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "79228162514264337593543950335",
+  "b": "0.0000000000000000000000000003",
+  "result": "error:OverflowException",
+  "scale": -1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "39614081257132168796771975167.5",
+  "b": "5",
+  "result": "7922816251426433759354395034",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "39614081257132168796771975167.6",
+  "b": "5",
+  "result": "7922816251426433759354395034",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "39614081257132168796771975167.4",
+  "b": "5",
+  "result": "7922816251426433759354395033.4",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "39614081257132168796771975167.5",
+  "b": "10.0",
+  "result": "3961408125713216879677197516.8",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "15845632502852867518708790067.1",
+  "b": "2",
+  "result": "7922816251426433759354395033.5",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "15845632502852867518708790067.1",
+  "b": "0.2",
+  "result": "79228162514264337593543950335",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "15845632502852867518708790067.1",
+  "b": "0.0000000000000000000000000002",
+  "result": "error:OverflowException",
+  "scale": -1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "26409387504754779197847983445.5",
+  "b": "3",
+  "result": "8803129168251593065949327815",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "26409387504754779197847983445.51",
+  "b": "3",
+  "result": "8803129168251593065949327815",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "26409387504754779197847983445.49",
+  "b": "3",
+  "result": "8803129168251593065949327815",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "2640938750475477919784798344.5",
+  "b": "30",
+  "result": "88031291682515930659493278.15",
+  "scale": 2,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "2640938750475477919784798344.5",
+  "b": "0.3",
+  "result": "8803129168251593065949327815",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "2640938750475477919784798344.5",
+  "b": "0.00000000000000000000000000003",
+  "result": "error:DivideByZeroException",
+  "scale": -1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "7922816251426433759354395033.5",
+  "b": "0.1",
+  "result": "79228162514264337593543950335",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "div",
+  "a": "7922816251426433759354395033.5",
+  "b": "0.01",
+  "result": "error:OverflowException",
+  "scale": -1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "2640938750475477919784798344.51",
+  "b": "3",
+  "result": "7922816251426433759354395033.5",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "2640938750475477919784798344.51",
+  "b": "3.0",
+  "result": "7922816251426433759354395033.5",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "2640938750475477919784798344.5",
+  "b": "3",
+  "result": "7922816251426433759354395033.5",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "2640938750475477919784798344.5",
+  "b": "3.00",
+  "result": "7922816251426433759354395033.5",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "2640938750475477919784798344.499999",
+  "b": "3",
+  "result": "7922816251426433759354395033.5",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "2640938750475477919784798344.500001",
+  "b": "3",
+  "result": "7922816251426433759354395033.5",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "7922816251426433759354395033.5",
+  "b": "0.1",
+  "result": "792281625142643375935439503.35",
+  "scale": 2,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "7922816251426433759354395033.5",
+  "b": "0.1000000000000000000000000001",
+  "result": "792281625142643375935439504.1",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "792281625142643375935439503.35",
+  "b": "0.1000000000000000000000000001",
+  "result": "79228162514264337593543950.41",
+  "scale": 2,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "792281625142643375935439503.35",
+  "b": "0.1000000000000000000000000002",
+  "result": "79228162514264337593543950.49",
+  "scale": 2,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "792281625142643375935439503.35",
+  "b": "0.10000000000000000000000000005",
+  "result": "79228162514264337593543950.335",
+  "scale": 3,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "7922816251426433759354395033.5",
+  "b": "0.01",
+  "result": "79228162514264337593543950.335",
+  "scale": 3,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "7922816251426433759354395033.5",
+  "b": "0.001",
+  "result": "7922816251426433759354395.0335",
+  "scale": 4,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "2640938750475477919784798344.5",
+  "b": "0.0000000000000000000000000003",
+  "result": "0.7922816251426433759354395034",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "2640938750475477919784798344.5",
+  "b": "0.0000000000000000000000000001",
+  "result": "0.2640938750475477919784798344",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "2640938750475477919784798344.5",
+  "b": "0.00000000000000000000000000005",
+  "result": "0",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "7922816251426433759354395033.5",
+  "b": "1E-27",
+  "result": "7.9228162514264337593543950335",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "7922816251426433759354395033.5",
+  "b": "1E-28",
+  "result": "0.7922816251426433759354395034",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "39614081257132168796771975167.5",
+  "b": "1E-27",
+  "result": "39.614081257132168796771975168",
+  "scale": 27,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "39614081257132168796771975167.5",
+  "b": "1E-28",
+  "result": "3.9614081257132168796771975168",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "39614081257132168796771975167.5",
+  "b": "1E-29",
+  "result": "0",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "39614081257132168796771975167.5",
+  "b": "1E-30",
+  "result": "0",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "mul",
+  "a": "39614081257132168796771975167.5",
+  "b": "1E-32",
+  "result": "0",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "add",
+  "a": "792281625142643375935439503.35",
+  "b": "0.1",
+  "result": "792281625142643375935439503.4",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "add",
+  "a": "792281625142643375935439503.35",
+  "b": "0.5",
+  "result": "792281625142643375935439503.8",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "add",
+  "a": "792281625142643375935439503.35",
+  "b": "0.6",
+  "result": "792281625142643375935439504.0",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "add",
+  "a": "792281625142643375935439503.35",
+  "b": "0.4",
+  "result": "792281625142643375935439503.8",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "add",
+  "a": "792281625142643375935439503.35",
+  "b": "1",
+  "result": "792281625142643375935439504.4",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "add",
+  "a": "792281625142643375935439503.35",
+  "b": "4",
+  "result": "792281625142643375935439507.4",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "add",
+  "a": "792281625142643375935439503.35",
+  "b": "5",
+  "result": "792281625142643375935439508.4",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "add",
+  "a": "792281625142643375935439503.35",
+  "b": "6",
+  "result": "792281625142643375935439509.4",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "add",
+  "a": "7922816251426433759354395033.5",
+  "b": "5",
+  "result": "7922816251426433759354395038",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "add",
+  "a": "7922816251426433759354395033.5",
+  "b": "4.9",
+  "result": "7922816251426433759354395038",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "add",
+  "a": "7922816251426433759354395033.5",
+  "b": "0.05",
+  "result": "7922816251426433759354395034",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "add",
+  "a": "7922816251426433759354395033.5",
+  "b": "0.0000000000000000000000000005",
+  "result": "7922816251426433759354395033.5",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "add",
+  "a": "7922816251426433759354395033.5",
+  "b": "0.0000000000000000000000000006",
+  "result": "7922816251426433759354395033.5",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "add",
+  "a": "792281625142643375935439503.35",
+  "b": "0.0000000000000000000000000001",
+  "result": "792281625142643375935439503.35",
+  "scale": 2,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "add",
+  "a": "792281625142643375935439503.35",
+  "b": "0.0000000000000000000000000004",
+  "result": "792281625142643375935439503.35",
+  "scale": 2,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "add",
+  "a": "792281625142643375935439503.35",
+  "b": "0.0000000000000000000000000005",
+  "result": "792281625142643375935439503.35",
+  "scale": 2,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "add",
+  "a": "792281625142643375935439503.35",
+  "b": "0.0000000000000000000000000006",
+  "result": "792281625142643375935439503.35",
+  "scale": 2,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "add",
+  "a": "79228162514264337593543950335",
+  "b": "1E-28",
+  "result": "79228162514264337593543950335",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "add",
+  "a": "79228162514264337593543950334",
+  "b": "5E-28",
+  "result": "79228162514264337593543950334",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "add",
+  "a": "79228162514264337593543950333",
+  "b": "5E-28",
+  "result": "79228162514264337593543950333",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "add",
+  "a": "79228162514264337593543950334",
+  "b": "6E-28",
+  "result": "79228162514264337593543950334",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "add",
+  "a": "79228162514264337593543950335",
+  "b": "6E-28",
+  "result": "79228162514264337593543950335",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "sub",
+  "a": "79228162514264337593543950335",
+  "b": "1E-28",
+  "result": "79228162514264337593543950335",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "sub",
+  "a": "79228162514264337593543950335",
+  "b": "5E-28",
+  "result": "79228162514264337593543950335",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "sub",
+  "a": "1E-28",
+  "b": "79228162514264337593543950335",
+  "result": "-79228162514264337593543950335",
+  "scale": 0,
+  "sign": -1
+ },
+ {
+  "kind": "dec_binop",
+  "op": "sub",
+  "a": "-1E-28",
+  "b": "79228162514264337593543950335",
+  "result": "-79228162514264337593543950335",
+  "scale": 0,
+  "sign": -1
+ },
+ {
+  "kind": "dec_binop",
+  "op": "add",
+  "a": "1E-28",
+  "b": "79228162514264337593543950335",
+  "result": "79228162514264337593543950335",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "add",
+  "a": "1E+26",
+  "b": "79228162514264337593543950335",
+  "result": "error:OverflowException",
+  "scale": -1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_binop",
+  "op": "add",
+  "a": "1E+27",
+  "b": "79228162514264337593543950335",
+  "result": "error:OverflowException",
+  "scale": -1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_binop",
+  "op": "sub",
+  "a": "792281625142643375935439503.35",
+  "b": "792281625142643375935439503.35",
+  "result": "0.00",
+  "scale": 2,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "sub",
+  "a": "792281625142643375935439503.35",
+  "b": "792281625142643375935439503.34",
+  "result": "0.01",
+  "scale": 2,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "sub",
+  "a": "792281625142643375935439503.34",
+  "b": "792281625142643375935439503.35",
+  "result": "-0.01",
+  "scale": 2,
+  "sign": -1
+ },
+ {
+  "kind": "dec_binop",
+  "op": "add",
+  "a": "-792281625142643375935439503.35",
+  "b": "792281625142643375935439503.35",
+  "result": "0.00",
+  "scale": 2,
+  "sign": -1
+ },
+ {
+  "kind": "dec_binop",
+  "op": "add",
+  "a": "792281625142643375935439503.35",
+  "b": "792281625142643375935439503.34",
+  "result": "1584563250285286751870879006.7",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "add",
+  "a": "-792281625142643375935439503.35",
+  "b": "-792281625142643375935439503.35",
+  "result": "-1584563250285286751870879006.7",
+  "scale": 1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_binop",
+  "op": "add",
+  "a": "158456325028528675187087900670",
+  "b": "0.5",
+  "result": "error:OverflowException",
+  "scale": -1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_binop",
+  "op": "add",
+  "a": "158456325028528675187087900670",
+  "b": "0.4",
+  "result": "error:OverflowException",
+  "scale": -1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_binop",
+  "op": "add",
+  "a": "158456325028528675187087900670",
+  "b": "0.6",
+  "result": "error:OverflowException",
+  "scale": -1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_binop",
+  "op": "add",
+  "a": "15845632502852867518708790067",
+  "b": "0.05",
+  "result": "15845632502852867518708790067",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "add",
+  "a": "15845632502852867518708790067",
+  "b": "0.00000000000000000000000000005",
+  "result": "15845632502852867518708790067",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "add",
+  "a": "1584563250285286751870879006.7",
+  "b": "0.00000000000000000000000000005",
+  "result": "1584563250285286751870879006.7",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "add",
+  "a": "1584563250285286751870879006.7",
+  "b": "0.00000000000000000000000000004",
+  "result": "1584563250285286751870879006.7",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_binop",
+  "op": "add",
+  "a": "1584563250285286751870879006.7",
+  "b": "0.00000000000000000000000000006",
+  "result": "1584563250285286751870879006.7",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_unop",
+  "op": "neg",
+  "a": "0.0",
+  "digits": null,
+  "result": "0.0",
+  "scale": 1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_unop",
+  "op": "neg",
+  "a": "0",
+  "digits": null,
+  "result": "0",
+  "scale": 0,
+  "sign": -1
+ },
+ {
+  "kind": "dec_unop",
+  "op": "neg",
+  "a": "-0.0",
+  "digits": null,
+  "result": "0.0",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_unop",
+  "op": "neg",
+  "a": "1.50",
+  "digits": null,
+  "result": "-1.50",
+  "scale": 2,
+  "sign": -1
+ },
+ {
+  "kind": "dec_unop",
+  "op": "neg",
+  "a": "-2.5",
+  "digits": null,
+  "result": "2.5",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_unop",
+  "op": "abs",
+  "a": "-0.0",
+  "digits": null,
+  "result": "0.0",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_unop",
+  "op": "abs",
+  "a": "-1.50",
+  "digits": null,
+  "result": "1.50",
+  "scale": 2,
+  "sign": 0
+ },
+ {
+  "kind": "dec_unop",
+  "op": "abs",
+  "a": "0.0",
+  "digits": null,
+  "result": "0.0",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_unop",
+  "op": "trunc",
+  "a": "1.999",
+  "digits": null,
+  "result": "1",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_unop",
+  "op": "trunc",
+  "a": "-1.999",
+  "digits": null,
+  "result": "-1",
+  "scale": 0,
+  "sign": -1
+ },
+ {
+  "kind": "dec_unop",
+  "op": "trunc",
+  "a": "2.50",
+  "digits": null,
+  "result": "2",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_unop",
+  "op": "trunc",
+  "a": "0.001",
+  "digits": null,
+  "result": "0",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_unop",
+  "op": "floor",
+  "a": "1.999",
+  "digits": null,
+  "result": "1",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_unop",
+  "op": "floor",
+  "a": "-1.001",
+  "digits": null,
+  "result": "-2",
+  "scale": 0,
+  "sign": -1
+ },
+ {
+  "kind": "dec_unop",
+  "op": "floor",
+  "a": "2.00",
+  "digits": null,
+  "result": "2",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_unop",
+  "op": "ceil",
+  "a": "1.001",
+  "digits": null,
+  "result": "2",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_unop",
+  "op": "ceil",
+  "a": "-1.999",
+  "digits": null,
+  "result": "-1",
+  "scale": 0,
+  "sign": -1
+ },
+ {
+  "kind": "dec_unop",
+  "op": "ceil",
+  "a": "2.00",
+  "digits": null,
+  "result": "2",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_unop",
+  "op": "round_even",
+  "a": "2.5",
+  "digits": 0,
+  "result": "2",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_unop",
+  "op": "round_even",
+  "a": "3.5",
+  "digits": 0,
+  "result": "4",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_unop",
+  "op": "round_even",
+  "a": "2.345",
+  "digits": 2,
+  "result": "2.34",
+  "scale": 2,
+  "sign": 0
+ },
+ {
+  "kind": "dec_unop",
+  "op": "round_even",
+  "a": "2.355",
+  "digits": 2,
+  "result": "2.36",
+  "scale": 2,
+  "sign": 0
+ },
+ {
+  "kind": "dec_unop",
+  "op": "round_even",
+  "a": "1.005",
+  "digits": 2,
+  "result": "1.00",
+  "scale": 2,
+  "sign": 0
+ },
+ {
+  "kind": "dec_unop",
+  "op": "round_even",
+  "a": "2.675",
+  "digits": 2,
+  "result": "2.68",
+  "scale": 2,
+  "sign": 0
+ },
+ {
+  "kind": "dec_unop",
+  "op": "round_even",
+  "a": "-2.5",
+  "digits": 0,
+  "result": "-2",
+  "scale": 0,
+  "sign": -1
+ },
+ {
+  "kind": "dec_unop",
+  "op": "round_even",
+  "a": "0.125",
+  "digits": 2,
+  "result": "0.12",
+  "scale": 2,
+  "sign": 0
+ },
+ {
+  "kind": "dec_unop",
+  "op": "round_even",
+  "a": "0.135",
+  "digits": 2,
+  "result": "0.14",
+  "scale": 2,
+  "sign": 0
+ },
+ {
+  "kind": "dec_unop",
+  "op": "round_even",
+  "a": "1.5",
+  "digits": 0,
+  "result": "2",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_unop",
+  "op": "round_even",
+  "a": "0.00000000000000000000000000005",
+  "digits": 28,
+  "result": "0.0000000000000000000000000000",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_unop",
+  "op": "round_even",
+  "a": "0.00000000000000000000000000015",
+  "digits": 28,
+  "result": "0.0000000000000000000000000002",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_unop",
+  "op": "round_even",
+  "a": "123.456",
+  "digits": 1,
+  "result": "123.5",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_unop",
+  "op": "round_even",
+  "a": "123.456",
+  "digits": 4,
+  "result": "123.456",
+  "scale": 3,
+  "sign": 0
+ },
+ {
+  "kind": "dec_unop",
+  "op": "round_even",
+  "a": "123.456",
+  "digits": 0,
+  "result": "123",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_unop",
+  "op": "round_even",
+  "a": "0.5",
+  "digits": 0,
+  "result": "0",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_unop",
+  "op": "round_even",
+  "a": "1.5",
+  "digits": 0,
+  "result": "2",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_unop",
+  "op": "round_even",
+  "a": "2.5",
+  "digits": 0,
+  "result": "2",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_unop",
+  "op": "round_even",
+  "a": "-0.5",
+  "digits": 0,
+  "result": "0",
+  "scale": 0,
+  "sign": -1
+ },
+ {
+  "kind": "dec_unop",
+  "op": "round_away",
+  "a": "2.5",
+  "digits": 0,
+  "result": "3",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_unop",
+  "op": "round_away",
+  "a": "3.5",
+  "digits": 0,
+  "result": "4",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_unop",
+  "op": "round_away",
+  "a": "2.345",
+  "digits": 2,
+  "result": "2.35",
+  "scale": 2,
+  "sign": 0
+ },
+ {
+  "kind": "dec_unop",
+  "op": "round_away",
+  "a": "1.005",
+  "digits": 2,
+  "result": "1.01",
+  "scale": 2,
+  "sign": 0
+ },
+ {
+  "kind": "dec_unop",
+  "op": "round_away",
+  "a": "2.675",
+  "digits": 2,
+  "result": "2.68",
+  "scale": 2,
+  "sign": 0
+ },
+ {
+  "kind": "dec_unop",
+  "op": "round_away",
+  "a": "-2.5",
+  "digits": 0,
+  "result": "-3",
+  "scale": 0,
+  "sign": -1
+ },
+ {
+  "kind": "dec_unop",
+  "op": "round_away",
+  "a": "0.00000000000000000000000000005",
+  "digits": 28,
+  "result": "0.0000000000000000000000000000",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_unop",
+  "op": "round_away",
+  "a": "123.456",
+  "digits": 1,
+  "result": "123.5",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_unop",
+  "op": "round_away",
+  "a": "0.035",
+  "digits": 2,
+  "result": "0.04",
+  "scale": 2,
+  "sign": 0
+ },
+ {
+  "kind": "dec_unop",
+  "op": "round_away",
+  "a": "0.045",
+  "digits": 2,
+  "result": "0.05",
+  "scale": 2,
+  "sign": 0
+ },
+ {
+  "kind": "dec_from_double",
+  "bits": "4591870180066957722",
+  "result": "0.1",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_from_double",
+  "bits": "4599075939470750515",
+  "result": "0.3",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_from_double",
+  "bits": "4599676419421066581",
+  "result": "0.333333333333333",
+  "scale": 15,
+  "sign": 0
+ },
+ {
+  "kind": "dec_from_double",
+  "bits": "4604180019048437077",
+  "result": "0.666666666666667",
+  "scale": 15,
+  "sign": 0
+ },
+ {
+  "kind": "dec_from_double",
+  "bits": "4532020583610935537",
+  "result": "0.00001",
+  "scale": 5,
+  "sign": 0
+ },
+ {
+  "kind": "dec_from_double",
+  "bits": "4831355200913801216",
+  "result": "1000000000000000",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_from_double",
+  "bits": "4906019910204099648",
+  "result": "100000000000000000000",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_from_double",
+  "bits": "5026061058026967681",
+  "result": "10000000000000000000000000000",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_from_double",
+  "bits": "4728057454355442549",
+  "result": "123456789.123457",
+  "scale": 6,
+  "sign": 0
+ },
+ {
+  "kind": "dec_from_double",
+  "bits": "4599075939470750516",
+  "result": "0.3",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_from_double",
+  "bits": "4607182418800017409",
+  "result": "1",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_from_double",
+  "bits": "4599075939470750516",
+  "result": "0.3",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_from_double",
+  "bits": "4847542438873900484",
+  "result": "12345678901234600",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_from_double",
+  "bits": "4861053237812261972",
+  "result": "98765432109876600",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_from_double",
+  "bits": "4846369599423283200",
+  "result": "10000000000000000",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_from_double",
+  "bits": "4457293557087583675",
+  "result": "0.0000000001",
+  "scale": 10,
+  "sign": 0
+ },
+ {
+  "kind": "dec_from_double",
+  "bits": "4459862875403570764",
+  "result": "0.00000000015",
+  "scale": 11,
+  "sign": 0
+ },
+ {
+  "kind": "dec_from_double",
+  "bits": "-9223372036854775808",
+  "result": "0",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_from_double",
+  "bits": "4517329193108106637",
+  "result": "0.000001",
+  "scale": 6,
+  "sign": 0
+ },
+ {
+  "kind": "dec_from_double",
+  "bits": "4787326403894837248",
+  "result": "1099511627776",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_to_double",
+  "input": "0.1",
+  "bits": "4591870180066957722"
+ },
+ {
+  "kind": "dec_to_double",
+  "input": "1",
+  "bits": "4607182418800017408"
+ },
+ {
+  "kind": "dec_to_double",
+  "input": "1.5",
+  "bits": "4609434218613702656"
+ },
+ {
+  "kind": "dec_to_double",
+  "input": "0.0000000000000000000000000001",
+  "bits": "4188260752279232538"
+ },
+ {
+  "kind": "dec_to_double",
+  "input": "79228162514264337593543950335",
+  "bits": "5039527983027585024"
+ },
+ {
+  "kind": "dec_to_double",
+  "input": "-79228162514264337593543950335",
+  "bits": "-4183844053827190784"
+ },
+ {
+  "kind": "dec_to_double",
+  "input": "0.3333333333333333333333333333",
+  "bits": "4599676419421066582"
+ },
+ {
+  "kind": "dec_to_double",
+  "input": "1.234567890123456789",
+  "bits": "4608238818662570491"
+ },
+ {
+  "kind": "dec_to_double",
+  "input": "123456789012345678901234.5678",
+  "bits": "4952310988906995821"
+ },
+ {
+  "kind": "dec_from_double",
+  "bits": "4188260752279232537",
+  "result": "0.0000000000000000000000000001",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_from_double",
+  "bits": "4183757152651862041",
+  "result": "0",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_from_double",
+  "bits": "4184692633047467638",
+  "result": "0.0000000000000000000000000001",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_from_double",
+  "bits": "4190534277386749971",
+  "result": "0.0000000000000000000000000002",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_from_double",
+  "bits": "4202930039008934928",
+  "result": "0.000000000000000000000000001",
+  "scale": 27,
+  "sign": 0
+ },
+ {
+  "kind": "dec_from_double",
+  "bits": "5028334794781400002",
+  "result": "15000000000000000000000000000",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_from_double",
+  "bits": "5039502043952851698",
+  "result": "79000000000000000000000000000",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_from_double",
+  "bits": "5039532066515876604",
+  "result": "error:OverflowException",
+  "scale": -1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_from_double",
+  "bits": "4831355200913801216",
+  "result": "1000000000000000",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_from_double",
+  "bits": "4831347200913801216",
+  "result": "999000000000000",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_from_double",
+  "bits": "4817745636528479846",
+  "result": "123456789012346",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_from_double",
+  "bits": "4846369599423283200",
+  "result": "10000000000000000",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_from_double",
+  "bits": "4848869599423283200",
+  "result": "15000000000000000",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_from_double",
+  "bits": "4861130398305394688",
+  "result": "100000000000000000",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_from_double",
+  "bits": "5010775143622804482",
+  "result": "1000000000000000000000000000",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_from_double",
+  "bits": "4997174518038805674",
+  "result": "123456789012346000000000000",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_from_double",
+  "bits": "4463399334375249557",
+  "result": "0.00000000025",
+  "scale": 11,
+  "sign": 0
+ },
+ {
+  "kind": "dec_from_double",
+  "bits": "4307583784117748259",
+  "result": "0.00000000000000000001",
+  "scale": 20,
+  "sign": 0
+ },
+ {
+  "kind": "dec_from_double",
+  "bits": "4464640355054609175",
+  "result": "0.000000000314159265358979",
+  "scale": 24,
+  "sign": 0
+ },
+ {
+  "kind": "dec_from_double",
+  "bits": "4311415103872917522",
+  "result": "0.0000000000000000000179769313",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_from_double",
+  "bits": "3110860544497550640",
+  "result": "0",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_from_double",
+  "bits": "1",
+  "result": "0",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_from_double",
+  "bits": "3185553605935471189",
+  "result": "0",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_from_double",
+  "bits": "3188554138309866432",
+  "result": "0",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_from_double",
+  "bits": "3198613484641690101",
+  "result": "0",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_from_double",
+  "bits": "3198688638004338864",
+  "result": "0",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_from_double",
+  "bits": "3200567472070557930",
+  "result": "0",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_from_double",
+  "bits": "3203192237631709360",
+  "result": "0",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_from_double",
+  "bits": "3206756420225970322",
+  "result": "0",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_from_double",
+  "bits": "3213514620732803698",
+  "result": "0",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_from_double",
+  "bits": "3213608562436114652",
+  "result": "0",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_from_double",
+  "bits": "3215763619480711314",
+  "result": "0",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_from_double",
+  "bits": "3261765490083556439",
+  "result": "0",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_from_double",
+  "bits": "4428648118172928632",
+  "result": "0.00000000000123456789123457",
+  "scale": 26,
+  "sign": 0
+ },
+ {
+  "kind": "dec_from_double",
+  "bits": "4936209963552724370",
+  "result": "10000000000000000000000",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_from_double",
+  "bits": "4950912855330343670",
+  "result": "100000000000000000000000",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_from_double",
+  "bits": "4922640295843264008",
+  "result": "1234567890123460000000",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_from_double",
+  "bits": "4905944558160024730",
+  "result": "98765432109876600000",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_from_double",
+  "bits": "4532020583610935537",
+  "result": "0.00001",
+  "scale": 5,
+  "sign": 0
+ },
+ {
+  "kind": "dec_from_double",
+  "bits": "4548686775598975835",
+  "result": "0.000123456789012345",
+  "scale": 18,
+  "sign": 0
+ },
+ {
+  "kind": "dec_from_double",
+  "bits": "5027127749293334373",
+  "result": "12345678901234600000000000000",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_json_write",
+  "json": "{\"a\":7.60,\"b\":0.0000000000000000000000000001,\"c\":0.0,\"d\":null,\"e\":10000000000000000000000000000,\"f\":[1.0,100,-2.50]}"
+ },
+ {
+  "kind": "dec_json_read",
+  "input": "7.60",
+  "result": "7.60",
+  "scale": 2,
+  "sign": 0
+ },
+ {
+  "kind": "dec_json_read",
+  "input": "1E-2",
+  "result": "0.01",
+  "scale": 2,
+  "sign": 0
+ },
+ {
+  "kind": "dec_json_read",
+  "input": "1e2",
+  "result": "100",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_json_read",
+  "input": "-0.0",
+  "result": "0.0",
+  "scale": 1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_json_read",
+  "input": "0.3000000000000000000000000000000",
+  "result": "0.3000000000000000000000000000",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_json_read",
+  "input": "79228162514264337593543950335",
+  "result": "79228162514264337593543950335",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_json_read",
+  "input": "79228162514264337593543950336",
+  "result": "error:JsonException",
+  "scale": -1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_json_read",
+  "input": "1.2345678901234567890123456789",
+  "result": "1.2345678901234567890123456789",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_json_read",
+  "input": "0.000000000000000000000000001",
+  "result": "0.000000000000000000000000001",
+  "scale": 27,
+  "sign": 0
+ },
+ {
+  "kind": "dec_json_read",
+  "input": "-1.5",
+  "result": "-1.5",
+  "scale": 1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_json_read",
+  "input": "1E+29",
+  "result": "error:JsonException",
+  "scale": -1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_json_read",
+  "input": "\"1.5\"",
+  "result": "error:JsonException",
+  "scale": -1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_json_read",
+  "input": "1,5",
+  "result": "error:JsonException",
+  "scale": -1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_json_read",
+  "input": "0.00000000000000000000000000015",
+  "result": "0.0000000000000000000000000002",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_json_read",
+  "input": "1.00000000000000000000000000015",
+  "result": "1.0000000000000000000000000002",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_json_read",
+  "input": "7922816251426433759354395033.46",
+  "result": "7922816251426433759354395033.5",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_json_read",
+  "input": "7922816251426433759354395033599E-2",
+  "result": "error:JsonException",
+  "scale": -1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_json_read",
+  "input": "0.123456789012345678901234567895",
+  "result": "0.1234567890123456789012345679",
+  "scale": 28,
+  "sign": 0
+ },
+ {
+  "kind": "dec_json_read",
+  "input": " 1.5",
+  "result": "1.5",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_json_read",
+  "input": "1.5 ",
+  "result": "1.5",
+  "scale": 1,
+  "sign": 0
+ },
+ {
+  "kind": "dec_json_read",
+  "input": "1.5x",
+  "result": "error:JsonException",
+  "scale": -1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_json_read",
+  "input": "01.5",
+  "result": "error:JsonException",
+  "scale": -1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_json_read",
+  "input": ".5",
+  "result": "error:JsonException",
+  "scale": -1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_json_read",
+  "input": "5.",
+  "result": "error:JsonException",
+  "scale": -1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_json_read",
+  "input": "+1.5",
+  "result": "error:JsonException",
+  "scale": -1,
+  "sign": -1
+ },
+ {
+  "kind": "dec_json_read",
+  "input": "1.5E+5",
+  "result": "150000",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_json_read",
+  "input": "1.5e-5",
+  "result": "0.000015",
+  "scale": 6,
+  "sign": 0
+ },
+ {
+  "kind": "dec_json_read",
+  "input": "1E2",
+  "result": "100",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_json_read",
+  "input": "0.1E1",
+  "result": "1",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_json_read",
+  "input": "-0",
+  "result": "0",
+  "scale": 0,
+  "sign": -1
+ },
+ {
+  "kind": "dec_json_read",
+  "input": "792281625142643375935439503350E-1",
+  "result": "79228162514264337593543950335",
+  "scale": 0,
+  "sign": 0
+ },
+ {
+  "kind": "dec_json_read",
+  "input": "123456789012345678901234567890123456789012345678901234567890",
+  "result": "error:JsonException",
+  "scale": -1,
+  "sign": -1
+ }
+]
