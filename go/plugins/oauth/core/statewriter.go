@@ -85,6 +85,11 @@ type StateWriter struct {
 	EnsureScheduledTimeout time.Duration
 }
 
+// NewStateWriter 创建配额状态写入器（排程钩子可后置赋值）。
+func NewStateWriter(writer, reader *sql.DB) *StateWriter {
+	return &StateWriter{Writer: writer, Reader: reader, Now: time.Now}
+}
+
 // Change 配额启用/禁用（租约校验 + 资格条件写 + 关联站点同步 + 禁用后排程）。
 func (w *StateWriter) Change(ctx context.Context, providerKey, accountID string, enabled bool, leaseToken string) (bool, error) {
 	cfg, ok := providerConfigs[providerKey]

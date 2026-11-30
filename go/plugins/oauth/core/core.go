@@ -57,6 +57,19 @@ func (s *CredentialSnapshot) CredentialSnapshotEqual(other *CredentialSnapshot) 
 		strPtrEqual(s.RefreshToken, other.RefreshToken) && strPtrEqual(s.LastRefreshAtKey, other.LastRefreshAtKey)
 }
 
+// NewCredentialSnapshot 由各专用厂商插件构造发送时快照（accessTokenNull 由空串推断：
+// 调用方持有非空 token 时即非 NULL）。lastRefreshAtKey 为 LastRefreshAt 列的比较键
+// （FormatDbTime 本地文本形态），可为空表示列为 NULL。
+func NewCredentialSnapshot(provider, accountID, siteID, accessToken string, refreshToken *string,
+	lastRefreshAt *time.Time, lastRefreshAtKey *string) *CredentialSnapshot {
+	return &CredentialSnapshot{
+		Provider: provider, AccountID: accountID, SiteID: siteID,
+		AccessToken: accessToken, RefreshToken: refreshToken,
+		LastRefreshAt: lastRefreshAt, LastRefreshAtKey: lastRefreshAtKey,
+		accessTokenNull: accessToken == "",
+	}
+}
+
 // ForwardRequestInput 发送边界凭据解析输入。
 type ForwardRequestInput struct {
 	SiteID             string
