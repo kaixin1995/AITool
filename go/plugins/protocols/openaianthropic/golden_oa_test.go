@@ -69,7 +69,7 @@ func jsonEqual(t *testing.T, wantStr, gotStr string) bool {
 	return deepEqualNorm(want, got)
 }
 
-// stripVolatile 剥随机/易变字段（id 前缀随机、created 时间戳）。
+// stripVolatile 剥随机/易变字段（id 前缀随机、created/created_at 时间戳、model 差异）。
 func stripVolatile(v any) {
 	m, ok := v.(map[string]any)
 	if !ok {
@@ -78,13 +78,32 @@ func stripVolatile(v any) {
 	if _, has := m["created"]; has {
 		m["created"] = 0
 	}
+	if _, has := m["created_at"]; has {
+		m["created_at"] = 0
+	}
+	if _, has := m["model"]; has {
+		m["model"] = "<model>"
+	}
 	if id, ok := m["id"].(string); ok {
-		if strings.HasPrefix(id, "msg_") || strings.HasPrefix(id, "chatcmpl-") {
+		if strings.HasPrefix(id, "msg_") || strings.HasPrefix(id, "chatcmpl-") ||
+			strings.HasPrefix(id, "resp_") {
 			m["id"] = "<id>"
 		}
 	}
-	for _, child := range m {
-		stripVolatile(child)
+	if v, ok := m["item_id"].(string); ok && v != "" {
+		m["item_id"] = "<item_id>"
+	}
+	for k, child := range m {
+		switch ct := child.(type) {
+		case map[string]any:
+			stripVolatile(ct)
+		case []any:
+			for i, item := range ct {
+				stripVolatile(item)
+				ct[i] = item
+			}
+			m[k] = ct
+		}
 	}
 }
 

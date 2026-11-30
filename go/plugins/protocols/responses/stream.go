@@ -132,6 +132,7 @@ func (s *ChatToResponsesStreamState) ConvertChunk(chunkJSON string) string {
 				"input_tokens":        in, "output_tokens": outP,
 				"total_output_tokens": outP,
 				"input_tokens_details": map[string]any{"cached_tokens": 0},
+					"prompt_tokens_details": map[string]any{"cached_tokens": 0},
 			}
 			out.WriteString(sseEvent("response.completed", mustJSON(map[string]any{
 				"type": "response.completed", "response": resp,
@@ -186,6 +187,7 @@ func (s *ChatToResponsesStreamState) FlushChatResponsesCompletion() string {
 		"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0,
 		"input_tokens": 0, "output_tokens": 0, "total_output_tokens": 0,
 		"input_tokens_details": map[string]any{"cached_tokens": 0},
+					"prompt_tokens_details": map[string]any{"cached_tokens": 0},
 	}
 	out.WriteString(sseEvent("response.completed", mustJSON(map[string]any{
 		"type": "response.completed", "response": resp,
