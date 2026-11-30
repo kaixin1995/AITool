@@ -13,13 +13,16 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"net/http"
 	"path/filepath"
 
 	"github.com/kaixin1995/AITool/go/internal/config"
+	"github.com/kaixin1995/AITool/go/internal/crypto"
 	"github.com/kaixin1995/AITool/go/internal/kernel"
 	"github.com/kaixin1995/AITool/go/internal/logging"
 	"github.com/kaixin1995/AITool/go/internal/metrics"
 	"github.com/kaixin1995/AITool/go/internal/web"
+	"github.com/kaixin1995/AITool/go/plugins/auth"
 	sqlite "github.com/kaixin1995/AITool/go/plugins/storage/sqlite"
 )
 
@@ -67,10 +70,29 @@ func main() {
 	idleCancel := config.StartIdleReleaser(context.Background(), cfg, gauge, logger)
 	defer idleCancel()
 
-	k := kernel.New(kernel.Options{Logger: logger})
+	// 本地认证材料：签名密钥（配置优先，否则 .aitool-auth.json 自动生成）
+	localAuth := crypto.NewLocalAuthSettings("")
+	signingKey, err := localAuth.ResolveSigningKey(cfg.Jwt.SigningKey)
+	if err != nil {
+		logger.Error("宿主: 解析签名密钥失败", "error", err)
+		os.Exit(1)
+	}
+	authPlugin := &auth.Plugin{Auth: localAuth, Limiter: crypto.NewLoginRateLimitService()}
+	// 存储先装配（JWT refresh 落库与 auth status 读设置依赖），JWT 随后构建
+	var jwtSvc *crypto.JWTService
+	k := kernel.New(kernel.Options{Logger: logger, Guard: func(next http.Handler) http.Handler {
+		if jwtSvc == nil {
+			// 存储装配前窗口：保守 401（启动序列毫秒级，无实际请求）
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json; charset=utf-8")
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte(`{"success":false,"data":null,"message":"未认证","errorCode":"unauthenticated"}`))
+			})
+		}
+		return auth.JWTGuard(jwtSvc, kernel.ApiAuthWhitelist())(next)
+	}})
 	defer k.Shutdown(context.Background())
 
-	web.SetAppVersion(config.Version, config.BuildTime)
 	srv := &web.Server{Kernel: k, WWWRoot: resolvePath(*wwwroot)}
 
 	if web.WWWRootExists(srv.WWWRoot) {
@@ -87,6 +109,20 @@ func main() {
 	}
 	if err := backend.InitializeDatabase(context.Background()); err != nil {
 		logger.Error("宿主: 数据库初始化失败", "error", err)
+		os.Exit(1)
+	}
+	jwtSvc, err = crypto.NewJWTService(crypto.JWTOptions{
+		Issuer: cfg.Jwt.Issuer, Audience: cfg.Jwt.Audience, SigningKey: signingKey,
+		AccessTokenMinutes: cfg.Jwt.AccessTokenMinutes, RefreshTokenDays: cfg.Jwt.RefreshTokenDays,
+	}, backend.Writer())
+	if err != nil {
+		logger.Error("宿主: 构建 JWT 服务失败", "error", err)
+		os.Exit(1)
+	}
+	authPlugin.JWT = jwtSvc
+	authPlugin.Reader = backend.Reader()
+	if err := k.Register(authPlugin); err != nil {
+		logger.Error("宿主: 注册认证插件失败", "error", err)
 		os.Exit(1)
 	}
 	if err := k.Register(sqlite.NewStoragePlugin(backend)); err != nil {

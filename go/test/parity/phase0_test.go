@@ -45,22 +45,16 @@ func TestGuardCoverage(t *testing.T) {
 	if !strings.Contains(string(body), `"unauthenticated"`) {
 		t.Fatalf("401 响应应为 unauthenticated 信封: %s", body)
 	}
-	// 白名单外 auth 端点
-	code, _ = DoJSON(t, client, "POST", h.Server.URL+"/api/auth/login", []byte(`{}`), nil)
+	// 白名单外任意 /api 路径（未注册端点）→ 401 先于 404
+	code, _ = DoJSON(t, client, "POST", h.Server.URL+"/api/auth/ghost-endpoint", []byte(`{}`), nil)
 	if code != http.StatusUnauthorized {
-		t.Fatalf("未认证 login 应 401（Phase 0 占位）, got %d", code)
+		t.Fatalf("未认证未知 API 路径应 401, got %d", code)
 	}
-	// 白名单内 status 可匿名访问
-	code, body = DoJSON(t, client, "GET", h.Server.URL+"/api/auth/status", nil, nil)
-	if code != 200 {
-		t.Fatalf("auth/status 应匿名 200, got %d", code)
-	}
-	var status map[string]any
-	if err := json.Unmarshal(body, &status); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := status["hasPassword"]; !ok {
-		t.Fatalf("status 形状缺失 hasPassword: %s", body)
+	// 白名单路径守卫放行（stub 世界无 auth 插件挂载 → 内核 404，但绝不是 401；
+	// 真实 status 语义由 auth_test.go 锁定）
+	code, _ = DoJSON(t, client, "GET", h.Server.URL+"/api/auth/status", nil, nil)
+	if code == http.StatusUnauthorized {
+		t.Fatal("白名单路径不应 401")
 	}
 }
 
@@ -105,7 +99,7 @@ func TestGzipOnlyOnAPI(t *testing.T) {
 	h := NewHarness(t)
 	client := h.Server.Client()
 
-	req, _ := http.NewRequest("GET", h.Server.URL+"/api/auth/status", nil)
+	req, _ := http.NewRequest("GET", h.Server.URL+"/api/admin/plugins", nil)
 	req.Header.Set("Accept-Encoding", "gzip")
 	resp, err := client.Do(req)
 	if err != nil {
@@ -120,7 +114,7 @@ func TestGzipOnlyOnAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	data, _ := io.ReadAll(gz)
-	if !strings.Contains(string(data), "hasPassword") {
+	if !strings.Contains(string(data), "unauthenticated") {
 		t.Fatalf("gzip 解压内容异常: %s", data)
 	}
 

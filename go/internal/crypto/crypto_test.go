@@ -1,0 +1,281 @@
+package crypto
+
+import (
+	"context"
+	"database/sql"
+	"encoding/base64"
+	"encoding/json"
+	"os"
+	"strings"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/kaixin1995/AITool/go/internal/logging"
+	sqlite "github.com/kaixin1995/AITool/go/plugins/storage/sqlite"
+)
+
+// dotnetFixture 黄金夹具（go/test/fixtures/dotnet-crypto.json，
+// 由 .NET 8 真实实现生成：Rfc2898DeriveBytes / MD5 / JwtSecurityToken / HMACSHA256）。
+type dotnetFixture struct {
+	Password          string `json:"password"`
+	Pbkdf2Hash        string `json:"pbkdf2Hash"`
+	MD5Hash           string `json:"md5Hash"`
+	WrongPasswordHash string `json:"wrongPasswordHash"`
+	SigningKey        string `json:"signingKey"`
+	JWT               string `json:"jwt"`
+	JWTExpectedExp    int64  `json:"jwtExpectedExp"`
+	Refresh           string `json:"refresh"`
+	ProtectedRefresh  string `json:"protectedRefresh"`
+}
+
+func loadDotnetFixture(t *testing.T) dotnetFixture {
+	t.Helper()
+	data, err := os.ReadFile("../../test/fixtures/dotnet-crypto.json")
+	if err != nil {
+		t.Skipf("黄金夹具缺失: %v", err)
+	}
+	var f dotnetFixture
+	if err := json.Unmarshal(data, &f); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+// G1.4 DoD：Go 交叉验签 .NET 真实哈希 100% 通过。
+func TestCrossVerifyDotnetPasswordHash(t *testing.T) {
+	f := loadDotnetFixture(t)
+	res := VerifyPassword(f.Password, f.Pbkdf2Hash)
+	if !res.OK || res.NeedsUpgrade {
+		t.Fatalf(".NET PBKDF2 哈希验签失败: %+v", res)
+	}
+	// 错误密码必须拒绝
+	if VerifyPassword("wrong-password", f.Pbkdf2Hash).OK {
+		t.Fatal("错误密码被接受")
+	}
+	// 旧 MD5：校验通过并要求升级
+	res = VerifyPassword("old-pass", f.MD5Hash)
+	if !res.OK || !res.NeedsUpgrade {
+		t.Fatalf(".NET MD5 兼容验签失败: %+v", res)
+	}
+	if VerifyPassword("nope", f.MD5Hash).OK {
+		t.Fatal("MD5 错误密码被接受")
+	}
+	// Go 自产哈希自验 + 格式一致性
+	mine := HashPassword("another-pass")
+	if !VerifyPassword("another-pass", mine).OK {
+		t.Fatal("自产哈希校验失败")
+	}
+	if mine[:len("pbkdf2$100000$")] != "pbkdf2$100000$" {
+		t.Fatalf("格式前缀异常: %s", mine)
+	}
+	// .NET 错误密码哈希样本：验证派生长度自适应路径
+	if VerifyPassword("Secret-Pass-123", "pbkdf2$100000$AAAAAAAAAAAAAAAAAAAAAA==$"+f.WrongPasswordHash).OK {
+		t.Fatal("错误哈希样本被接受")
+	}
+}
+
+func TestCrossVerifyDotnetJWT(t *testing.T) {
+	f := loadDotnetFixture(t)
+	svc, err := NewJWTService(JWTOptions{
+		Issuer: "AITool", Audience: "AITool", SigningKey: f.SigningKey,
+		AccessTokenMinutes: 15, RefreshTokenDays: 7,
+	}, testWriterDB(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 从夹具载荷动态解出 nbf（夹具用静态未来时间戳，避免过期漂移）
+	parts2 := strings.Split(f.JWT, ".")
+	if len(parts2) != 3 {
+		t.Fatal("JWT 形态异常")
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts2[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pl struct {
+		Nbf int64 `json:"nbf"`
+	}
+	if err := json.Unmarshal(payload, &pl); err != nil {
+		t.Fatal(err)
+	}
+	claims, err := svc.ParseAccessTokenAt(f.JWT, time.Unix(pl.Nbf+60, 0))
+	if err != nil {
+		t.Fatalf(".NET JWT 验签失败: %v", err)
+	}
+	if claims.Subject != "admin" || claims.Expires.Unix() != f.JWTExpectedExp {
+		t.Fatalf("claims 不符: %+v expectedExp=%d", claims, f.JWTExpectedExp)
+	}
+	// 自产 token 往返 + refresh 轮换全链路（真实库）
+	pair, err := svc.IssueTokens(context.Background(), "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	back, err := svc.ParseAccessToken(pair.AccessToken)
+	if err != nil || back.Subject != "admin" {
+		t.Fatalf("自产 token 校验失败: %v %+v", err, back)
+	}
+	pair2, err := svc.Refresh(context.Background(), pair.RefreshToken)
+	if err != nil {
+		t.Fatalf("refresh 轮换失败: %v", err)
+	}
+	if pair2.RefreshToken == pair.RefreshToken {
+		t.Fatal("轮换应产生新 refresh token")
+	}
+	// 旧 token 已被消费，二次使用必须失败
+	if _, err := svc.Refresh(context.Background(), pair.RefreshToken); err == nil {
+		t.Fatal("旧 refresh token 复用未被拒绝")
+	}
+	// 吊销
+	svc.Revoke(context.Background(), pair2.RefreshToken)
+	if _, err := svc.Refresh(context.Background(), pair2.RefreshToken); err == nil {
+		t.Fatal("吊销后的 token 仍可轮换")
+	}
+}
+
+func TestCrossVerifyDotnetRefreshProtect(t *testing.T) {
+	f := loadDotnetFixture(t)
+	got := ProtectRefreshToken([]byte(f.SigningKey), f.Refresh)
+	if got != f.ProtectedRefresh {
+		t.Fatalf("HMAC 大写 hex 不一致:\n got %s\n exp %s", got, f.ProtectedRefresh)
+	}
+}
+
+func TestVaultRoundtripAndPurposeBinding(t *testing.T) {
+	dir := t.TempDir()
+	v, err := OpenVault(dir + "/.aitool-master.key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pt := []byte("proxy-password-秘密")
+	sealed, err := v.Encrypt("proxy_profile", pt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	back, err := v.Decrypt("proxy_profile", sealed)
+	if err != nil || string(back) != string(pt) {
+		t.Fatalf("往返失败: %v %s", err, back)
+	}
+	// 跨 purpose 解密必须失败（AAD 绑定）
+	if _, err := v.Decrypt("session_isolation", sealed); err == nil {
+		t.Fatal("跨用途解密未被拒绝")
+	}
+	// 密钥复用：重开同一 keyPath 可解
+	v2, err := OpenVault(dir + "/.aitool-master.key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v2.Decrypt("proxy_profile", sealed); err != nil {
+		t.Fatalf("重开密钥库解密失败: %v", err)
+	}
+}
+
+func TestLocalAuthSettingsLifecycle(t *testing.T) {
+	dir := t.TempDir()
+	l := NewLocalAuthSettings(dir + "/.aitool-auth.json")
+
+	if l.HasConfiguredPassword() {
+		t.Fatal("初始不应有密码")
+	}
+	ok, err := l.TrySetInitialPassword("secret-6")
+	if err != nil || !ok {
+		t.Fatalf("首次设置失败: %v %v", ok, err)
+	}
+	// 二次设置拒绝
+	if ok2, _ := l.TrySetInitialPassword("another"); ok2 {
+		t.Fatal("二次设置未被拒绝")
+	}
+	hash, err := l.GetPasswordHash()
+	if err != nil || hash == "" {
+		t.Fatalf("读取哈希失败: %v", err)
+	}
+	if !VerifyPassword("secret-6", hash).OK {
+		t.Fatal("设置后密码校验失败")
+	}
+	// bootstrap token：设置密码后被清空
+	l2 := NewLocalAuthSettings(dir + "/other-auth.json")
+	if _, err := l2.GetBootstrapToken(); err != nil {
+		t.Fatal(err)
+	}
+	if !l2.IsBootstrapTokenValid(mustBootstrap(t, l2)) {
+		t.Fatal("bootstrap 校验失败")
+	}
+	if _, err := l2.TrySetInitialPassword("password-9"); err != nil {
+		t.Fatal(err)
+	}
+	// 对齐 .NET 语义：清空后 GetBootstrapToken 自动再生（自愈），setup 端点由
+	// HasConfiguredPassword 先行拒绝，token 校验不再是对抗面
+	if !l2.IsBootstrapTokenValid(mustBootstrap(t, l2)) {
+		t.Fatal("bootstrap 自动再生后应可通过校验")
+	}
+	if ok3, _ := l2.TrySetInitialPassword("third-pass"); ok3 {
+		t.Fatal("已设置密码后再次 setup 未被拒绝")
+	}
+	// 损坏文件 fail-closed
+	if err := os.WriteFile(dir+"/broken.json", []byte("{not-json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	l3 := NewLocalAuthSettings(dir + "/broken.json")
+	if _, err := l3.GetPasswordHash(); err == nil {
+		t.Fatal("损坏文件应报错而非静默重置")
+	}
+	// 签名密钥解析：配置优先 + 泄露默认拒绝
+	key, err := l.ResolveSigningKey("this-is-a-very-long-signing-key-with-32-bytes!")
+	if err != nil || key != "this-is-a-very-long-signing-key-with-32-bytes!" {
+		t.Fatalf("配置密钥解析异常: %v", err)
+	}
+	if _, err := l.ResolveSigningKey("short"); err == nil {
+		t.Fatal("短密钥应报错")
+	}
+	// 本地文件自动生成 ≥32 字节
+	auto, err := NewLocalAuthSettings(dir + "/auto.json").ResolveSigningKey("")
+	if err != nil || len([]byte(auto)) < 32 {
+		t.Fatalf("自动生成密钥异常: %v len=%d", err, len(auto))
+	}
+}
+
+func mustBootstrap(t *testing.T, l *LocalAuthSettings) string {
+	t.Helper()
+	tok, err := l.GetBootstrapToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tok
+}
+
+func TestRateLimitLockout(t *testing.T) {
+	s := NewLoginRateLimitService()
+	for i := 0; i < 4; i++ {
+		s.RecordFailure("1.2.3.4")
+		if s.CheckLocked("1.2.3.4") != nil {
+			t.Fatalf("第 %d 次失败不应锁定", i+1)
+		}
+	}
+	s.RecordFailure("1.2.3.4") // 第 5 次 → 锁定
+	remaining := s.CheckLocked("1.2.3.4")
+	if remaining == nil || *remaining <= 0 || *remaining > 15*60 {
+		t.Fatalf("锁定剩余秒数异常: %v", remaining)
+	}
+	// 其他 IP 不受影响
+	if s.CheckLocked("5.6.7.8") != nil {
+		t.Fatal("无关 IP 被误锁")
+	}
+	s.RecordSuccess("1.2.3.4")
+	if s.CheckLocked("1.2.3.4") != nil {
+		t.Fatal("成功后应清除锁定")
+	}
+}
+
+// testWriterDB 构建临时库写连接。
+func testWriterDB(t *testing.T) *sql.DB {
+	t.Helper()
+	b, err := sqlite.Open(filepath.Join(t.TempDir(), "jwt.db"), logging.Discard())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = b.Close() })
+	if err := b.InitializeDatabase(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	return b.Writer()
+}

@@ -94,6 +94,9 @@ type TransformResponse struct {
 // ContextKey 热路径上下文键统一类型。
 type ContextKey string
 
+// CtxKeyAuthSubject JWT 守卫注入的已认证主体。
+const CtxKeyAuthSubject ContextKey = "auth.subject"
+
 // WithValue / ValueValue 是热路径上下文的小封装，避免各插件自造键冲突。
 func WithValue(ctx context.Context, key ContextKey, val any) context.Context {
 	return context.WithValue(ctx, key, val)

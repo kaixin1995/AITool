@@ -144,7 +144,7 @@ func (k *Kernel) rebuildRouter() {
 	// 5) NotFound 兜底：/api/admin 未知路径同样先过守卫（对齐 .NET「认证中间件先于
 	// 路由匹配」，杜绝未知管理路径绕过守卫；透传守卫下表现为 JSON 404）。
 	root.NotFound(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/api/admin/") || r.URL.Path == "/api/admin" {
+		if strings.HasPrefix(r.URL.Path, "/api/") {
 			k.guard(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				writeNotFoundJSON(w)
 			})).ServeHTTP(w, r)

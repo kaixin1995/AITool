@@ -42,14 +42,12 @@ func (s *Server) Handler() http.Handler {
 		_, _ = io.WriteString(w, `{"status":"ok"}`)
 	})
 
-	// 登录前可用的状态端点（Phase 0 stub；Phase 1 auth 插件接管真实实现）。
-	root.Get("/api/auth/status", s.handleAuthStatusStub)
-
 	// 插件挂载命名空间 → 动态委托内核路由（内核内部已含守卫与热切换快照）。
 	// 每次请求取 kernel.Router() 原子快照：插件启停即刻生效。
 	dynamic := func(w http.ResponseWriter, r *http.Request) {
 		s.Kernel.Router().ServeHTTP(w, r)
 	}
+	root.Handle("/api/auth/*", http.HandlerFunc(dynamic))
 	root.Handle("/api/admin/*", http.HandlerFunc(dynamic))
 	root.Handle("/v1/*", http.HandlerFunc(dynamic))
 	root.Handle("/mcp/*", http.HandlerFunc(dynamic))
@@ -58,32 +56,6 @@ func (s *Server) Handler() http.Handler {
 	root.NotFound(s.serveStaticOrSPA)
 	root.MethodNotAllowed(s.serveStaticOrSPA)
 	return root
-}
-
-// handleAuthStatusStub 对齐 .NET AuthApiController.Status 的响应形状
-//（裸对象非信封；Phase 0 全 false，Phase 1 由 auth 插件提供真实数据）。
-func (s *Server) handleAuthStatusStub(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	_, _ = io.WriteString(w, `{"hasPassword":false,"isAuthenticated":false,"version":"`+
-		appVersion+`","buildTime":"`+appBuildTime+`","features":{"oauthEnabled":false,`+
-		`"oauthInspectionEnabled":false,"developerEnabled":false,"developerTabs":{`+
-		`"invocations":false,"diagnosticDumps":false,"simulator":false,`+
-		`"protocolDiagnostics":false,"sqlMigrations":false,"proxyProfiles":false}}}`)
-}
-
-var (
-	appVersion   = "dev"
-	appBuildTime = "dev"
-)
-
-// SetAppVersion 注入版本元数据（main 经 -ldflags 变量调用）。
-func SetAppVersion(version, buildTime string) {
-	if version != "" {
-		appVersion = version
-	}
-	if buildTime != "" {
-		appBuildTime = buildTime
-	}
 }
 
 // ---- 中间件 ----
@@ -109,16 +81,27 @@ type gzipResponseWriter struct {
 
 type syncOnce struct{ done atomic.Bool }
 
-func (g *gzipResponseWriter) Write(b []byte) (int, error) {
-	if !g.headerOnce.done.Load() {
-		g.headerOnce.done.Store(true)
-		ct := g.Header().Get("Content-Type")
-		if strings.Contains(ct, "application/json") && g.acceptsGzip.Load() {
-			g.Header().Set("Content-Encoding", "gzip")
-			g.Header().Del("Content-Length")
-			g.gw = gzip.NewWriter(g.ResponseWriter)
-		}
+// maybeCompress 首次 WriteHeader/Write 时判定：Content-Type 已定 → 立即决定是否压缩
+//（必须在 WriteHeader 透传前置好 Content-Encoding，否则头已固化）。
+func (g *gzipResponseWriter) maybeCompress() {
+	if !g.headerOnce.done.CompareAndSwap(false, true) {
+		return
 	}
+	ct := g.Header().Get("Content-Type")
+	if strings.Contains(ct, "application/json") && g.acceptsGzip.Load() {
+		g.Header().Set("Content-Encoding", "gzip")
+		g.Header().Del("Content-Length")
+		g.gw = gzip.NewWriter(g.ResponseWriter)
+	}
+}
+
+func (g *gzipResponseWriter) WriteHeader(status int) {
+	g.maybeCompress()
+	g.ResponseWriter.WriteHeader(status)
+}
+
+func (g *gzipResponseWriter) Write(b []byte) (int, error) {
+	g.maybeCompress()
 	if g.gw != nil {
 		return g.gw.Write(b)
 	}
