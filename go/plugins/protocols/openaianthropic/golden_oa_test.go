@@ -199,6 +199,11 @@ func compareEventSequences(t *testing.T, want, got []string) {
 func stripIDs(v any) {
 	switch t := v.(type) {
 	case map[string]any:
+		if _, ok := t["created"]; ok { t["created"] = 0 }
+		if id, ok := t["id"].(string); ok { if strings.Contains(id, "chatcmpl-") || strings.HasPrefix(id, "msg_") { t["id"] = "<id>" } }
+	}
+	switch t := v.(type) {
+	case map[string]any:
 		if id, ok := t["id"].(string); ok {
 			if strings.HasPrefix(id, "msg_") || strings.HasPrefix(id, "toolu_") ||
 				strings.HasPrefix(id, "call_") || strings.HasPrefix(id, "chatcmpl") {

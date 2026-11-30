@@ -169,12 +169,11 @@ func BuildAnthropicResponseFromOpenAI(body []byte, model string, inputTokens, ca
 	usage := mapOf(root["usage"])
 	prompt := num(usage["prompt_tokens"])
 	completion := num(usage["completion_tokens"])
-	if prompt == 0 && inputTokens > 0 {
-		prompt = float64(inputTokens + cachedTokens)
-	}
-	if completion == 0 && outputTokens > 0 {
-		completion = float64(outputTokens)
-	}
+	// .NET 语义：参数值（不含缓存的新输入/缓存/输出）优先于 body usage
+	_ = prompt
+	_ = completion
+	prompt = float64(inputTokens)
+	completion = float64(outputTokens)
 	out := map[string]any{
 		"id":          orDefault(str(root["id"]), "msg_anthropic"),
 		"type":        "message",

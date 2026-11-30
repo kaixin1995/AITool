@@ -43,7 +43,17 @@ func adaptResponseEntry(client, upstream string, body []byte, streaming bool, mo
 func obj(v any) map[string]any { m, _ := v.(map[string]any); return m }
 func arr(v any) []any          { a, _ := v.([]any); return a }
 func str(v any) string         { s, _ := v.(string); return s }
-func num(v any) float64        { f, _ := v.(float64); return f }
+func num(v any) float64 {
+	switch t := v.(type) {
+	case float64:
+		return t
+	case int:
+		return float64(t)
+	case int64:
+		return float64(t)
+	}
+	return 0
+}
 func boolV(v any) bool         { b, _ := v.(bool); return b }
 
 // toJsonNET 对齐 .NET ToJsonString：转义非 ASCII 为 \uXXXX + HTML 字符。
