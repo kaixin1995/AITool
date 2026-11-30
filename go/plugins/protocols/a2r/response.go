@@ -439,3 +439,18 @@ func modelOf(root map[string]any, fallback string) any {
 }
 
 func timeNowSec() int64 { return int64(currentUnixSec()) }
+
+// ---- 共享导出（供 responses 桥 Chat→Responses 方向复用）----
+
+// ResponsesToolDef 对齐 .NET ResponsesToolDefinition（导出别名）。
+type ResponsesToolDef = responsesToolDef
+
+// ConfigureResponsesToolDefs 对齐 .NET ConfigureResponsesTools：请求体 tools → 定义表。
+func ConfigureResponsesToolDefs(requestBody []byte) map[string]ResponsesToolDef {
+	return configureResponsesTools(requestBody)
+}
+
+// ResponsesCall 对齐 .NET ResponsesCall：tool_use → Responses 顶层工具调用 item。
+func ResponsesCall(id, callID, name, arguments string, defs map[string]ResponsesToolDef) map[string]any {
+	return responsesCall(id, callID, name, arguments, defs)
+}

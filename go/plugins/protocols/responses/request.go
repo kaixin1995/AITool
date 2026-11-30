@@ -153,40 +153,6 @@ func ConvertResponsesRequestToChat(body []byte, model string, streaming bool, ke
 
 // ---- 非流式响应 ----
 
-// ConvertChatResponseToResponses Chat 响应 → Responses 格式。
-func ConvertChatResponseToResponses(chatBody []byte, requestBody []byte) ([]byte, error) {
-	var root map[string]any
-	if json.Unmarshal(chatBody, &root) != nil {
-		return chatBody, nil
-	}
-	var msg map[string]any
-	if choices := arrOf(root["choices"]); len(choices) > 0 {
-		msg = mapOf(mapOf(choices[0])["message"])
-	}
-	if msg == nil {
-		msg = map[string]any{"role": "assistant", "content": ""}
-	}
-	content := []any{}
-	if t, ok := msg["content"].(string); ok && t != "" {
-		content = append(content, map[string]any{"type": "output_text", "text": t})
-	}
-	if len(content) == 0 {
-		content = append(content, map[string]any{"type": "output_text", "text": ""})
-	}
-	output := []any{map[string]any{
-		"type": "message", "id": genMsgID(), "status": "completed",
-		"role": "assistant", "content": content,
-	}}
-	usage := buildResponsesUsage(root["usage"])
-	resp := map[string]any{
-		"id": genRespID(), "object": "response", "created_at": timeNowSec(),
-		"status": "completed", "model": str(root["model"]),
-		"output": output, "usage": usage,
-		"incomplete_details": nil, "error": nil,
-	}
-	return json.Marshal(resp)
-}
-
 // ConvertResponsesResponseToChat Responses 响应 → Chat 格式。
 func ConvertResponsesResponseToChat(body []byte, model string, in, cached, out int64) ([]byte, error) {
 	var root map[string]any
