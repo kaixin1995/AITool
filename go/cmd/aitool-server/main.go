@@ -29,6 +29,8 @@ import (
 	"github.com/kaixin1995/AITool/go/pkg/pluginsdk"
 	admincore "github.com/kaixin1995/AITool/go/plugins/admin/core"
 	"github.com/kaixin1995/AITool/go/plugins/auth"
+	oauthcore "github.com/kaixin1995/AITool/go/plugins/oauth/core"
+	"github.com/kaixin1995/AITool/go/plugins/oauth/dedicated/codex"
 	coreproxy "github.com/kaixin1995/AITool/go/plugins/proxy/core"
 	"github.com/kaixin1995/AITool/go/plugins/proxy/inbound"
 	sqlite "github.com/kaixin1995/AITool/go/plugins/storage/sqlite"
@@ -145,11 +147,27 @@ func main() {
 	pricingSvc.SetEmbeddedTemplate(pricing.DefaultTemplate)
 	vendorSvc := vendorcatalog.NewDefault(".")
 	vendorSvc.SetEmbeddedTemplate(vendorcatalog.DefaultTemplate)
+	// Phase 6：Codex OAuth 插件——管理端点（/api/admin/oauth + /api/admin/codex）、
+	// 每 5 分钟凭据续期、每 2 分钟冷却到期恢复；网络绑定（egress）接入后注入 Network / Operations。
+	codexPlugin := codex.NewPlugin(codex.PluginDeps{
+		Writer: backend.Writer(), Reader: backend.Reader(), HTTP: http.DefaultClient,
+		// 版本解析：请求头模板库装配后注入 Profiles（当前走配置兜底版本）。
+		Versions: &codex.ClientVersionResolver{},
+		Pricing:  pricingSvc,
+		Cache:    oauthcore.InvalidateAll(metaCache.Invalidate),
+		Logger:   logger,
+	})
 	adminCore := admincore.New(admincore.Deps{
 		Reader: backend.Reader(), Writer: backend.Writer(), Cache: metaCache,
 		Pricing: pricingSvc, VendorCatalog: vendorSvc,
 		OnOAuthFeatureToggle: func(enabled bool) {
-			// OAuth 总开关 ↔ oauth-* 插件组启停（Phase 6 装配后生效）
+			// 设置行已落库（.NET：UpdateAsync 先写设置，再通知各额度提供方 ApplyFeatureToggleAsync）。
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			if err := codexPlugin.ApplyFeatureToggle(ctx, enabled); err != nil {
+				logger.Error("开关同步: OAuth 总开关 → 账号启停失败", "enabled", enabled, "error", err)
+				return
+			}
 			logger.Info("开关同步: OAuth 总开关", "enabled", enabled)
 		},
 	})
@@ -167,6 +185,10 @@ func main() {
 	}
 	if err := k.Register(adminCore); err != nil {
 		logger.Error("宿主: 注册管理核心失败", "error", err)
+		os.Exit(1)
+	}
+	if err := k.Register(codexPlugin); err != nil {
+		logger.Error("宿主: 注册 Codex OAuth 插件失败", "error", err)
 		os.Exit(1)
 	}
 	if err := k.Register(sqlite.NewStoragePlugin(backend)); err != nil {

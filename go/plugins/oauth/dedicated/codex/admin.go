@@ -572,26 +572,63 @@ func (a *AdminAPI) startOAuth(w http.ResponseWriter, r *http.Request) {
 	if !a.featureOn(w, r) {
 		return
 	}
+	authorizeURL, state, err := a.StartLogin(r.Context(), req.NetworkSelection, req.ReauthorizeAccountID)
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrReauthorizeTargetMissing):
+			notFoundMessage(w, "原账号不存在，请刷新列表。")
+		case errors.Is(err, ErrReauthorizeNetworkSelection):
+			badRequestMessage(w, "重新登录沿用原账号网络策略，请先在账号设置中修改。")
+		case policyBadRequest(w, err):
+		default:
+			a.internalError(w, err)
+		}
+		return
+	}
+	writeBare(w, http.StatusOK, struct {
+		URL   string `json:"url"`
+		State string `json:"state"`
+	}{authorizeURL, state})
+}
+
+// 登录流程的哨兵错误（管理端点映射文案；插件统一接口原样返回）。
+var (
+	// ErrReauthorizeTargetMissing 重新登录的目标账号不存在（或为 Guid.Empty）。
+	ErrReauthorizeTargetMissing = errors.New("codex: reauthorize target missing")
+	// ErrReauthorizeNetworkSelection 重新登录不得携带网络选择（沿用原账号策略）。
+	ErrReauthorizeNetworkSelection = errors.New("codex: reauthorize network selection not allowed")
+	// ErrLoginStateInvalid 回调的 state 不存在（从未签发或已使用）。
+	ErrLoginStateInvalid = errors.New("codex: login state invalid")
+	// ErrLoginStateExpired 回调的 state 已过 10 分钟有效期。
+	ErrLoginStateExpired = errors.New("codex: login state expired")
+)
+
+// exchangeError 授权码交换失败（保留上游原因）。
+type exchangeError struct{ err error }
+
+func (e exchangeError) Error() string { return "codex: oauth exchange failed: " + e.err.Error() }
+func (e exchangeError) Unwrap() error { return e.err }
+
+// StartLogin 发起登录（对齐 StartOAuth 的动作体；也是插件统一接口 Login 的 Codex 实现）：
+// 校验重新登录目标与网络选择，建立 state 会话（10 分钟）并返回授权 URL。
+func (a *AdminAPI) StartLogin(ctx context.Context, networkSelection *netpolicy.AccountNetworkSelection,
+	reauthorizeAccountID *string) (authorizeURL, state string, err error) {
 	a.cleanupExpiredSessions()
 	var operation netpolicy.NetworkOperationContext
-	if req.ReauthorizeAccountID != nil {
-		id, _ := mvcbind.ParseGuid(*req.ReauthorizeAccountID)
+	if reauthorizeAccountID != nil {
+		id, _ := mvcbind.ParseGuid(*reauthorizeAccountID)
 		if id == emptyGUID {
-			notFoundMessage(w, "原账号不存在，请刷新列表。")
-			return
+			return "", "", ErrReauthorizeTargetMissing
 		}
-		acct, err := a.account(r, id)
+		acct, err := loadAccountById(ctx, a.d.Reader, id)
 		if err != nil {
-			a.internalError(w, err)
-			return
+			return "", "", err
 		}
 		if acct == nil {
-			notFoundMessage(w, "原账号不存在，请刷新列表。")
-			return
+			return "", "", ErrReauthorizeTargetMissing
 		}
-		if req.NetworkSelection != nil {
-			badRequestMessage(w, "重新登录沿用原账号网络策略，请先在账号设置中修改。")
-			return
+		if networkSelection != nil {
+			return "", "", ErrReauthorizeNetworkSelection
 		}
 		operation = netpolicy.NetworkOperationContext{
 			Account:      &netpolicy.AccountIdentity{ProviderKey: "codex", AccountID: id},
@@ -599,34 +636,26 @@ func (a *AdminAPI) startOAuth(w http.ResponseWriter, r *http.Request) {
 			Selection:    netpolicy.AccountNetworkSelection{Mode: netpolicy.ModeLegacy},
 		}
 	} else {
-		op, err := netpolicy.PrepareOperation(r.Context(), a.d.Operations, req.NetworkSelection)
+		op, err := netpolicy.PrepareOperation(ctx, a.d.Operations, networkSelection)
 		if err != nil {
-			if !policyBadRequest(w, err) {
-				a.internalError(w, err)
-			}
-			return
+			return "", "", err
 		}
 		operation = op
 	}
 	oauth := a.oauthForOperation(operation, "login-start")
 	state, verifier, err := oauth.CreateOAuthSession()
 	if err != nil {
-		a.internalError(w, err)
-		return
+		return "", "", err
 	}
-	authorizeURL, err := oauth.BuildAuthorizeURL(state, verifier)
+	authorizeURL, err = oauth.BuildAuthorizeURL(state, verifier)
 	if err != nil {
-		a.internalError(w, err)
-		return
+		return "", "", err
 	}
 	a.mu.Lock()
 	a.sessions[state] = oauthSession{state: state, verifier: verifier, expiresAt: a.now().Add(oauthSessionTTL),
-		network: operation, updateNetworkPolicy: req.NetworkSelection != nil, reauthorizeAccountID: req.ReauthorizeAccountID}
+		network: operation, updateNetworkPolicy: networkSelection != nil, reauthorizeAccountID: reauthorizeAccountID}
 	a.mu.Unlock()
-	writeBare(w, http.StatusOK, struct {
-		URL   string `json:"url"`
-		State string `json:"state"`
-	}{authorizeURL, state})
+	return authorizeURL, state, nil
 }
 
 func (a *AdminAPI) cleanupExpiredSessions() {
@@ -677,23 +706,48 @@ func (a *AdminAPI) completeOAuth(w http.ResponseWriter, r *http.Request) {
 		badRequestMessage(w, "回调 URL 缺少 code 或 state")
 		return
 	}
+	summary, reauth, err := a.CompleteLogin(r.Context(), state, code, req.DisplayName)
+	if err != nil {
+		var exchangeErr exchangeError
+		switch {
+		case errors.Is(err, ErrLoginStateInvalid):
+			badRequestMessage(w, "state 无效或已过期（10 分钟），请重新开始登录")
+		case errors.Is(err, ErrLoginStateExpired):
+			badRequestMessage(w, "state 已过期，请重新开始登录")
+		case errors.As(err, &exchangeErr):
+			badRequestMessage(w, "授权码交换失败："+exchangeErr.err.Error())
+		case isWorkspaceRequired(err):
+			writeBare(w, http.StatusBadRequest, bareCodeMessage{Code: "codex_workspace_required", Message: err.Error()})
+		case policyBadRequest(w, err):
+		case reauth && errors.Is(err, ErrAccountNotFound):
+			// 重新登录被拒（InvalidOperationException）。
+			writeBare(w, http.StatusBadRequest, bareCodeMessage{Code: "codex_reauthorization_rejected", Message: err.Error()})
+		default:
+			a.internalError(w, err)
+		}
+		return
+	}
+	writeBare(w, http.StatusOK, summary)
+}
+
+// CompleteLogin 完成登录（对齐 CompleteOAuth 的动作体；也是插件统一接口 CompleteLogin 的 Codex 实现）：
+// 一次性消费 state，交换授权码，供给（或原地更新）账号。reauth 表示本次为重新登录。
+// displayName 仅新建账号时生效（去空白；空白视为未提供）。
+func (a *AdminAPI) CompleteLogin(ctx context.Context, state, code string, displayName *string) (summary accountSummary, reauth bool, err error) {
 	a.mu.Lock()
 	session, ok := a.sessions[state]
 	delete(a.sessions, state)
 	a.mu.Unlock()
 	if !ok {
-		badRequestMessage(w, "state 无效或已过期（10 分钟），请重新开始登录")
-		return
+		return summary, false, ErrLoginStateInvalid
 	}
 	if session.expiresAt.Before(a.now()) {
-		badRequestMessage(w, "state 已过期，请重新开始登录")
-		return
+		return summary, false, ErrLoginStateExpired
 	}
-	tokens, err := a.oauthForOperation(session.network, "login-exchange").ExchangeCode(r.Context(), code, session.verifier)
+	tokens, err := a.oauthForOperation(session.network, "login-exchange").ExchangeCode(ctx, code, session.verifier)
 	if err != nil {
 		a.logWarn("OAuth code exchange failed", "error", err)
-		badRequestMessage(w, "授权码交换失败："+err.Error())
-		return
+		return summary, false, exchangeError{err}
 	}
 	claims := ParseJWT(tokens.IDToken)
 	input := ProvisionInput{
@@ -703,32 +757,27 @@ func (a *AdminAPI) completeOAuth(w http.ResponseWriter, r *http.Request) {
 		IdToken:        tokens.IDToken,
 		TokenExpiresAt: timeValuePtr(a.now().Add(time.Duration(tokenLifetime(tokens.ExpiresIn)) * time.Second)),
 	}
-	if session.reauthorizeAccountID == nil && req.DisplayName != nil && strings.TrimSpace(*req.DisplayName) != "" {
-		input.DisplayName = strPtr(strings.TrimSpace(*req.DisplayName))
+	reauth = session.reauthorizeAccountID != nil
+	if !reauth && displayName != nil && strings.TrimSpace(*displayName) != "" {
+		input.DisplayName = strPtr(strings.TrimSpace(*displayName))
 	}
 	if claims != nil {
 		input.AccountId, input.Email, input.PlanType = claims.AccountID, claims.Email, claims.PlanType
 	}
 	var acct *domain.CodexAccount
-	if session.reauthorizeAccountID != nil {
-		acct, err = a.d.Provisioner.Reauthorize(r.Context(), *session.reauthorizeAccountID, &input)
+	if reauth {
+		acct, err = a.d.Provisioner.Reauthorize(ctx, *session.reauthorizeAccountID, &input)
 	} else {
-		acct, err = a.d.Provisioner.ProvisionFromTokens(r.Context(), input, &session.network, session.updateNetworkPolicy)
+		acct, err = a.d.Provisioner.ProvisionFromTokens(ctx, input, &session.network, session.updateNetworkPolicy)
 	}
 	if err != nil {
-		switch {
-		case isWorkspaceRequired(err):
-			writeBare(w, http.StatusBadRequest, bareCodeMessage{Code: "codex_workspace_required", Message: err.Error()})
-		case policyBadRequest(w, err):
-		case session.reauthorizeAccountID != nil && errors.Is(err, ErrAccountNotFound):
-			// 重新登录被拒（InvalidOperationException）。
-			writeBare(w, http.StatusBadRequest, bareCodeMessage{Code: "codex_reauthorization_rejected", Message: err.Error()})
-		default:
-			a.internalError(w, err)
-		}
-		return
+		return summary, reauth, err
 	}
-	writeBare(w, http.StatusOK, a.summary(a.reload(r, acct), nil))
+	latest, lerr := loadAccountById(ctx, a.d.Reader, acct.Id)
+	if lerr != nil || latest == nil {
+		latest = acct
+	}
+	return a.summary(latest, nil), reauth, nil
 }
 
 func isWorkspaceRequired(err error) bool {

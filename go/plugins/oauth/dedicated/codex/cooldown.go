@@ -123,19 +123,26 @@ func (s *CooldownService) TryApplyCooldownFromError(ctx context.Context, httpSta
 	if err != nil {
 		return false, err
 	}
-	until := domain.FormatDbTime(*coolingUntil)
-	if _, err := s.Writer.ExecContext(ctx,
-		"UPDATE CodexAccounts SET IsQuotaCooling=1, QuotaCoolingUntil=? WHERE Id=?", until, accountID); err != nil {
+	if err := s.ApplyCooldown(ctx, accountID, linkedSiteID, *coolingUntil); err != nil {
 		return false, err
 	}
+	return true, nil
+}
+
+// ApplyCooldown 标记账号冷却到 until 并停用关联站点（缓存失效）；供被动冷却与统一插件能力接口共用。
+func (s *CooldownService) ApplyCooldown(ctx context.Context, accountID, linkedSiteID string, until time.Time) error {
+	if _, err := s.Writer.ExecContext(ctx,
+		"UPDATE CodexAccounts SET IsQuotaCooling=1, QuotaCoolingUntil=? WHERE Id=?", domain.FormatDbTime(until), accountID); err != nil {
+		return err
+	}
 	if _, err := s.Writer.ExecContext(ctx, "UPDATE Sites SET IsEnabled=0 WHERE Id=? AND IsEnabled=1", linkedSiteID); err != nil {
-		return false, err
+		return err
 	}
 	s.invalidate()
 	if s.Logger != nil {
-		s.Logger.Warn("Codex account cooling", "accountId", accountID, "until", coolingUntil)
+		s.Logger.Warn("Codex account cooling", "accountId", accountID, "until", until)
 	}
-	return true, nil
+	return nil
 }
 
 // Reset 手动重置额度冷却：① 在凭证锁内刷新令牌（空白 access_token 只拒绝依赖它的列，

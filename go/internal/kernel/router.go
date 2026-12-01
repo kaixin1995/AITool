@@ -84,6 +84,19 @@ func (d *DynamicRouter) Store(r chi.Router) { d.ptr.Store(&routerBox{r: r}) }
 func (k *Kernel) rebuildRouter() {
 	root := chi.NewRouter()
 
+	// NotFound 兜底：/api 未知路径同样先过守卫（对齐 .NET「认证中间件先于
+	// 路由匹配」，杜绝未知管理路径绕过守卫；透传守卫下表现为 JSON 404）。
+	// 插件挂载前缀下的未匹配路径也走它（chi 的 Mount 不会回落到父路由 NotFound）。
+	notFound := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			k.guard(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				writeNotFoundJSON(w)
+			})).ServeHTTP(w, r)
+			return
+		}
+		writeNotFoundJSON(w)
+	})
+
 	// 1) /health（免认证，对齐 .NET MapGet("/health")）
 	root.Get("/health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -114,6 +127,8 @@ func (k *Kernel) rebuildRouter() {
 			if m.Mount != nil && m.Pattern != "" {
 				sub := chi.NewRouter()
 				m.Mount(sub)
+				// 插件挂载前缀下的未匹配路径与宿主未知路径同一兜底（chi 的 Mount 不会回落到父路由 NotFound）。
+				sub.NotFound(notFound)
 				r.Mount(m.Pattern, sub)
 			}
 		}
@@ -136,22 +151,15 @@ func (k *Kernel) rebuildRouter() {
 			if m.Mount != nil && m.Pattern != "" {
 				sub := chi.NewRouter()
 				m.Mount(sub)
+				sub.NotFound(notFound)
 				root.Mount(m.Pattern, sub)
 			}
 		}
 	}
 
-	// 5) NotFound 兜底：/api/admin 未知路径同样先过守卫（对齐 .NET「认证中间件先于
+	// 5) NotFound 兜底：/api 未知路径同样先过守卫（对齐 .NET「认证中间件先于
 	// 路由匹配」，杜绝未知管理路径绕过守卫；透传守卫下表现为 JSON 404）。
-	root.NotFound(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/api/") {
-			k.guard(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				writeNotFoundJSON(w)
-			})).ServeHTTP(w, r)
-			return
-		}
-		writeNotFoundJSON(w)
-	})
+	root.NotFound(notFound)
 
 	k.router.Store(root)
 }
