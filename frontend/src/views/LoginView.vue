@@ -11,7 +11,6 @@ const message = useMessage()
 
 const password = ref('')
 const confirmPassword = ref('')
-const bootstrapToken = ref('')
 const submitting = ref(false)
 const errorMsg = ref('')
 
@@ -45,10 +44,6 @@ async function handleSubmit(): Promise<void> {
   }
 
   if (isSetupMode.value) {
-    if (!bootstrapToken.value.trim()) {
-      errorMsg.value = '请输入部署初始化令牌'
-      return
-    }
     if (password.value.length < 6) {
       errorMsg.value = '密码长度至少 6 位'
       return
@@ -62,8 +57,7 @@ async function handleSubmit(): Promise<void> {
   submitting.value = true
   try {
     if (isSetupMode.value) {
-      await auth.setup(password.value, confirmPassword.value, bootstrapToken.value.trim())
-      bootstrapToken.value = ''
+      await auth.setup(password.value, confirmPassword.value)
       message.success('密码设置成功')
     } else {
       await auth.login(password.value)
@@ -98,9 +92,6 @@ async function handleSubmit(): Promise<void> {
             show-password-on="click"
             :placeholder="isSetupMode ? '设置管理密码（至少 6 位）' : '请输入密码'"
           />
-        </NFormItem>
-        <NFormItem v-if="isSetupMode" label="部署初始化令牌">
-          <NInput v-model:value="bootstrapToken" type="password" placeholder=".aitool-auth.json 中的 BootstrapToken" />
         </NFormItem>
         <NFormItem v-if="isSetupMode" label="确认密码">
           <NInput

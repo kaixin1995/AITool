@@ -75,22 +75,20 @@ func TestAuthLifecycle(t *testing.T) {
 		t.Fatalf("初始 status 异常: %d %s", code, body)
 	}
 
-	// 2) setup：bootstrap 错误 → 403 local_setup_required
+	// 2) setup：密码过短 / 不一致 → 400
 	code, body = DoJSON(t, c, "POST", h.Server.URL+"/api/auth/setup",
-		[]byte(`{"password":"secret-6","confirmPassword":"secret-6","bootstrapToken":"wrong"}`), nil)
-	if code != http.StatusForbidden || !strings.Contains(string(body), "local_setup_required") {
-		t.Fatalf("错误 bootstrap 应 403: %d %s", code, body)
+		[]byte(`{"password":"123","confirmPassword":"123"}`), nil)
+	if code != http.StatusBadRequest || !strings.Contains(string(body), "password_too_short") {
+		t.Fatalf("密码过短应 400: %d %s", code, body)
 	}
-	// 密码不一致 → 400
-	bootstrap := mustReadBootstrap(t, h.LocalAuth)
 	code, _ = DoJSON(t, c, "POST", h.Server.URL+"/api/auth/setup",
-		[]byte(`{"password":"secret-6","confirmPassword":"other-6!","bootstrapToken":"`+bootstrap+`"}`), nil)
+		[]byte(`{"password":"secret-6","confirmPassword":"other-6!"}`), nil)
 	if code != http.StatusBadRequest {
 		t.Fatalf("密码不一致应 400: %d", code)
 	}
-	// 正确 setup → tokens
+	// 正确 setup（无需手工输入 bootstrapToken）→ tokens
 	code, body = DoJSON(t, c, "POST", h.Server.URL+"/api/auth/setup",
-		[]byte(`{"password":"secret-6","confirmPassword":"secret-6","bootstrapToken":"`+bootstrap+`"}`), nil)
+		[]byte(`{"password":"secret-6","confirmPassword":"secret-6"}`), nil)
 	if code != 200 || !strings.Contains(string(body), `"accessToken"`) {
 		t.Fatalf("setup 应 200+tokens: %d %s", code, body)
 	}
@@ -103,7 +101,7 @@ func TestAuthLifecycle(t *testing.T) {
 	unmarshalMust(t, body, &setupTok)
 	// 再次 setup → 400 already_setup
 	code, body = DoJSON(t, c, "POST", h.Server.URL+"/api/auth/setup",
-		[]byte(`{"password":"another-7","confirmPassword":"another-7","bootstrapToken":"`+bootstrap+`"}`), nil)
+		[]byte(`{"password":"another-7","confirmPassword":"another-7"}`), nil)
 	if code != http.StatusBadRequest || !strings.Contains(string(body), "already_setup") {
 		t.Fatalf("二次 setup 应 400: %d %s", code, body)
 	}
@@ -220,15 +218,6 @@ func TestAuthRateLimitLockout(t *testing.T) {
 	if lastCode != 200 || !strings.Contains(string(lastBody), "rate_limited") {
 		t.Fatalf("锁定期间正确密码应被拒: %d %s", lastCode, lastBody)
 	}
-}
-
-func mustReadBootstrap(t *testing.T, l *crypto.LocalAuthSettings) string {
-	t.Helper()
-	tok, err := l.GetBootstrapToken()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return tok
 }
 
 func unmarshalMust(t *testing.T, data []byte, dest any) {

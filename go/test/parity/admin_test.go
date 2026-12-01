@@ -82,12 +82,8 @@ func newAdminHarness(t *testing.T) *adminHarness {
 	ts := httptest.NewServer((&web.Server{Kernel: k, WWWRoot: t.TempDir()}).Handler())
 	t.Cleanup(ts.Close)
 
-	bootstrap, err := localAuth.GetBootstrapToken()
-	if err != nil {
-		t.Fatal(err)
-	}
 	code, body := DoJSON(t, ts.Client(), "POST", ts.URL+"/api/auth/setup",
-		[]byte(`{"password":"admin-pass-1","confirmPassword":"admin-pass-1","bootstrapToken":"`+bootstrap+`"}`), nil)
+		[]byte(`{"password":"admin-pass-1","confirmPassword":"admin-pass-1"}`), nil)
 	if code != 200 {
 		t.Fatalf("setup 失败: %d %s", code, body)
 	}

@@ -100,9 +100,8 @@ func newGatewayHarness(t *testing.T, upstreamURL string) *gatewayHarness {
 	ts := httptest.NewServer((&web.Server{Kernel: k, WWWRoot: t.TempDir()}).Handler())
 	t.Cleanup(ts.Close)
 
-	bootstrap, _ := localAuth.GetBootstrapToken()
 	code, body := DoJSON(t, ts.Client(), "POST", ts.URL+"/api/auth/setup",
-		[]byte(`{"password":"gw-pass-1","confirmPassword":"gw-pass-1","bootstrapToken":"`+bootstrap+`"}`), nil)
+		[]byte(`{"password":"gw-pass-1","confirmPassword":"gw-pass-1"}`), nil)
 	if code != 200 {
 		t.Fatalf("setup: %d %s", code, body)
 	}

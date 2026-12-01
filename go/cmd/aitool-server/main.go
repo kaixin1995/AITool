@@ -11,7 +11,6 @@ import (
 	"context"
 	"flag"
 	"fmt"
-	"log/slog"
 	"net/http"
 	_ "net/http/pprof"
 	"os"
@@ -94,18 +93,12 @@ func main() {
 	defer idleCancel()
 
 	resolvedDB := resolvePath(*dbPath)
-	authPath := resolvePath(".aitool-auth.json")
-	if dbDir := filepath.Dir(resolvedDB); dbDir != "" && dbDir != "." {
-		authPath = filepath.Join(dbDir, ".aitool-auth.json")
-	}
+	authPath := resolveAuthPath(resolvedDB, resolvePath(".aitool-auth.json"))
 	localAuth := crypto.NewLocalAuthSettings(authPath)
 	signingKey, err := localAuth.ResolveSigningKey(cfg.Jwt.SigningKey)
 	if err != nil {
 		logger.Error("宿主: 解析签名密钥失败", "error", err)
 		os.Exit(1)
-	}
-	if err := ensureBootstrapTokenOnStartup(localAuth, logger); err != nil {
-		logger.Warn("宿主: 生成部署初始化令牌告警", "error", err)
 	}
 	authPlugin := &auth.Plugin{Auth: localAuth, Limiter: crypto.NewLoginRateLimitService()}
 
@@ -215,26 +208,12 @@ func main() {
 	logger.Info("宿主: 已优雅退出")
 }
 
-// ensureBootstrapTokenOnStartup 对齐 .NET Program.cs：首次启动尚未配置后台密码时，
-// 立即在本地认证文件 (.aitool-auth.json) 预生成部署初始化令牌（BootstrapToken）。
-func ensureBootstrapTokenOnStartup(localAuth *crypto.LocalAuthSettings, logger *slog.Logger) error {
-	if localAuth == nil {
-		return nil
+// resolveAuthPath 将 .aitool-auth.json 绑定到数据库所在目录（若为相对当前目录则回退默认路径）。
+func resolveAuthPath(resolvedDB, fallbackAuthPath string) string {
+	if dbDir := filepath.Dir(resolvedDB); dbDir != "" && dbDir != "." {
+		return filepath.Join(dbDir, ".aitool-auth.json")
 	}
-	hash, err := localAuth.GetPasswordHash()
-	if err != nil {
-		return err
-	}
-	if hash != "" {
-		return nil
-	}
-	if _, err := localAuth.GetBootstrapToken(); err != nil {
-		return err
-	}
-	if logger != nil {
-		logger.Info("宿主: 首次启动未设密码，已在本地认证文件生成部署初始化令牌 (.aitool-auth.json)")
-	}
-	return nil
+	return fallbackAuthPath
 }
 
 func timeNowMillis() int64 { return time.Now().UnixMilli() }

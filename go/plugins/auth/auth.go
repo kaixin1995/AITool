@@ -136,7 +136,6 @@ type credentials struct {
 	Password        string `json:"password"`
 	ConfirmPassword string `json:"confirmPassword"`
 	RefreshToken    string `json:"refreshToken"`
-	BootstrapToken  string `json:"bootstrapToken"`
 }
 
 // tokenPayload 对齐 .NET tokens 匿名对象形状。
@@ -239,11 +238,6 @@ func (p *Plugin) handleSetup(w http.ResponseWriter, r *http.Request) {
 	}
 	if p.Auth.HasConfiguredPassword() {
 		writeFail(w, http.StatusBadRequest, "后台密码已设置，如需修改请联系管理员", "already_setup")
-		return
-	}
-	// 回环不等于本机（反代存在）：初始化令牌定长校验
-	if !p.Auth.IsBootstrapTokenValid(req.BootstrapToken) {
-		writeFail(w, http.StatusForbidden, "首次设置须携带部署本地初始化令牌，或通过安全配置预置密码哈希", "local_setup_required")
 		return
 	}
 	if strings.TrimSpace(req.Password) == "" {
