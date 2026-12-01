@@ -91,8 +91,9 @@ type Catalog struct {
 	// Now 时钟注入（测试）。
 	Now func() time.Time
 
-	mu    sync.Mutex
-	cache []Profile
+	mu        sync.Mutex
+	cache     []Profile
+	activeMap map[string]map[string]string
 }
 
 // NewCatalog 创建目录。catalogPath 为运行时文件；templatePath 为首次启动的模板来源
@@ -156,6 +157,28 @@ func (c *Catalog) GetByKey(key string) (*Profile, error) {
 		}
 	}
 	return nil, nil
+}
+
+// GetActiveHeaders 从热路径预解析缓存中按 Key（大小写不敏感）返回启用的请求头模板副本。
+func (c *Catalog) GetActiveHeaders(key string) (map[string]string, bool) {
+	norm := strings.ToLower(strings.TrimSpace(key))
+	if norm == "" {
+		return nil, false
+	}
+	if _, err := c.loadOrInitialize(); err != nil {
+		return nil, false
+	}
+	c.mu.Lock()
+	m := c.activeMap[norm]
+	c.mu.Unlock()
+	if len(m) == 0 {
+		return nil, false
+	}
+	out := make(map[string]string, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	return out, true
 }
 
 // GetActiveProfilesDictionary 启用且头非空的方案：Key → HeadersJson。
@@ -409,8 +432,19 @@ func (c *Catalog) saveInternal(list []Profile) error {
 }
 
 func (c *Catalog) setCache(list []Profile) {
+	active := make(map[string]map[string]string, len(list))
+	for _, p := range list {
+		if !p.IsEnabled || p.HeadersJson == nil || strings.TrimSpace(*p.HeadersJson) == "" {
+			continue
+		}
+		var parsed map[string]string
+		if json.Unmarshal([]byte(*p.HeadersJson), &parsed) == nil && len(parsed) > 0 {
+			active[strings.ToLower(strings.TrimSpace(p.Key))] = parsed
+		}
+	}
 	c.mu.Lock()
 	c.cache = list
+	c.activeMap = active
 	c.mu.Unlock()
 }
 

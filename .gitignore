@@ -419,3 +419,6 @@ src/AITool.Admin/wwwroot/
 /go/bin/
 /rust/
 /go/wwwroot/
+/go/internal/web/embedded_wwwroot/*
+!/go/internal/web/embedded_wwwroot/.gitkeep
+/dist/

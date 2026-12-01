@@ -15,7 +15,7 @@ import (
 
 // Backend 读写分离后端：writer 串行写（杜绝 SQLITE_BUSY 竞争），
 // reader 有界读 + 空闲释放（促发 WAL checkpoint 归还页缓存）。
-// cache 算术红线：cache_size 为每连接值——writer 1×8MB + reader ≤2×8MB ≤ 24MB。
+// cache 算术红线：cache_size 为每连接值——writer 1×8MB + reader ≤2×4MB ≤ 16MB。
 type Backend struct {
 	writer *sql.DB
 	reader *sql.DB
@@ -23,22 +23,22 @@ type Backend struct {
 	logger *slog.Logger
 }
 
-// dsn 组装 PRAGMA 连接参数。
-func dsn(path string) string {
-	return "file:" + path + "?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(5000)&_pragma=cache_size(-8192)&_pragma=foreign_keys(0)"
+// dsn 组装 PRAGMA 连接参数（按连接指定页缓存大小 KB）。
+func dsn(path string, cacheKB int) string {
+	return fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(5000)&_pragma=cache_size(-%d)&_pragma=foreign_keys(0)", path, cacheKB)
 }
 
 // Open 打开读写双连接（不建表；建表见 InitializeDatabase）。
 func Open(path string, logger *slog.Logger) (*Backend, error) {
 	b := &Backend{path: path, logger: logger}
 	var err error
-	if b.writer, err = sql.Open("sqlite", dsn(path)); err != nil {
+	if b.writer, err = sql.Open("sqlite", dsn(path, 8192)); err != nil {
 		return nil, fmt.Errorf("sqlite: 打开写连接失败: %w", err)
 	}
 	b.writer.SetMaxOpenConns(1) // 写串行：彻底规避 SQLITE_BUSY
 	b.writer.SetMaxIdleConns(1)
 
-	if b.reader, err = sql.Open("sqlite", dsn(path)); err != nil {
+	if b.reader, err = sql.Open("sqlite", dsn(path, 4096)); err != nil {
 		_ = b.writer.Close()
 		return nil, fmt.Errorf("sqlite: 打开读连接失败: %w", err)
 	}

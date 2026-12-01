@@ -1,0 +1,84 @@
+# AI-Tool Go 生产部署、迁移与 10 秒回滚切换手册
+
+## 1. 四档 Build Tag 与交付形态矩阵
+
+| 构建模式 | 编译命令 / 参数 | 适用场景 | 裁剪差异 |
+|---|---|---|---|
+| **标准全功能 (`full`)** | `CGO_ENABLED=0 go build -ldflags="-s -w" ./cmd/aitool-server` | 与原 .NET 100% 端到端对齐的完整生产版 | 全量 35+ 内建插件 + Tier 2/3A 扩展 |
+| **极简网关 (`minimal_gateway`)** | `go build -tags minimal_gateway -ldflags="-s -w" ./cmd/aitool-server` | 低内存/高密容器、只需要 `/v1` + `/mcp` + 核心配置路由 | 裁掉 OAuth 12 厂商、号池、站点额度、监控图表及开发者 5 插件 |
+| **纯 Go Wasm 沙箱 (`wasm_plugins`)** | `go build -tags wasm_plugins -ldflags="-s -w" ./cmd/aitool-server` | 需要进程内零 CGO 沙箱运行外部 `.wasm` 路由评分/过滤器 | 引入 `wazero` 运行时；不加此 tag 时默认 **0 字节** |
+| **单文件前端直出 (`embed_frontend`)** | `.\build-go.ps1 -EmbedFrontend` | 拷贝单个二进制文件到空白服务器即刻提供完整 Web UI | 通过 `go:embed` 将构建好的前端（`go/wwwroot`）打入二进制 |
+
+---
+
+## 2. 一键跨平台发布构建
+
+```powershell
+# Windows 上一次性构建 windows-amd64 / linux-amd64 / linux-arm64 零 CGO 静态包
+.\build-go.ps1
+
+# 如需附带 minimal_gateway、单文件前端及 wazero Wasm 运行时：
+.\build-go.ps1 -EmbedFrontend -IncludeWasm -BuildMinimal
+```
+
+产物输出在 `dist/`，包含各平台可执行文件、`aitool-go.service.example`、`external-plugins-examples/` 与 `SHA256SUMS.txt`。
+
+---
+
+## 3. 从 .NET 版本零丢数据冷迁移流程
+
+1. **停止原 .NET 服务并冷备**（务必同时备份 `.db`、`.aitool-secrets/`、`.aitool-auth.json`、`appsettings.json`）：
+   ```bash
+   sudo systemctl stop aitool-web
+   mkdir -p /opt/aitool-backup-$(date +%F)
+   cp -a /opt/aitool/{aitool.db*,appsettings.json,.aitool-auth.json,.aitool-secrets} /opt/aitool-backup-$(date +%F)/
+   ```
+2. **拷贝运行文件并迁移凭据信封**：
+   - 将原 `aitool.db`（WAL 下连带 `-wal/-shm` 或先停库）与 `.aitool-auth.json`、`client-header-profiles.json`、`model-vendor-catalog.json`、`model-pricing.json`、`gateway-enhancements.json` 复制到 `/opt/aitool-go/`。
+   - 若原库含 `.NET DataProtection` 加密字段（代理用户名密码、站点头/OAuth 凭据等），用静态迁移工具重封装到 Go Vault（`.aitool-master.key`）：
+     ```bash
+     /opt/aitool-go/aitool-migrate import-secrets \
+       --db /opt/aitool-go/aitool.db \
+       --keys-dir /opt/aitool/.aitool-secrets \
+       --auth /opt/aitool/.aitool-auth.json
+     ```
+3. **启动 Go 版服务与健康检查**：
+   ```bash
+   sudo cp deploy/aitool-go.service.example /etc/systemd/system/aitool-go.service
+   sudo systemctl daemon-reload
+   sudo systemctl enable --now aitool-go
+   curl -fsS http://127.0.0.1:15029/health
+   ```
+
+---
+
+## 4. 10 秒紧急回滚至 .NET 手册
+
+> 由于 Go 版启动保留原表名与字段契约且不破坏 `.NET` 备份目录 `/opt/aitool-backup-*`，出现任何兼容异常均可 **10 秒内切回**：
+
+1. **立即停掉 Go 版并释放端口（约 2 秒）**：
+   ```bash
+   sudo systemctl stop aitool-go && sudo systemctl disable aitool-go
+   ```
+2. **恢复备份数据（仅当需要完全回退 Go 运行期间新增数据时；约 3 秒）**：
+   ```bash
+   # 如无需保留切换期间新写入的请求日志，直接还原切换前冷备或切回原运行目录即可
+   cp -a /opt/aitool-backup-<日期>/aitool.db* /opt/aitool/
+   ```
+3. **拉起原 .NET 服务并复检（约 5 秒）**：
+   ```bash
+   sudo systemctl start aitool-web
+   curl -fsS http://127.0.0.1:15029/health
+   ```
+
+---
+
+## 5. 线上内存排查与 `pprof` 诊断
+
+- 平时 `pprof` **默认关闭**（零端口暴露）。需要采样时临时加启动参数或环境变量仅绑定本机回环：
+  ```bash
+  AI_TOOL_PPROF_ADDR=127.0.0.1:6060 /opt/aitool-go/aitool-server --db /opt/aitool-go/aitool.db
+  go tool pprof -http=:0 http://127.0.0.1:6060/debug/pprof/heap
+  go tool pprof -http=:0 http://127.0.0.1:6060/debug/pprof/goroutine
+  ```
+- 若发现长连接闲置后 RSS 未迅速归还 OS，检查 `appsettings.json` 中 `NativeMemory.FreeOSMemoryIdleSeconds`（默认 `120` 秒）及环境变量 `GOMEMLIMIT`（推荐容器/VPS 设 `96MiB`）。

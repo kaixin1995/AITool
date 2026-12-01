@@ -1133,6 +1133,9 @@ func (p *pipeline) notifyAttemptHooks(
 	if hc == nil || len(hooks) == 0 || res == nil {
 		return
 	}
+	if hc.Values["devtools.trace.id"] == nil && hc.Values["devtools.dumps.ctx"] == nil {
+		return
+	}
 	fwdMode := "direct"
 	if bridgeMode {
 		fwdMode = "bridge"

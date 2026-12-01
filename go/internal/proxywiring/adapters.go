@@ -320,16 +320,8 @@ func (a *HeaderProfilesAdapter) GetActiveHeaders(key string) (map[string]string,
 		return nil, false
 	}
 	if a.Catalog != nil {
-		dict, err := a.Catalog.GetActiveProfilesDictionary()
-		if err == nil {
-			for k, raw := range dict {
-				if strings.EqualFold(k, key) {
-					var parsed map[string]string
-					if json.Unmarshal([]byte(raw), &parsed) == nil && len(parsed) > 0 {
-						return parsed, true
-					}
-				}
-			}
+		if parsed, ok := a.Catalog.GetActiveHeaders(key); ok {
+			return parsed, true
 		}
 	}
 	if a.Declarative != nil {

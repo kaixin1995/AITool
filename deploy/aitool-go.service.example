@@ -1,0 +1,50 @@
+# AI-Tool Go 微内核网关 systemd 部署模板（Linux）。
+#
+# 快速安装：
+#   1. 将 build-go.ps1 打出的 linux-amd64 产物解压到 /opt/aitool-go：
+#        /opt/aitool-go/aitool-server
+#        /opt/aitool-go/wwwroot/        (如使用 -tags embed_frontend 构建可省略)
+#        /opt/aitool-go/plugins/        (可选：Tier 2 plugin.toml 声明式扩展目录)
+#        /opt/aitool-go/sql-migrations/ (可选：受控 SQL 迁移脚本目录)
+#   2. 若从原 .NET 版迁移加密凭据与 auth 设置，先执行一次（停止原服务后冷备再导入）：
+#        /opt/aitool-go/aitool-migrate import-secrets --db /opt/aitool-go/aitool.db --keys-dir /opt/aitool/.aitool-secrets --auth /opt/aitool/.aitool-auth.json
+#   3. 复制服务模板并启动：
+#        sudo cp deploy/aitool-go.service.example /etc/systemd/system/aitool-go.service
+#        sudo systemctl daemon-reload && sudo systemctl enable --now aitool-go
+#        journalctl -u aitool-go -f
+#
+# 内存预算调优（与 §7 KPI 联动，实测常态 RSS ~22-35MB，minimal ~15-22MB）：
+# - GOMEMLIMIT=96MiB：触发积极 GC 回收但不阻断瞬时并发尖峰，防止 OOM。
+# - MemoryHigh=80M ：内核 cgroup 软限，温和回收冷匿名页（闲置 120s 触发 debug.FreeOSMemory() 回落至 ≤45MB）。
+# - MemoryMax=160M ：硬限护栏；高并发大上下文流可按机器余量上调至 256M。
+
+[Unit]
+Description=AITool Go Gateway (Microkernel Plugin Architecture)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# 建议专用非 root 用户运行（须对数据库/日志目录可写）
+# User=aitool
+# Group=aitool
+WorkingDirectory=/opt/aitool-go
+Environment=GOMEMLIMIT=96MiB
+Environment=GOGC=100
+ExecStart=/opt/aitool-go/aitool-server --config /opt/aitool-go/appsettings.json --db /opt/aitool-go/aitool.db --wwwroot /opt/aitool-go/wwwroot
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=20
+
+# cgroup 内存护栏
+MemoryHigh=80M
+MemoryMax=160M
+LimitNOFILE=65536
+
+# 安全加固（开启后需确保 aitool-db 与 logs 所在目录写入权限）
+NoNewPrivileges=true
+# ProtectSystem=strict
+# ReadWritePaths=/opt/aitool-go
+
+[Install]
+WantedBy=multi-user.target

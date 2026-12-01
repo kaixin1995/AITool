@@ -1,3 +1,5 @@
+//go:build !minimal_gateway
+
 package main
 
 import (
@@ -70,6 +72,7 @@ func TestGatewayWiringPhase7AdminRoutes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newGatewayWiring: %v", err)
 	}
+	gw.initFullExtras(ctx, telemetry)
 	gw.attachTelemetry(telemetry)
 
 	codexP := codex.NewPlugin(gw.wireCodexDeps(codex.PluginDeps{Writer: backend.Writer(), Reader: backend.Reader(), Logger: logger}))
@@ -264,6 +267,7 @@ func TestGatewayWiringPhase8EndToEndFlow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	gw.initFullExtras(ctx, telemetry)
 	codexP := codex.NewPlugin(gw.wireCodexDeps(codex.PluginDeps{Writer: backend.Writer(), Reader: backend.Reader(), Logger: logger}))
 	googleP := google.NewPlugin(gw.wireGoogleDeps(google.PluginDeps{Writer: backend.Writer(), Reader: backend.Reader(), Logger: logger}))
 	kimiP := kimi.NewPlugin(gw.wireKimiDeps(kimi.PluginDeps{Writer: backend.Writer(), Reader: backend.Reader(), Logger: logger}))
@@ -458,6 +462,7 @@ func TestGatewayWiringPhase9FullStackAndHooks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	gw.initFullExtras(ctx, telemetry)
 	codexP := codex.NewPlugin(gw.wireCodexDeps(codex.PluginDeps{Writer: backend.Writer(), Reader: backend.Reader(), Logger: logger}))
 	googleP := google.NewPlugin(gw.wireGoogleDeps(google.PluginDeps{Writer: backend.Writer(), Reader: backend.Reader(), Logger: logger}))
 	kimiP := kimi.NewPlugin(gw.wireKimiDeps(kimi.PluginDeps{Writer: backend.Writer(), Reader: backend.Reader(), Logger: logger}))

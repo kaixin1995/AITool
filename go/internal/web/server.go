@@ -15,6 +15,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/kaixin1995/AITool/go/internal/kernel"
+	"github.com/kaixin1995/AITool/go/internal/metrics"
 )
 
 const (
@@ -24,8 +25,9 @@ const (
 
 // Server 宿主 HTTP 服务器。
 type Server struct {
-	Kernel  *kernel.Kernel
-	WWWRoot string
+	Kernel   *kernel.Kernel
+	WWWRoot  string
+	InFlight *metrics.Gauge
 }
 
 // Handler 构建最终根路由。
@@ -47,10 +49,17 @@ func (s *Server) Handler() http.Handler {
 	dynamic := func(w http.ResponseWriter, r *http.Request) {
 		s.Kernel.Router().ServeHTTP(w, r)
 	}
+	dynamicProxy := func(w http.ResponseWriter, r *http.Request) {
+		if s.InFlight != nil {
+			s.InFlight.Inc(time.Now().UnixMilli())
+			defer func() { s.InFlight.Dec(time.Now().UnixMilli()) }()
+		}
+		s.Kernel.Router().ServeHTTP(w, r)
+	}
 	root.Handle("/api/auth/*", http.HandlerFunc(dynamic))
 	root.Handle("/api/admin/*", http.HandlerFunc(dynamic))
-	root.Handle("/v1/*", http.HandlerFunc(dynamic))
-	root.Handle("/mcp/*", http.HandlerFunc(dynamic))
+	root.Handle("/v1/*", http.HandlerFunc(dynamicProxy))
+	root.Handle("/mcp/*", http.HandlerFunc(dynamicProxy))
 
 	// 其余：静态资源 / SPA fallback（前端 history 路由）。
 	root.NotFound(s.serveStaticOrSPA)
@@ -143,10 +152,6 @@ func gzipAPI(next http.Handler) http.Handler {
 // ---- 静态与 SPA ----
 
 func (s *Server) serveStaticOrSPA(w http.ResponseWriter, r *http.Request) {
-	if s.WWWRoot == "" {
-		http.NotFound(w, r)
-		return
-	}
 	// /api 未匹配 → 401（对齐 .NET：认证守卫先于路由匹配，未认证一律 401 不泄露端点存在性；
 	// Phase 1 认证插件接管后，已认证的未知路径再回 JSON 404）。
 	if strings.HasPrefix(r.URL.Path, "/api/") {
@@ -163,34 +168,43 @@ func (s *Server) serveStaticOrSPA(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// /assets/* 强缓存 1 年 immutable（对齐 .NET UseStaticFiles 策略）。
-	if strings.HasPrefix(r.URL.Path, "/assets/") {
-		p := filepath.Join(s.WWWRoot, filepath.Clean("/"+r.URL.Path))
-		if fi, err := os.Stat(p); err == nil && !fi.IsDir() {
-			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-			http.ServeFile(w, r, p)
+	if s.WWWRoot != "" {
+		// /assets/* 强缓存 1 年 immutable（对齐 .NET UseStaticFiles 策略）。
+		if strings.HasPrefix(r.URL.Path, "/assets/") {
+			p := filepath.Join(s.WWWRoot, filepath.Clean("/"+r.URL.Path))
+			if fi, err := os.Stat(p); err == nil && !fi.IsDir() {
+				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+				http.ServeFile(w, r, p)
+				return
+			}
+			http.NotFound(w, r)
 			return
 		}
-		http.NotFound(w, r)
-		return
+
+		// 其他 GET → index.html（SPA history fallback，no-cache）。
+		if r.Method == http.MethodGet || r.Method == http.MethodHead {
+			p := filepath.Join(s.WWWRoot, "index.html")
+			if data, err := os.ReadFile(p); err == nil {
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				w.Header().Set("Cache-Control", "no-cache")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write(data)
+				return
+			}
+		}
 	}
 
-	// 其他 GET → index.html（SPA history fallback，no-cache）。
-	if r.Method == http.MethodGet || r.Method == http.MethodHead {
-		p := filepath.Join(s.WWWRoot, "index.html")
-		if data, err := os.ReadFile(p); err == nil {
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			w.Header().Set("Cache-Control", "no-cache")
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write(data)
-			return
-		}
+	if serveEmbeddedSPA(w, r) {
+		return
 	}
 	http.NotFound(w, r)
 }
 
 // 静态目录存在性检查（启动日志用）。
 func WWWRootExists(dir string) bool {
+	if hasEmbeddedFrontend() {
+		return true
+	}
 	if dir == "" {
 		return false
 	}
