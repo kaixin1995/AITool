@@ -31,6 +31,8 @@ import (
 	"github.com/kaixin1995/AITool/go/plugins/auth"
 	oauthcore "github.com/kaixin1995/AITool/go/plugins/oauth/core"
 	"github.com/kaixin1995/AITool/go/plugins/oauth/dedicated/codex"
+	"github.com/kaixin1995/AITool/go/plugins/oauth/dedicated/google"
+	"github.com/kaixin1995/AITool/go/plugins/oauth/dedicated/kimi"
 	coreproxy "github.com/kaixin1995/AITool/go/plugins/proxy/core"
 	"github.com/kaixin1995/AITool/go/plugins/proxy/inbound"
 	sqlite "github.com/kaixin1995/AITool/go/plugins/storage/sqlite"
@@ -147,8 +149,8 @@ func main() {
 	pricingSvc.SetEmbeddedTemplate(pricing.DefaultTemplate)
 	vendorSvc := vendorcatalog.NewDefault(".")
 	vendorSvc.SetEmbeddedTemplate(vendorcatalog.DefaultTemplate)
-	// Phase 6：Codex OAuth 插件——管理端点（/api/admin/oauth + /api/admin/codex）、
-	// 每 5 分钟凭据续期、每 2 分钟冷却到期恢复；网络绑定（egress）接入后注入 Network / Operations。
+	// Phase 6：OAuth 专用栈插件——Codex（管理端点 + 5 分钟续期 + 2 分钟冷却恢复）、
+	// Google Antigravity（5 分钟续期）、Kimi（5 分钟续期）；网络绑定（egress）接入后注入 Network / Operations。
 	codexPlugin := codex.NewPlugin(codex.PluginDeps{
 		Writer: backend.Writer(), Reader: backend.Reader(), HTTP: http.DefaultClient,
 		// 版本解析：请求头模板库装配后注入 Profiles（当前走配置兜底版本）。
@@ -157,6 +159,16 @@ func main() {
 		Cache:    oauthcore.InvalidateAll(metaCache.Invalidate),
 		Logger:   logger,
 	})
+	googlePlugin := google.NewPlugin(google.PluginDeps{
+		Writer: backend.Writer(), Reader: backend.Reader(), HTTP: http.DefaultClient,
+		Cache:  google.NewCacheAdapter(metaCache.Invalidate),
+		Logger: logger,
+	})
+	kimiPlugin := kimi.NewPlugin(kimi.PluginDeps{
+		Writer: backend.Writer(), Reader: backend.Reader(), HTTP: http.DefaultClient,
+		Cache:  kimi.NewCacheAdapter(metaCache.Invalidate),
+		Logger: logger,
+	})
 	adminCore := admincore.New(admincore.Deps{
 		Reader: backend.Reader(), Writer: backend.Writer(), Cache: metaCache,
 		Pricing: pricingSvc, VendorCatalog: vendorSvc,
@@ -164,9 +176,12 @@ func main() {
 			// 设置行已落库（.NET：UpdateAsync 先写设置，再通知各额度提供方 ApplyFeatureToggleAsync）。
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
-			if err := codexPlugin.ApplyFeatureToggle(ctx, enabled); err != nil {
-				logger.Error("开关同步: OAuth 总开关 → 账号启停失败", "enabled", enabled, "error", err)
-				return
+			for _, plugin := range []interface {
+				ApplyFeatureToggle(ctx context.Context, enabled bool) error
+			}{codexPlugin, googlePlugin, kimiPlugin} {
+				if err := plugin.ApplyFeatureToggle(ctx, enabled); err != nil {
+					logger.Error("开关同步: OAuth 总开关 → 账号启停失败", "enabled", enabled, "error", err)
+				}
 			}
 			logger.Info("开关同步: OAuth 总开关", "enabled", enabled)
 		},
@@ -189,6 +204,14 @@ func main() {
 	}
 	if err := k.Register(codexPlugin); err != nil {
 		logger.Error("宿主: 注册 Codex OAuth 插件失败", "error", err)
+		os.Exit(1)
+	}
+	if err := k.Register(googlePlugin); err != nil {
+		logger.Error("宿主: 注册 Google OAuth 插件失败", "error", err)
+		os.Exit(1)
+	}
+	if err := k.Register(kimiPlugin); err != nil {
+		logger.Error("宿主: 注册 Kimi OAuth 插件失败", "error", err)
 		os.Exit(1)
 	}
 	if err := k.Register(sqlite.NewStoragePlugin(backend)); err != nil {
