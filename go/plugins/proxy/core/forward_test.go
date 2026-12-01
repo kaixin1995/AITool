@@ -348,3 +348,29 @@ func TestExtractUsageFromChunkProtocols(t *testing.T) {
 		})
 	}
 }
+
+func TestForwardResponsesNonStreamingWithNullErrorSucceeds(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		// Real Responses API responses always include "error": null.
+		fmt.Fprint(w, `{"id":"resp_1","object":"response","status":"completed","error":null,"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"hello responses"}]}],"usage":{"input_tokens":20,"input_tokens_details":{"cached_tokens":5},"output_tokens":4}}`)
+	}))
+	defer ts.Close()
+
+	res := newForwarder().Forward(context.Background(), baseReq(ts.URL, func(r *ForwardRequest) {
+		r.ProtocolType = "Responses"
+		r.TargetPath = "responses"
+		r.RequestBody = []byte(`{"model":"gpt-6.1-sol","input":"hi","stream":false}`)
+	}))
+	if !res.Success || res.StatusCode != 200 || !strings.Contains(string(res.Body), "hello responses") {
+		t.Fatalf("responses JSON with error:null should succeed, got: %+v", res)
+	}
+	if res.InputTokens != 15 || res.CachedTokens != 5 || res.OutputTokens != 4 {
+		t.Fatalf("unexpected usage: %d/%d/%d", res.InputTokens, res.CachedTokens, res.OutputTokens)
+	}
+
+	// Non-null error object must still be rejected as unusable.
+	if hasUsableResponse([]byte(`{"id":"resp_err","error":{"message":"boom"},"output":[{"type":"message"}]}`), "Responses") {
+		t.Fatalf("non-null error field must be rejected")
+	}
+}

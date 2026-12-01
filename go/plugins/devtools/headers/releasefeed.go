@@ -143,9 +143,11 @@ func (s *ReleaseFeedService) Lookup(ctx context.Context, profileKey string) Rele
 		Facts:        strings.Join(facts, "\n"),
 		SourceLabels: strings.Join(labels, "；"),
 	}
-	s.mu.Lock()
-	s.cache[k] = cachedFeed{at: now, res: res}
-	s.mu.Unlock()
+	if res.Success {
+		s.mu.Lock()
+		s.cache[k] = cachedFeed{at: now, res: res}
+		s.mu.Unlock()
+	}
 	return res
 }
 
@@ -205,11 +207,15 @@ func (s *ReleaseFeedService) LookupClaudeDesktop(ctx context.Context) []DesktopV
 }
 
 var (
-	reClaudeChangelog = regexp.MustCompile(`(?i)<div\b[^>]*\bclass="[^"]*\bupdate-container\b[^"]*"[^>]*\bid="(\d+-\d+-\d+)"`)
-	reClaudeDesktop   = regexp.MustCompile(`(?i)<ul\b[^>]*class="[^"]*\brel-list\b[^"]*"[^>]*>\s*<li>\s*<a\b[^>]*>\s*<code>v(\d+\.\d+\.\d+)</code>`)
-	reSemverStrict    = regexp.MustCompile(`^\d+\.\d+\.\d+$`)
-	reHTMLTags        = regexp.MustCompile(`<[^>]+>`)
-	reWhitespace      = regexp.MustCompile(`\s+`)
+	reClaudeChangelog  = regexp.MustCompile(`(?i)<div\b[^>]*\bclass="[^"]*\bupdate-container\b[^"]*"[^>]*\bid="(\d+-\d+-\d+)"`)
+	reClaudeDesktop    = regexp.MustCompile(`(?i)<ul\b[^>]*class="[^"]*\brel-list\b[^"]*"[^>]*>\s*<li>\s*<a\b[^>]*>\s*<code>v(\d+\.\d+\.\d+)</code>`)
+	reAntigravityHub   = regexp.MustCompile(`(?is)<article\b[^>]*\sid=["']rel-hub-(\d+\.\d+\.\d+)["'][^>]*>(.*?)</article>`)
+	reAntigravityCli   = regexp.MustCompile(`(?is)<article\b[^>]*\sid=["']rel-cli-(\d+\.\d+\.\d+)["'][^>]*>(.*?)</article>`)
+	reHTMLTimeTag      = regexp.MustCompile(`(?i)<time\b[^>]*>([^<]+)</time>`)
+	reScriptStyleBlock = regexp.MustCompile(`(?is)<(script|style|noscript|svg)\b[^>]*>.*?</(script|style|noscript|svg)>`)
+	reSemverStrict     = regexp.MustCompile(`^\d+\.\d+\.\d+$`)
+	reHTMLTags         = regexp.MustCompile(`<[^>]+>`)
+	reWhitespace       = regexp.MustCompile(`\s+`)
 )
 
 func parseClaudeChangelogVersion(html string) string {
@@ -238,11 +244,40 @@ func parseNpmVersionOnly(raw string) string {
 	return ""
 }
 
+func extractAntigravityChangelogDigest(html string, desktop bool) string {
+	clean := reScriptStyleBlock.ReplaceAllString(html, " ")
+	re := reAntigravityCli
+	productName := "Antigravity CLI"
+	if desktop {
+		re = reAntigravityHub
+		productName = "Antigravity App"
+	}
+	m := re.FindStringSubmatch(clean)
+	if len(m) < 3 {
+		return ""
+	}
+	dateText := ""
+	if dm := reHTMLTimeTag.FindStringSubmatch(m[2]); len(dm) > 1 {
+		dateText = strings.TrimSpace(dm[1])
+	}
+	return "- " + productName + " 官方正式版：" + m[1] + "（" + dateText + "）"
+}
+
 func parseFeedLines(kind, body string) []string {
 	switch kind {
 	case "npm":
 		if v := parseNpmVersionOnly(body); v != "" {
-			return []string{"npm latest version: " + v}
+			return []string{"- npm dist-tag latest：" + v + "（正式版）"}
+		}
+		return nil
+	case "antigravity-app":
+		if d := extractAntigravityChangelogDigest(body, true); d != "" {
+			return []string{d}
+		}
+		return nil
+	case "antigravity-cli":
+		if d := extractAntigravityChangelogDigest(body, false); d != "" {
+			return []string{d}
 		}
 		return nil
 	case "github":
@@ -261,7 +296,8 @@ func parseFeedLines(kind, body string) []string {
 		}
 		return out
 	default:
-		text := reHTMLTags.ReplaceAllString(body, " ")
+		text := reScriptStyleBlock.ReplaceAllString(body, " ")
+		text = reHTMLTags.ReplaceAllString(text, " ")
 		text = reWhitespace.ReplaceAllString(strings.TrimSpace(text), " ")
 		if len(text) > 3000 {
 			text = text[:3000]

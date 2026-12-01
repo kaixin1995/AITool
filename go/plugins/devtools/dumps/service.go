@@ -83,29 +83,40 @@ func FormatForwardingMode(forwardingMode string) string {
 
 // DiagnosticRecordInput 一次请求落盘所需诊断上下文。
 type DiagnosticRecordInput struct {
-	RequestID        string
-	ClientProtocol   string
-	UpstreamProtocol string
-	RequestSource    string
-	ClientIP         string
-	UserAgent        string
-	RequestPath      string
-	RouteName        string
-	SiteName         string
-	TargetBaseURL    string
-	RequestModel     string
-	AttemptedModel   string
-	ForwardingMode   string
-	ClientHeaders    map[string]string
-	RawRequestBody   string
-	PreparedBody     string
-	Success          bool
-	StreamInterrupt  bool
-	StatusCode       int
-	ErrorMessage     string
-	ResponseBody     string
-	TotalDurationMs  int64
+	RequestID            string
+	TraceID              string
+	ClientProtocol       string
+	UpstreamProtocol     string
+	RequestSource        string
+	ClientIP             string
+	UserAgent            string
+	RequestPath          string
+	RouteName            string
+	TargetSiteID         string
+	SiteName             string
+	TargetBaseURL        string
+	RequestModel         string
+	AttemptedModel       string
+	ForwardingMode       string
+	ClientHeaders        map[string]string
+	RawRequestBody       string
+	PreparedBody         string
+	Success              bool
+	IsStreaming          bool
+	StreamInterrupt      bool
+	StatusCode           int
+	ErrorMessage         string
+	ResponseBody         string
+	UpstreamResponseBody string
+	ClientResponseBody   string
+	TotalDurationMs      int64
+	FirstTokenMs         int64
+	InputTokens          int64
+	CachedTokens         int64
+	OutputTokens         int64
 }
+
+const maxStreamCaptureLimitChars = 128 * 1024
 
 // Service 转储落盘与生命周期清理服务。
 type Service struct {
@@ -121,6 +132,7 @@ type Service struct {
 	lastPruneAt      time.Time
 	sampleSeqByRoute map[string]int
 	recent           []DiagnosticDumpItem
+	hydratedFromDisk bool
 	Now              func() time.Time
 }
 
@@ -310,27 +322,85 @@ func (s *Service) writeDump(now time.Time, category, subDir, dumpType string, li
 	fullPath := filepath.Join(targetDir, fileName)
 
 	modeLabel := FormatForwardingMode(in.ForwardingMode)
+	statusText := "success"
+	if category == "failure" || !in.Success {
+		statusText = "failed"
+	}
+	upstreamResp := in.UpstreamResponseBody
+	if upstreamResp == "" {
+		upstreamResp = in.ResponseBody
+	}
+	clientResp := in.ClientResponseBody
+	if clientResp == "" {
+		clientResp = in.ResponseBody
+	}
+	upstreamSource := "result-body-not-verified"
+	if in.IsStreaming && upstreamResp != "" {
+		upstreamSource = "pre-conversion-stream"
+	}
+	upstreamStreamTrunc := strings.Contains(upstreamResp, "流式响应捕获截断")
+	clientStreamTrunc := strings.Contains(clientResp, "流式响应捕获截断")
+
 	dumpDoc := map[string]any{
-		"requestId":           in.RequestID,
-		"category":            category,
-		"timestamp":           now,
-		"routeName":           in.RouteName,
-		"siteName":            in.SiteName,
-		"targetBaseUrl":       in.TargetBaseURL,
-		"requestModel":        in.RequestModel,
-		"attemptedModel":      in.AttemptedModel,
-		"clientProtocol":      in.ClientProtocol,
-		"upstreamProtocol":    in.UpstreamProtocol,
-		"forwardingMode":      in.ForwardingMode,
-		"forwardingModeLabel": modeLabel,
-		"statusCode":          in.StatusCode,
-		"success":             in.Success,
-		"totalDurationMs":     in.TotalDurationMs,
-		"errorMessage":        in.ErrorMessage,
-		"clientHeaders":       safeHeaders,
-		"rawRequestBody":      truncateBytes(in.RawRequestBody, maxBytes),
-		"preparedBody":        truncateBytes(in.PreparedBody, maxBytes),
-		"responseBody":        truncateBytes(in.ResponseBody, maxBytes),
+		"status":    statusText,
+		"category":  category,
+		"timestamp": now.Format(time.RFC3339Nano),
+		"diagnostic": map[string]any{
+			"requestId":           strings.ReplaceAll(in.RequestID, "-", ""),
+			"traceId":             strings.ReplaceAll(in.TraceID, "-", ""),
+			"source":              in.RequestSource,
+			"clientIp":            in.ClientIP,
+			"userAgent":           in.UserAgent,
+			"requestPath":         in.RequestPath,
+			"routeName":           in.RouteName,
+			"siteId":              in.TargetSiteID,
+			"siteName":            in.SiteName,
+			"baseUrl":             in.TargetBaseURL,
+			"requestModel":        in.RequestModel,
+			"attemptedModel":      in.AttemptedModel,
+			"clientProtocol":      in.ClientProtocol,
+			"upstreamProtocol":    in.UpstreamProtocol,
+			"forwardingMode":      modeLabel,
+			"forwardingModeRaw":   in.ForwardingMode,
+			"httpStatusCode":      in.StatusCode,
+			"isStreaming":         in.IsStreaming,
+			"isStreamInterrupted": in.StreamInterrupt,
+			"totalDurationMs":     in.TotalDurationMs,
+			"firstTokenLatencyMs": in.FirstTokenMs,
+			"inputTokens":         in.InputTokens,
+			"cachedTokens":        in.CachedTokens,
+			"outputTokens":        in.OutputTokens,
+			"errorMessage":        in.ErrorMessage,
+		},
+		"clientHeaders":        safeHeaders,
+		"clientRequestBody":    tryParseJSONOrRaw(in.RawRequestBody, maxBytes),
+		"preparedRequestBody":  tryParseJSONOrRaw(in.PreparedBody, maxBytes),
+		"upstreamResponseBody": tryParseJSONOrRaw(upstreamResp, maxBytes),
+		"captureInfo": map[string]any{
+			"schemaVersion":                   2,
+			"upstreamBodySource":              upstreamSource,
+			"upstreamStreamCaptureLimitChars": maxStreamCaptureLimitChars,
+			"clientStreamCaptureLimitChars":   maxStreamCaptureLimitChars,
+			"clientStreamTruncated":           in.IsStreaming && clientStreamTrunc,
+			"upstreamStreamTruncated":         in.IsStreaming && upstreamStreamTrunc,
+			"dumpBodyLimitChars":              maxBytes,
+			"clientRequestTruncated":          len(in.RawRequestBody) > maxBytes,
+			"preparedRequestTruncated":        len(in.PreparedBody) > maxBytes,
+			"upstreamBodyTruncatedByDump":     len(upstreamResp) > maxBytes,
+			"clientBodyTruncatedByDump":       len(clientResp) > maxBytes,
+			"streamRepresentation":            "decoded SSE lines; line endings normalized; not TCP/TLS packets",
+			"headers":                         "client headers only; non-allowlisted headers fully redacted; review before sharing",
+			"clientResponseRepresentation":    "attempted writes; final delivery to client is not guaranteed",
+		},
+		"reproduction": map[string]any{
+			"description":      "仅供辅助排查；请求可能截断，出站地址、请求头及凭证未完整记录，不能保证复现",
+			"targetBaseUrl":    in.TargetBaseURL,
+			"upstreamModel":    in.AttemptedModel,
+			"upstreamProtocol": in.UpstreamProtocol,
+		},
+	}
+	if clientResp != "" && (clientResp != upstreamResp || in.UpstreamResponseBody != "") {
+		dumpDoc["clientResponseBody"] = tryParseJSONOrRaw(clientResp, maxBytes)
 	}
 	if dumpType != "" {
 		dumpDoc["dumpType"] = dumpType
@@ -387,6 +457,10 @@ func (s *Service) ListRecentDumps(limit int) []DiagnosticDumpItem {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if !s.hydratedFromDisk {
+		s.hydrateFromDiskLocked()
+		s.hydratedFromDisk = true
+	}
 	if len(s.recent) == 0 {
 		return []DiagnosticDumpItem{}
 	}
@@ -399,7 +473,145 @@ func (s *Service) ListRecentDumps(limit int) []DiagnosticDumpItem {
 	return out
 }
 
+// hydrateFromDiskLocked 在服务重启后从 logsDir 回填最近保留期内的抓包清单。
+func (s *Service) hydrateFromDiskLocked() {
+	if _, err := os.Stat(s.logsDir); err != nil {
+		return
+	}
+	existing := make(map[string]struct{}, len(s.recent))
+	for _, it := range s.recent {
+		existing[it.FileName] = struct{}{}
+	}
+	var diskItems []DiagnosticDumpItem
+	_ = filepath.WalkDir(s.logsDir, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d == nil || d.IsDir() || !strings.HasSuffix(strings.ToLower(d.Name()), ".json") {
+			return nil
+		}
+		if _, dup := existing[d.Name()]; dup {
+			return nil
+		}
+		parent := filepath.Base(filepath.Dir(path))
+		cat := ""
+		switch parent {
+		case "failures":
+			cat = "failure"
+		case "samples":
+			cat = "sample"
+		case "unknown-items":
+			cat = "unknown_item"
+		default:
+			return nil
+		}
+		info, serr := d.Info()
+		if serr != nil {
+			return nil
+		}
+		raw, rerr := os.ReadFile(path)
+		if rerr != nil {
+			return nil
+		}
+		var doc map[string]any
+		if json.Unmarshal(raw, &doc) != nil || doc == nil {
+			return nil
+		}
+		diskItems = append(diskItems, extractDumpItemFromDoc(d.Name(), path, cat, info.Size(), info.ModTime().UTC(), doc))
+		return nil
+	})
+	if len(diskItems) == 0 {
+		return
+	}
+	s.recent = append(s.recent, diskItems...)
+	sort.Slice(s.recent, func(i, j int) bool {
+		return s.recent[i].Timestamp.After(s.recent[j].Timestamp)
+	})
+	if len(s.recent) > maxRecentInMemory {
+		s.recent = s.recent[:maxRecentInMemory]
+	}
+}
+
+func extractDumpItemFromDoc(fileName, fullPath, fallbackCat string, size int64, fallbackTime time.Time, doc map[string]any) DiagnosticDumpItem {
+	strOf := func(m map[string]any, keys ...string) string {
+		for _, k := range keys {
+			if v, ok := m[k].(string); ok && v != "" {
+				return v
+			}
+		}
+		return ""
+	}
+	intOf := func(m map[string]any, keys ...string) int64 {
+		for _, k := range keys {
+			switch v := m[k].(type) {
+			case float64:
+				return int64(v)
+			case int:
+				return int64(v)
+			case int64:
+				return v
+			}
+		}
+		return 0
+	}
+
+	meta := doc
+	if d, ok := doc["diagnostic"].(map[string]any); ok && d != nil {
+		meta = d
+	}
+	ts := fallbackTime
+	if rawTs, ok := doc["timestamp"].(string); ok && rawTs != "" {
+		if parsed, err := time.Parse(time.RFC3339Nano, rawTs); err == nil {
+			ts = parsed.UTC()
+		}
+	}
+	cat := strOf(doc, "category")
+	if cat == "" {
+		cat = fallbackCat
+	}
+	fm := strOf(meta, "forwardingModeRaw", "forwardingMode")
+	if strings.Contains(strings.ToLower(fm), "direct") {
+		fm = "direct"
+	} else if strings.Contains(strings.ToLower(fm), "bridge") {
+		fm = "bridge"
+	} else if strings.Contains(fm, "未转发") {
+		fm = ""
+	}
+	sc := int(intOf(meta, "httpStatusCode", "statusCode"))
+	var scPtr *int
+	if sc > 0 {
+		scPtr = &sc
+	}
+	success := cat != "failure"
+	if b, ok := doc["success"].(bool); ok {
+		success = b
+	} else if st, ok := doc["status"].(string); ok && st != "" {
+		success = strings.EqualFold(st, "success")
+	}
+	errSum := strOf(meta, "errorMessage")
+	if len(errSum) > 200 {
+		errSum = errSum[:200]
+	}
+	return DiagnosticDumpItem{
+		FileName:            fileName,
+		FilePath:            fullPath,
+		Category:            cat,
+		Timestamp:           ts,
+		RouteName:           strOf(meta, "routeName", "requestModel"),
+		SiteName:            strOf(meta, "siteName"),
+		RequestModel:        strOf(meta, "requestModel"),
+		AttemptedModel:      strOf(meta, "attemptedModel"),
+		ClientProtocol:      strOf(meta, "clientProtocol"),
+		UpstreamProtocol:    strOf(meta, "upstreamProtocol"),
+		ForwardingMode:      fm,
+		ForwardingModeLabel: FormatForwardingMode(fm),
+		StatusCode:          scPtr,
+		Success:             success,
+		TotalDurationMs:     intOf(meta, "totalDurationMs"),
+		ErrorSummary:        errSum,
+		FileSizeBytes:       size,
+	}
+}
+
 // ReadDumpContent 读取指定转储文件（防路径穿越、通配符与绝对路径注入）。
+// 对早期 Go 版本写入的扁平旧格式自动适配为 .NET 标准嵌套结构，确保前端抽屉正常展示。
 func (s *Service) ReadDumpContent(fileName string) (string, bool) {
 	if strings.TrimSpace(fileName) == "" ||
 		strings.ContainsAny(fileName, `/\:*?"<>|`) ||
@@ -428,7 +640,72 @@ func (s *Service) ReadDumpContent(fileName string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	return string(b), true
+	return normalizeDumpContentForUI(b, s.MaxBodyLengthBytes()), true
+}
+
+func normalizeDumpContentForUI(raw []byte, maxBytes int) string {
+	var doc map[string]any
+	if json.Unmarshal(raw, &doc) != nil || doc == nil {
+		return string(raw)
+	}
+	if _, hasDiag := doc["diagnostic"]; hasDiag {
+		return string(raw)
+	}
+	// 兼容早期扁平格式（rawRequestBody / preparedBody / responseBody / top-level statusCode）
+	strOf := func(k string) string { v, _ := doc[k].(string); return v }
+	diag := map[string]any{
+		"requestId":        strOf("requestId"),
+		"routeName":        strOf("routeName"),
+		"siteName":         strOf("siteName"),
+		"baseUrl":          strOf("targetBaseUrl"),
+		"requestModel":     strOf("requestModel"),
+		"attemptedModel":   strOf("attemptedModel"),
+		"clientProtocol":   strOf("clientProtocol"),
+		"upstreamProtocol": strOf("upstreamProtocol"),
+		"forwardingMode":   strOf("forwardingModeLabel"),
+		"httpStatusCode":   doc["statusCode"],
+		"totalDurationMs":  doc["totalDurationMs"],
+		"clientIp":         strOf("clientIp"),
+		"errorMessage":     strOf("errorMessage"),
+	}
+	normalized := map[string]any{
+		"status":               "failed",
+		"category":             strOf("category"),
+		"timestamp":            doc["timestamp"],
+		"diagnostic":           diag,
+		"clientHeaders":        doc["clientHeaders"],
+		"clientRequestBody":    tryParseJSONOrRaw(strOf("rawRequestBody"), maxBytes),
+		"preparedRequestBody":  tryParseJSONOrRaw(strOf("preparedBody"), maxBytes),
+		"upstreamResponseBody": tryParseJSONOrRaw(strOf("responseBody"), maxBytes),
+	}
+	if ok, _ := doc["success"].(bool); ok {
+		normalized["status"] = "success"
+	}
+	if dt := strOf("dumpType"); dt != "" {
+		normalized["dumpType"] = dt
+	}
+	out, err := json.MarshalIndent(normalized, "", "  ")
+	if err != nil {
+		return string(raw)
+	}
+	return string(out)
+}
+
+func tryParseJSONOrRaw(body string, maxBytes int) any {
+	if strings.TrimSpace(body) == "" {
+		return ""
+	}
+	if maxBytes > 0 && len(body) > maxBytes {
+		return truncateBytes(body, maxBytes)
+	}
+	trimmed := strings.TrimSpace(body)
+	if strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") {
+		var parsed any
+		if json.Unmarshal([]byte(trimmed), &parsed) == nil && parsed != nil {
+			return parsed
+		}
+	}
+	return body
 }
 
 func (s *Service) maybePeriodicPrune(now time.Time) {
@@ -605,6 +882,12 @@ func (h *DumpHook) BeforeUpstreamSend(_ context.Context, hc *pluginsdk.HookConte
 	}
 	if rec, ok := hc.Values[hookDumpsCtxKey].(*DiagnosticRecordInput); ok && rec != nil {
 		rec.PreparedBody = string(req.Body)
+		if v, ok := hc.Values["devtools.trace.id"].(string); ok && v != "" {
+			rec.TraceID = v
+		}
+		if v, ok := req.Values["targetSiteId"].(string); ok {
+			rec.TargetSiteID = v
+		}
 		if v, ok := req.Values["targetSiteName"].(string); ok {
 			rec.SiteName = v
 		}
@@ -616,6 +899,9 @@ func (h *DumpHook) BeforeUpstreamSend(_ context.Context, hc *pluginsdk.HookConte
 		}
 		if v, ok := req.Values["upstreamProtocol"].(string); ok {
 			rec.UpstreamProtocol = v
+		}
+		if v, ok := req.Values["forwardingMode"].(string); ok && v != "" {
+			rec.ForwardingMode = v
 		}
 	}
 	return pluginsdk.DecisionContinue, nil
@@ -630,6 +916,21 @@ func (h *DumpHook) OnUpstreamResponseHead(_ context.Context, hc *pluginsdk.HookC
 			if fm, _ := raw["forwardingMode"].(string); fm != "" {
 				rec.ForwardingMode = fm
 			}
+			if upResp, _ := raw["responseBody"].(string); upResp != "" {
+				rec.UpstreamResponseBody = upResp
+			}
+			if isStr, ok := raw["isStreaming"].(bool); ok {
+				rec.IsStreaming = isStr
+			}
+			if v, ok := raw["inputTokens"].(int64); ok {
+				rec.InputTokens = v
+			}
+			if v, ok := raw["cachedTokens"].(int64); ok {
+				rec.CachedTokens = v
+			}
+			if v, ok := raw["outputTokens"].(int64); ok {
+				rec.OutputTokens = v
+			}
 		}
 	}
 	return pluginsdk.DecisionContinue, nil
@@ -643,13 +944,30 @@ func (h *DumpHook) OnRequestFinished(_ context.Context, hc *pluginsdk.HookContex
 	if !ok || rec == nil {
 		return
 	}
+	if v, ok := hc.Values["devtools.trace.id"].(string); ok && v != "" && rec.TraceID == "" {
+		rec.TraceID = v
+	}
 	if body, ok := hc.Values["devtools.final_response_body"].(string); ok && body != "" {
 		rec.ResponseBody = body
+		rec.ClientResponseBody = body
+	}
+	if isStr, ok := hc.Values["devtools.is_streaming"].(bool); ok {
+		rec.IsStreaming = isStr
 	}
 	rec.Success = out.Success
 	rec.StatusCode = out.StatusCode
 	rec.ErrorMessage = out.ErrorMessage
 	rec.TotalDurationMs = out.DurationMs
+	rec.FirstTokenMs = out.FirstTokenMs
+	if out.InputTokens > 0 {
+		rec.InputTokens = out.InputTokens
+	}
+	if out.CachedTokens > 0 {
+		rec.CachedTokens = out.CachedTokens
+	}
+	if out.OutputTokens > 0 {
+		rec.OutputTokens = out.OutputTokens
+	}
 	h.Svc.Record(*rec)
 }
 
@@ -838,6 +1156,7 @@ func (p *Plugin) Register(reg pluginsdk.Registrar) error {
 
 func (p *Plugin) Start(ctx context.Context, _ pluginsdk.Runtime) error {
 	p.svc.PruneOldDumps(nil)
+	_ = p.svc.ListRecentDumps(maxRecentInMemory)
 	return nil
 }
 func (p *Plugin) Reload(context.Context, json.RawMessage) error { return nil }

@@ -1055,3 +1055,249 @@ func TestDeveloperInvocationsStreamingTraceParity(t *testing.T) {
 		t.Fatalf("expected trace count to stay 2 when DeveloperTraceEnabled=0, got %d", len(listPayload2.Data.Entries))
 	}
 }
+
+func TestDeveloperInvocationsAllNineTabsEndToEnd(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	dbPath := filepath.Join(tmp, "aitool-tabs.db")
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if r.URL.Path == "/v1/responses" {
+			if strings.Contains(string(body), "FORCE_FAIL") {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = io.WriteString(w, `{"error":{"message":"rate limit hit"}}`)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			// Real Responses JSON always has "error": null!
+			txt := `{"version":"2.9.9","known":true,"note":"ok","summary":"s","rootCause":"r","suggestedAction":"a","rules":[]}`
+			resp := map[string]any{
+				"id":     "resp_nonstream_1",
+				"object": "response",
+				"status": "completed",
+				"error":  nil,
+				"output": []map[string]any{
+					{"type": "message", "role": "assistant", "content": []map[string]any{{"type": "output_text", "text": txt}}},
+				},
+				"usage": map[string]any{"input_tokens": 30, "output_tokens": 12},
+			}
+			_ = json.NewEncoder(w).Encode(resp)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer up.Close()
+
+	backend, err := sqlite.Open(dbPath, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer backend.Close()
+	if err := backend.InitializeDatabase(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	now := domain.NowDbTime()
+	siteID := "22222222-1111-1111-1111-111111111101"
+	modelID := "22222222-1111-1111-1111-111111111102"
+	mapID := "22222222-1111-1111-1111-111111111103"
+	keyID := "22222222-1111-1111-1111-111111111104"
+	rawKey := "sk-tabs-e2e-key"
+	sum := sha256.Sum256([]byte(rawKey))
+	keyHash := strings.ToUpper(hex.EncodeToString(sum[:]))
+
+	for _, rec := range []any{
+		&domain.Site{Id: siteID, Name: "RespTabSite", BaseUrl: up.URL, EndpointPathMode: "standard-root", ApiKey: "sk-up", ProtocolType: "Responses", SupportsResponses: true, IsEnabled: true, ClientEmulation: "default", CreatedAt: now},
+		&domain.ModelLibraryItem{Id: modelID, ModelName: "gpt-6.1-sol", DisplayName: "gpt-6.1-sol", ModelType: "chat", IsEnabled: true, ClientEmulation: "default", CreatedAt: now},
+		&domain.SiteModelMapping{Id: mapID, SiteId: siteID, ModelLibraryItemId: modelID, RemoteModelName: "gpt-6.1-sol", IsEnabled: true, ClientEmulation: "default"},
+		&domain.ProxyRouteRule{Id: "22222222-1111-1111-1111-111111111105", ExternalModelName: "1M", UpstreamModelName: "gpt-6.1-sol", TargetKind: "Site", SiteId: siteID, SiteModelName: "gpt-6.1-sol", Priority: 1, IsEnabled: true, AvailabilityMode: "always", TimeRangesJson: "[]"},
+		&domain.ProxyAccessKey{Id: keyID, KeyName: "TabsKey", AccessKeyHash: keyHash, MaskedValue: "sk-ta...ey", IsEnabled: true, AllowedRouteNames: "[]"},
+	} {
+		if err := storage.Insert(ctx, backend.Writer(), rec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := backend.Writer().ExecContext(ctx,
+		`UPDATE SystemRuntimeSettings SET DefaultAiTargetMappingId=?, DeveloperFeaturesEnabled=1, DeveloperTraceEnabled=1, DeveloperFailureDumpEnabled=1, DeveloperSimulatorEnabled=1, DeveloperProtocolDiagnosticsEnabled=1, DeveloperSqlMigrationsEnabled=1, DeveloperProxyProfilesEnabled=1 WHERE Id=1`,
+		mapID); err != nil {
+		t.Fatal(err)
+	}
+
+	localAuth := crypto.NewLocalAuthSettings(filepath.Join(tmp, ".aitool-auth.json"))
+	signingKey, err := localAuth.ResolveSigningKey("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	jwtSvc, err := crypto.NewJWTService(crypto.JWTOptions{Issuer: "AITool", Audience: "AIToolAdmin", SigningKey: signingKey, AccessTokenMinutes: 60, RefreshTokenDays: 7}, backend.Writer())
+	if err != nil {
+		t.Fatal(err)
+	}
+	authP := &auth.Plugin{Auth: localAuth, Limiter: crypto.NewLoginRateLimitService(), JWT: jwtSvc, Reader: backend.Reader()}
+
+	k := kernel.New(kernel.Options{Logger: logger, Guard: auth.JWTGuard(jwtSvc, kernel.ApiAuthWhitelist())})
+	defer k.Shutdown(ctx)
+	if err := k.AttachStateStore(ctx, kernel.NewSQLitePluginStateStore(backend.Writer(), backend.Reader())); err != nil {
+		t.Fatal(err)
+	}
+	_ = k.Register(authP)
+	_ = k.Register(sqlite.NewStoragePlugin(backend))
+
+	metaCache := metadata.NewCache(backend.Reader(), logger)
+	pricingSvc := pricing.NewDefault(tmp, logger)
+	pricingSvc.SetEmbeddedTemplate(pricing.DefaultTemplate)
+	vendorSvc := vendorcatalog.NewDefault(tmp)
+	vendorSvc.SetEmbeddedTemplate(vendorcatalog.DefaultTemplate)
+	circuits := coreproxy.NewCircuitStore(0, 0)
+	limiter := coreproxy.NewConcurrencyLimiter()
+	forwarder := coreproxy.NewForwarder()
+	telemetry := coreproxy.NewUsageLogWriter(backend.Writer(), logger)
+	defer telemetry.Close()
+
+	afterActivate, err := setupFullOrMinimalStack(
+		ctx, k, dbPath, t.TempDir(), backend, metaCache, pricingSvc, vendorSvc,
+		localAuth, authP.Limiter, circuits, limiter, forwarder, telemetry,
+		filepath.Join(tmp, "logs"), tmp, filepath.Join(tmp, "sql-migrations"), logger,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := k.ActivateAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if afterActivate != nil {
+		afterActivate(ctx)
+	}
+
+	srv := httptest.NewServer((&web.Server{Kernel: k, WWWRoot: t.TempDir()}).Handler())
+	defer srv.Close()
+	client := srv.Client()
+
+	// Authenticate via /api/auth/setup
+	setupRes, err := client.Post(srv.URL+"/api/auth/setup", "application/json", strings.NewReader(`{"password":"StrongPass123!","confirmPassword":"StrongPass123!"}`))
+	if err != nil || setupRes.StatusCode != 200 {
+		t.Fatalf("setup failed: %v %v", err, setupRes)
+	}
+	var tokResp struct {
+		Data struct{ AccessToken string `json:"accessToken"` } `json:"data"`
+	}
+	_ = json.NewDecoder(setupRes.Body).Decode(&tokResp)
+	setupRes.Body.Close()
+
+	doAdmin := func(method, path, body string) (int, string) {
+		var rBody io.Reader
+		if body != "" {
+			rBody = strings.NewReader(body)
+		}
+		req, _ := http.NewRequest(method, srv.URL+path, rBody)
+		req.Header.Set("Authorization", "Bearer "+tokResp.Data.AccessToken)
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s error: %v", method, path, err)
+		}
+		b, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		return res.StatusCode, string(b)
+	}
+
+	// Tab 4 (客户端模拟): non-streaming /v1/completions -> Responses with "error": null MUST succeed!
+	cReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/completions", strings.NewReader(`{"model":"1M","prompt":"hello","max_tokens":64,"stream":false}`))
+	cReq.Header.Set("Authorization", "Bearer "+rawKey)
+	cReq.Header.Set("Content-Type", "application/json")
+	cRes, err := client.Do(cReq)
+	if err != nil || cRes.StatusCode != 200 {
+		t.Fatalf("non-streaming /v1/completions -> Responses failed: %v %v", err, cRes)
+	}
+	cRes.Body.Close()
+
+	// Trigger one 429 failure so Tab 2 (诊断抓包与样本) has a live dump on disk
+	fReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/responses", strings.NewReader(`{"model":"1M","input":"FORCE_FAIL","stream":false}`))
+	fReq.Header.Set("Authorization", "Bearer "+rawKey)
+	fReq.Header.Set("Content-Type", "application/json")
+	fRes, _ := client.Do(fReq)
+	if fRes != nil {
+		fRes.Body.Close()
+	}
+
+	// Tab 1 (调用调试)
+	for _, p := range []string{
+		"/api/admin/developer/invocations/init",
+		"/api/admin/developer/invocations/list",
+		"/api/admin/developer/invocations/concurrency",
+		"/api/admin/developer/invocations/circuit-breaker",
+	} {
+		if code, body := doAdmin(http.MethodGet, p, ""); code != 200 {
+			t.Fatalf("Tab1 GET %s = %d %s", p, code, body)
+		}
+	}
+
+	// Tab 2 (诊断抓包与样本): list + detail with full .NET diagnostic & captureInfo & bodies
+	code, dumpsBody := doAdmin(http.MethodGet, "/api/admin/developer/invocations/diagnostic-dumps?limit=10", "")
+	if code != 200 {
+		t.Fatalf("Tab2 diagnostic-dumps = %d %s", code, dumpsBody)
+	}
+	var dumpList struct {
+		Data []struct {
+			FileName string `json:"fileName"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(dumpsBody), &dumpList); err != nil || len(dumpList.Data) == 0 {
+		t.Fatalf("Tab2 expected at least 1 failure dump, got %s", dumpsBody)
+	}
+	code, dumpDetail := doAdmin(http.MethodGet, "/api/admin/developer/invocations/diagnostic-dumps/"+dumpList.Data[0].FileName, "")
+	if code != 200 || !strings.Contains(dumpDetail, `"diagnostic"`) || !strings.Contains(dumpDetail, `"captureInfo"`) || !strings.Contains(dumpDetail, `"preparedRequestBody"`) || !strings.Contains(dumpDetail, `"upstreamResponseBody"`) {
+		t.Fatalf("Tab2 dump detail schema invalid: %d %s", code, dumpDetail)
+	}
+
+	// Tab 3 (协议自愈): ai-diagnose using Responses default AI model (error: null)
+	code, diagBody := doAdmin(http.MethodPost, "/api/admin/developer/invocations/ai-diagnose",
+		`{"clientProtocol":"OpenAI","upstreamProtocolType":"Responses","statusCode":400,"errorMessage":"bad param","originalRequestBody":"{}"}`)
+	if code != 200 || !strings.Contains(diagBody, `"success":true`) || !strings.Contains(diagBody, `"rootCause":"r"`) {
+		t.Fatalf("Tab3 ai-diagnose failed: %d %s", code, diagBody)
+	}
+
+	// Tab 5 (请求头模板库): GET list (no trailing slash!) + custom create + AI latest version via Responses model
+	code, hpBody := doAdmin(http.MethodGet, "/api/admin/developer/header-profiles", "")
+	if code != 200 || !strings.HasPrefix(strings.TrimSpace(hpBody), "[") || !strings.Contains(hpBody, "ClaudeCodeDesktop") {
+		t.Fatalf("Tab5 GET header-profiles failed: %d %s", code, hpBody)
+	}
+	code, createdHP := doAdmin(http.MethodPost, "/api/admin/developer/header-profiles",
+		`{"key":"CustomTab5","name":"CustomTab5","headersJson":"{\"User-Agent\":\"CustomTab5/1.0.0\"}","isEnabled":true,"sortOrder":99}`)
+	if code != 200 {
+		t.Fatalf("Tab5 create header-profile failed: %d %s", code, createdHP)
+	}
+	var hpIDResp struct {
+		Data struct{ ID string `json:"id"` } `json:"data"`
+	}
+	_ = json.Unmarshal([]byte(createdHP), &hpIDResp)
+	code, aiVerBody := doAdmin(http.MethodPost, "/api/admin/developer/header-profiles/"+hpIDResp.Data.ID+"/ai-latest-version", "{}")
+	if code != 200 || !strings.Contains(aiVerBody, `"latestVersion":"2.9.9"`) || !strings.Contains(aiVerBody, `CustomTab5/2.9.9`) {
+		t.Fatalf("Tab5 ai-latest-version via Responses model failed: %d %s", code, aiVerBody)
+	}
+
+	// Tab 6 (网络代理池)
+	if code, body := doAdmin(http.MethodGet, "/api/admin/developer/proxy-profiles", ""); code != 200 {
+		t.Fatalf("Tab6 GET proxy-profiles failed: %d %s", code, body)
+	}
+
+	// Tab 7 (SQL 迁移)
+	if code, body := doAdmin(http.MethodGet, "/api/admin/sql-migrations", ""); code != 200 || !strings.Contains(body, `"scripts"`) {
+		t.Fatalf("Tab7 GET sql-migrations failed: %d %s", code, body)
+	}
+
+	// Tab 8 & 9 (搜索与识图 & 共享 MCP)
+	for _, p := range []string{
+		"/api/admin/gateway-enhancements",
+		"/api/admin/gateway-enhancements/status",
+		"/api/admin/access-keys",
+	} {
+		if code, body := doAdmin(http.MethodGet, p, ""); code != 200 {
+			t.Fatalf("Tab8/9 GET %s failed: %d %s", p, code, body)
+		}
+	}
+}

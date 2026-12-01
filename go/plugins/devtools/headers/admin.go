@@ -330,6 +330,10 @@ var (
 
 func (a *AdminAPI) aiLatestVersion(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
+	if !mvcbind.IsValidGuid(id) {
+		writeJSON(w, http.StatusNotFound, domain.Failure("请求头方案不存在", "profile_not_found"))
+		return
+	}
 	prof, err := a.d.Catalog.GetById(id)
 	if err != nil || prof == nil {
 		writeJSON(w, http.StatusNotFound, domain.Failure("请求头方案不存在", "profile_not_found"))
@@ -423,8 +427,14 @@ func (a *AdminAPI) aiLatestVersion(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	prompt := fmt.Sprintf("客户端 %s (%s) 当前 User-Agent: %s (版本 %s)。发布页摘要：%s。请仅输出 JSON {\"version\":\"x.y.z\",\"known\":true,\"note\":\"说明\"}。",
-		prof.Name, prof.Key, userAgent, curVer, feed.Facts)
+	var prompt string
+	if feed.Success {
+		prompt = fmt.Sprintf("下面是从客户端「%s」（标识：%s）官方更新页提取的文本摘要（来自 %s）。\n%s\n\n当前 User-Agent：%s\n当前使用的版本：%s\n\n请只根据上面的摘要归纳：\n1. version 填该客户端最新「正式版」的版本号（去掉 v / rust-v 等 tag 前缀，只留版本号本身；没有比当前版本更新的正式版时，填当前版本号）。\n2. 没有比当前版本更新的正式版（只有预发布或无更新）时，视为已是最新，known 填 true。\n3. note 用一句话说明依据（来源与版本发布日期）。摘要中找不到可判断的内容时 known 填 false。\n4. 只输出一个 JSON 对象：{\"version\":\"x.y.z\",\"known\":true,\"note\":\"一句话说明\"}。不要输出其他任何文字或代码块围栏。",
+			prof.Name, prof.Key, feed.SourceLabels, feed.Facts, userAgent, curVer)
+	} else {
+		prompt = fmt.Sprintf("请告诉我以下软件客户端当前官方最新发布的稳定版本号。\n\n客户端名称：%s（标识：%s）\n当前 User-Agent：%s\n当前使用的版本：%s\n\n要求：\n1. version 只填版本号本身（例如 1.2.3，不要 v 前缀，不要整段 User-Agent）。\n2. 如果你确定该客户端的最新稳定版本，known 填 true；不确定或不知道该客户端时 known 填 false，此时 version 可留空。\n3. 只输出一个 JSON 对象，格式：{\"version\":\"x.y.z\",\"known\":true,\"note\":\"一句话说明\"}。不要输出其他任何文字或代码块围栏。",
+			prof.Name, prof.Key, userAgent, curVer)
+	}
 	aiText, aerr := a.d.AiComplete(r.Context(), prompt)
 	if aerr != nil {
 		writeJSON(w, http.StatusOK, domain.OK[any](map[string]any{"success": false, "error": aerr.Error()}))
@@ -433,7 +443,7 @@ func (a *AdminAPI) aiLatestVersion(w http.ResponseWriter, r *http.Request) {
 
 	parsed := extractJSONBlock(aiText)
 	var verInfo struct {
-		Version string `json:"version"`
+		Version any    `json:"version"`
 		Known   any    `json:"known"`
 		Note    string `json:"note"`
 	}
@@ -442,7 +452,14 @@ func (a *AdminAPI) aiLatestVersion(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	known := parseBoolAny(verInfo.Known)
-	latest := strings.TrimLeft(strings.TrimSpace(verInfo.Version), "vV")
+	rawVer := ""
+	switch v := verInfo.Version.(type) {
+	case string:
+		rawVer = v
+	case float64:
+		rawVer = fmt.Sprintf("%g", v)
+	}
+	latest := strings.TrimLeft(strings.TrimSpace(rawVer), "vV")
 	useVer := false
 	if latest != "" {
 		if feed.Success {
@@ -488,7 +505,7 @@ func (a *AdminAPI) aiLatestVersion(w http.ResponseWriter, r *http.Request) {
 				updated[k] = v
 			}
 		}
-		if b, merr := json.Marshal(updated); merr == nil {
+		if b, merr := json.MarshalIndent(updated, "", "  "); merr == nil {
 			proposedJSON = string(b)
 		}
 	}

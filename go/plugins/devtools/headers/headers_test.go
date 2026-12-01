@@ -99,3 +99,15 @@ func TestHeaderProfilesCRUDPreviewAndAiLatestVersion(t *testing.T) {
 		t.Fatalf("reset-builtins failed: %d %s", w.Code, w.Body.String())
 	}
 }
+
+func TestAntigravityReleaseFeedDigest(t *testing.T) {
+	html := `<html><head><script>var v="9.9.9"</script></head><body><article id="rel-hub-1.19.6"><time>2026-11-28</time></article><article id="rel-cli-1.4.2"><time>2026-11-25</time></article></body></html>`
+	appLines := parseFeedLines("antigravity-app", html)
+	if len(appLines) != 1 || !strings.Contains(appLines[0], "1.19.6") || strings.Contains(appLines[0], "9.9.9") {
+		t.Fatalf("antigravity-app digest mismatch: %+v", appLines)
+	}
+	cliLines := parseFeedLines("antigravity-cli", html)
+	if len(cliLines) != 1 || !strings.Contains(cliLines[0], "1.4.2") {
+		t.Fatalf("antigravity-cli digest mismatch: %+v", cliLines)
+	}
+}

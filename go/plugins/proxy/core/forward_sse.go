@@ -395,13 +395,8 @@ func hasUsableResponse(body []byte, protocolType string) bool {
 	if json.Unmarshal(body, &root) != nil {
 		return false
 	}
-	if _, has := root["error"]; has {
-		if _, isNull := root["error"]; isNull {
-			return false
-		}
-		if root["error"] != nil {
-			return false
-		}
+	if errVal, has := root["error"]; has && errVal != nil {
+		return false
 	}
 	if st, ok := root["status"].(string); ok &&
 		(strings.EqualFold(st, "failed") || strings.EqualFold(st, "cancelled")) {

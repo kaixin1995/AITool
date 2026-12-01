@@ -120,3 +120,86 @@ func TestDumpsRecordListReadPruneAndSampling(t *testing.T) {
 		t.Fatalf("expected logsDir cleaned, got %d entries", len(entries))
 	}
 }
+
+func TestDumpSchemaDiskHydrationAndLegacyNormalization(t *testing.T) {
+	logsDir := filepath.Join(t.TempDir(), "logs")
+	svc1 := NewService(logsDir, nil, nil)
+	svc1.Record(DiagnosticRecordInput{
+		RequestID:            "req-schema-1",
+		TraceID:              "trace-schema-1",
+		ClientProtocol:       "OpenAI",
+		UpstreamProtocol:     "Responses",
+		ClientIP:             "192.168.3.100",
+		RequestPath:          "/v1/completions",
+		RouteName:            "1M",
+		SiteName:             "StarSite",
+		TargetBaseURL:        "https://up.example",
+		RequestModel:         "1M",
+		AttemptedModel:       "gpt-6.1-sol",
+		ForwardingMode:       "bridge",
+		RawRequestBody:       `{"model":"1M","prompt":"hi"}`,
+		PreparedBody:         `{"model":"gpt-6.1-sol","input":"hi"}`,
+		UpstreamResponseBody: `{"error":{"message":"rate limit"}}`,
+		ClientResponseBody:   `{"error":{"message":"rate limit"}}`,
+		StatusCode:           429,
+		Success:              false,
+		IsStreaming:          true,
+		ErrorMessage:         "rate limit",
+		TotalDurationMs:      321,
+	})
+
+	// 1. Fresh service instance hydrates existing dump from disk after restart
+	svc2 := NewService(logsDir, nil, nil)
+	items := svc2.ListRecentDumps(10)
+	if len(items) != 1 || items[0].SiteName != "StarSite" || items[0].AttemptedModel != "gpt-6.1-sol" || items[0].ForwardingMode != "bridge" {
+		t.Fatalf("disk hydration failed: %+v", items)
+	}
+
+	// 2. Detail payload matches .NET nested schema expected by DiagnosticDumpsTab.vue
+	raw, ok := svc2.ReadDumpContent(items[0].FileName)
+	if !ok {
+		t.Fatalf("ReadDumpContent failed")
+	}
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
+		t.Fatalf("invalid json: %v", err)
+	}
+	diag, _ := doc["diagnostic"].(map[string]any)
+	capInfo, _ := doc["captureInfo"].(map[string]any)
+	if diag == nil || diag["routeName"] != "1M" || diag["siteName"] != "StarSite" || diag["clientIp"] != "192.168.3.100" || diag["httpStatusCode"] != float64(429) {
+		t.Fatalf("diagnostic block mismatch: %+v", diag)
+	}
+	if capInfo == nil || capInfo["schemaVersion"] != float64(2) || capInfo["upstreamBodySource"] != "pre-conversion-stream" {
+		t.Fatalf("captureInfo mismatch: %+v", capInfo)
+	}
+	if _, ok := doc["clientRequestBody"].(map[string]any); !ok {
+		t.Fatalf("clientRequestBody should be parsed JSON object, got %T", doc["clientRequestBody"])
+	}
+	if _, ok := doc["preparedRequestBody"].(map[string]any); !ok {
+		t.Fatalf("preparedRequestBody should be parsed JSON object, got %T", doc["preparedRequestBody"])
+	}
+	if _, ok := doc["upstreamResponseBody"].(map[string]any); !ok {
+		t.Fatalf("upstreamResponseBody should be parsed JSON object, got %T", doc["upstreamResponseBody"])
+	}
+
+	// 3. Legacy flat dump files already on disk are auto-normalized on read
+	legacyDir := filepath.Join(logsDir, "2026-12-02", "failures")
+	_ = os.MkdirAll(legacyDir, 0o755)
+	legacyFile := "legacy_flat_01a232b7.json"
+	legacyJSON := `{"category":"failure","routeName":"1M","siteName":"StarSite","targetBaseUrl":"https://up.example","requestModel":"1M","attemptedModel":"gpt-6.1-sol","clientProtocol":"OpenAI","upstreamProtocol":"Responses","forwardingMode":"bridge","forwardingModeLabel":"兼容转换 (bridge)","statusCode":429,"success":false,"totalDurationMs":1500,"errorMessage":"boom","rawRequestBody":"{\"model\":\"1M\"}","preparedBody":"{\"model\":\"gpt-6.1-sol\"}","responseBody":"{\"error\":\"boom\"}"}`
+	if err := os.WriteFile(filepath.Join(legacyDir, legacyFile), []byte(legacyJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	normRaw, ok := svc2.ReadDumpContent(legacyFile)
+	if !ok {
+		t.Fatalf("ReadDumpContent legacy failed")
+	}
+	var normDoc map[string]any
+	if err := json.Unmarshal([]byte(normRaw), &normDoc); err != nil {
+		t.Fatal(err)
+	}
+	nd, _ := normDoc["diagnostic"].(map[string]any)
+	if nd == nil || nd["siteName"] != "StarSite" || nd["httpStatusCode"] != float64(429) || normDoc["preparedRequestBody"] == nil || normDoc["upstreamResponseBody"] == nil {
+		t.Fatalf("legacy normalization failed: %s", normRaw)
+	}
+}

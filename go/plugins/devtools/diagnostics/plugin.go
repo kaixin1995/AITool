@@ -383,15 +383,39 @@ func extractTextFromCompletion(raw []byte) string {
 	if choices, ok := root["choices"].([]any); ok && len(choices) > 0 {
 		if m, ok := choices[0].(map[string]any); ok {
 			if msg, ok := m["message"].(map[string]any); ok {
-				if c, ok := msg["content"].(string); ok {
+				if c, ok := msg["content"].(string); ok && c != "" {
 					return c
 				}
 			}
 		}
 	}
+	if txt, ok := root["output_text"].(string); ok && txt != "" {
+		return txt
+	}
+	if output, ok := root["output"].([]any); ok && len(output) > 0 {
+		var sb strings.Builder
+		for _, item := range output {
+			im, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			if content, ok := im["content"].([]any); ok {
+				for _, part := range content {
+					if pm, ok := part.(map[string]any); ok {
+						if txt, ok := pm["text"].(string); ok && txt != "" {
+							sb.WriteString(txt)
+						}
+					}
+				}
+			}
+		}
+		if sb.Len() > 0 {
+			return sb.String()
+		}
+	}
 	if content, ok := root["content"].([]any); ok && len(content) > 0 {
 		if m, ok := content[0].(map[string]any); ok {
-			if txt, ok := m["text"].(string); ok {
+			if txt, ok := m["text"].(string); ok && txt != "" {
 				return txt
 			}
 		}
