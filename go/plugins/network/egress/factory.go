@@ -11,6 +11,8 @@ import (
 	"encoding/base64"
 	"io"
 	"net/http"
+
+	"github.com/kaixin1995/AITool/go/internal/netpolicy"
 	"strings"
 )
 
@@ -334,4 +336,26 @@ func hexOf(b []byte) string {
 		out = append(out, hexdigits[x>>4], hexdigits[x&0x0f])
 	}
 	return string(out)
+}
+
+// BeginOperation 对齐 NetworkBoundOAuthClientFactory.BeginOperationAsync：登录等未落库操作的操作级上下文——
+// 隔离键 = 新 Guid（N 格式），选择缺省 Legacy；先解析一次以冻结代理方案修订号（非代理方案为 nil）。
+func (s *PolicyStore) BeginOperation(ctx context.Context, selection *AccountNetworkSelection) (NetworkOperationContext, error) {
+	chosen := AccountNetworkSelection{Mode: ModeLegacy}
+	if selection != nil {
+		chosen = *selection
+	}
+	operation := NetworkOperationContext{
+		IsolationKey: netpolicy.NewGuidN(),
+		Selection:    chosen,
+	}
+	resolved, err := s.Resolve(ctx, operation)
+	if err != nil {
+		return NetworkOperationContext{}, err
+	}
+	if resolved.Mode == ModeProxyProfile {
+		revision := resolved.ProfileRevision
+		operation.ExpectedProfileRevision = &revision
+	}
+	return operation, nil
 }

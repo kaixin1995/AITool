@@ -255,7 +255,9 @@ type ModelRefetch struct {
 // ModelAccessTokenUnauthorized 模型目录令牌未授权。
 type ModelAccessTokenUnauthorized struct{}
 
-func (ModelAccessTokenUnauthorized) Error() string { return "model access token unauthorized" }
+func (ModelAccessTokenUnauthorized) Error() string {
+	return "上游模型目录返回 HTTP 401，账号凭证被拒绝"
+}
 
 // FetchWithRecovery 拉取一次；401 → 刷新/失效链。
 func (m *ModelRefetch) FetchWithRecovery(ctx context.Context, snapshot *CredentialSnapshot, fetch func(ctx context.Context, token string) (any, error), alreadyRefreshed bool) (any, error) {
