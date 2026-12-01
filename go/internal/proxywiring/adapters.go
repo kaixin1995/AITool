@@ -167,21 +167,43 @@ type ReferenceAdapter struct {
 }
 
 func (a *ReferenceAdapter) ResolveRequest(ctx context.Context, clientScope string, rawBody []byte) (*inbound.ReferenceRestriction, *inbound.ReferenceGuardError) {
-	if a == nil || a.Guard == nil {
-		return nil, nil
-	}
-	res, err := a.Guard.ResolveRequest(ctx, clientScope, string(rawBody))
+	res, err := a.ResolveRequestDetailed(ctx, clientScope, rawBody, inbound.UnknownItemPolicyReject)
 	if err != nil {
-		return nil, mapRefErr(err)
+		return nil, err
 	}
-	if res == nil {
-		return nil, nil
+	return res.Restriction, nil
+}
+
+func (a *ReferenceAdapter) ResolveRequestDetailed(ctx context.Context, clientScope string, rawBody []byte, policy inbound.UnknownItemPolicy) (inbound.ReferenceResolution, *inbound.ReferenceGuardError) {
+	if a == nil || a.Guard == nil {
+		return inbound.ReferenceResolution{}, nil
 	}
-	return &inbound.ReferenceRestriction{
-		OwnerProviderKey:  res.OwnerProviderKey,
-		OwnerAccountID:    res.OwnerAccountID,
-		UpstreamNamespace: res.UpstreamNamespace,
-	}, nil
+	upPolicy := upstream_reference.PolicyWarn
+	if policy == inbound.UnknownItemPolicyReject {
+		upPolicy = upstream_reference.PolicyReject
+	}
+	res, err := a.Guard.ResolveRequestDetailed(ctx, clientScope, string(rawBody), upPolicy)
+	if err != nil {
+		return inbound.ReferenceResolution{}, mapRefErr(err)
+	}
+	var out inbound.ReferenceResolution
+	if res.Restriction != nil {
+		out.Restriction = &inbound.ReferenceRestriction{
+			OwnerProviderKey:  res.Restriction.OwnerProviderKey,
+			OwnerAccountID:    res.Restriction.OwnerAccountID,
+			UpstreamNamespace: res.Restriction.UpstreamNamespace,
+		}
+	}
+	if len(res.UnknownFamilies) > 0 {
+		out.UnknownFamilies = make([]inbound.UnknownItemFamily, 0, len(res.UnknownFamilies))
+		for _, f := range res.UnknownFamilies {
+			out.UnknownFamilies = append(out.UnknownFamilies, inbound.UnknownItemFamily{
+				Type:   f.Type,
+				Fields: append([]string(nil), f.Fields...),
+			})
+		}
+	}
+	return out, nil
 }
 
 func (a *ReferenceAdapter) CommitOutput(ctx context.Context, commitCtx inbound.ReferenceCommitContext, bodyOrEventJSON string, native bool) *inbound.ReferenceGuardError {

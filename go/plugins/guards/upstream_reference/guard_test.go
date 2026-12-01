@@ -6,7 +6,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -245,4 +248,129 @@ func errAs(err error, target **ReferenceError) bool {
 		return true
 	}
 	return false
+}
+
+func TestCodexNamespacedFunctionCallOutput(t *testing.T) {
+	g, _ := newGuard(t)
+	ctx := context.Background()
+
+	// Codex 0.171 alpha namespace 工具：使用 name (+namespace) 关联，无 call_id。
+	if res, err := g.ResolveRequest(ctx, "scope-a", `{"input":[{"type":"function_call_output","id":"fco_1","name":"codex_apps_open_page","namespace":"agent","output":"{\"page_id\":null}"}]}`); err != nil || res != nil {
+		t.Fatalf("namespaced function_call_output 应放行: res=%+v err=%v", res, err)
+	}
+	// call_id 单独或与 namespace 混用仍放行。
+	if res, err := g.ResolveRequest(ctx, "scope-a", `{"input":[{"type":"function_call_output","id":"fco_1","call_id":"call_1","output":"done"}]}`); err != nil || res != nil {
+		t.Fatalf("call_id 单独形状应放行: err=%v", err)
+	}
+	if res, err := g.ResolveRequest(ctx, "scope-a", `{"input":[{"type":"function_call_output","id":"fco_1","call_id":"call_1","name":"exec","namespace":"agent","output":"done"}]}`); err != nil || res != nil {
+		t.Fatalf("call_id + name/namespace 混合形状应放行: err=%v", err)
+	}
+
+	// 四类回归拒绝：无 output 载荷、无关联键、未知字段、非字符串 namespace。
+	badCases := []string{
+		`{"type":"function_call_output","id":"fco_1","name":"exec","namespace":"agent"}`,
+		`{"type":"function_call_output","id":"fco_1","output":"done"}`,
+		`{"type":"function_call_output","id":"fco_1","name":"exec","output":"done","unknown":"secret-value"}`,
+		`{"type":"function_call_output","id":"fco_1","namespace":42,"output":"done"}`,
+	}
+	for _, item := range badCases {
+		_, err := g.ResolveRequest(ctx, "scope-a", `{"input":[`+item+`]}`)
+		var re *ReferenceError
+		if !errAs(err, &re) || re.Code != "invalid_reference_shape" {
+			t.Fatalf("预期 invalid_reference_shape (%s), got %v", item, err)
+		}
+	}
+}
+
+func TestUnknownFamilyPolicyWarnAndSecurityLocks(t *testing.T) {
+	g, _ := newGuard(t)
+	ctx := context.Background()
+
+	// 1. warn 放行并收集消毒家族标签
+	res, err := g.ResolveRequestDetailed(ctx, "scope-a",
+		`{"input":[{"type":"function_call_output_v3","id":"fco-new-1","name":"browser_open","namespace":"agent","output":"ok"}]}`,
+		PolicyWarn)
+	if err != nil || res.Restriction != nil || len(res.UnknownFamilies) != 1 {
+		t.Fatalf("warn 策略应放行并收集家族: res=%+v err=%v", res, err)
+	}
+	fam := res.UnknownFamilies[0]
+	if fam.Type != "function_call_output_v3" || !slices.Equal(fam.Fields, []string{"id", "name", "namespace", "output", "type"}) {
+		t.Fatalf("未知家族标签不匹配: %+v", fam)
+	}
+
+	// 2. 他方账本已拥有的 id 即使 warn 策略也硬拒
+	ownerB := testCtx()
+	ownerB.ClientScope = "scope-b"
+	if err := g.CommitOutput(ctx, ownerB, `{"output":[{"id":"victim-item"}]}`, true); err != nil {
+		t.Fatal(err)
+	}
+	_, err = g.ResolveRequestDetailed(ctx, "scope-a",
+		`{"input":[{"type":"function_call_output_v3","id":"victim-item","output":"ok"}]}`, PolicyWarn)
+	var re *ReferenceError
+	if !errAs(err, &re) || re.Code != "reference_owner_mismatch" || !strings.Contains(re.Diagnostic, "unknown_family_foreign_id") || strings.Contains(re.Diagnostic, "victim-item") {
+		t.Fatalf("跨 scope 冒充 id 应硬拒且不泄漏原值: %v", err)
+	}
+
+	// 3. 不在账本或本 scope 自有的 id 在 warn 下放行
+	ownerA := testCtx()
+	ownerA.ClientScope = "scope-a"
+	if err := g.CommitOutput(ctx, ownerA, `{"output":[{"id":"mine-1"}]}`, true); err != nil {
+		t.Fatal(err)
+	}
+	if r1, err := g.ResolveRequestDetailed(ctx, "scope-a", `{"input":[{"type":"widget_call","id":"pre-deploy-1","output":"ok"}]}`, PolicyWarn); err != nil || len(r1.UnknownFamilies) != 1 {
+		t.Fatalf("账本未命中应在 warn 放行: %+v %v", r1, err)
+	}
+	if r2, err := g.ResolveRequestDetailed(ctx, "scope-a", `{"input":[{"type":"widget_call","id":"mine-1","output":"ok"}]}`, PolicyWarn); err != nil || len(r2.UnknownFamilies) != 1 {
+		t.Fatalf("本 scope 自有应在 warn 放行: %+v %v", r2, err)
+	}
+
+	// 4. reject 策略维持旧行为 (invalid_reference_shape)
+	_, err = g.ResolveRequestDetailed(ctx, "scope-a", `{"input":[{"type":"function_call_output_v3","id":"fco-1","output":"ok"}]}`, PolicyReject)
+	if !errAs(err, &re) || re.Code != "invalid_reference_shape" || !strings.Contains(re.Diagnostic, "input[0]") || strings.Contains(re.Diagnostic, "fco-1") {
+		t.Fatalf("reject 应拒绝且脱敏: %v", err)
+	}
+
+	// 5. 安全面回归锁：已知家族缺载荷在 warn/reject 下均拒绝
+	for _, pol := range []UnknownItemPolicy{PolicyWarn, PolicyReject} {
+		for _, payload := range []string{
+			`{"input":[{"type":"reasoning","id":"rs-smuggle"}]}`,
+			`{"input":[{"type":"function_call","id":"fc-smuggle"}]}`,
+		} {
+			_, err = g.ResolveRequestDetailed(ctx, "scope-a", payload, pol)
+			if !errAs(err, &re) || re.Code != "invalid_reference_shape" {
+				t.Fatalf("已知家族缺载荷在策略 %d 下必须拒绝 (%s): %v", pol, payload, err)
+			}
+		}
+	}
+
+	// 6. 标签字符集消毒，值绝不进入遥测
+	res, err = g.ResolveRequestDetailed(ctx, "scope-a",
+		`{"input":[{"type":"Evil Type/Name!","id":"x","weird field":"secret-value","another_one":42}]}`, PolicyWarn)
+	if err != nil || len(res.UnknownFamilies) != 1 {
+		t.Fatalf("非法标签应降级为 unknown 放行: %+v %v", res, err)
+	}
+	rawFam, _ := json.Marshal(res.UnknownFamilies[0])
+	if res.UnknownFamilies[0].Type != "unknown" || !slices.Contains(res.UnknownFamilies[0].Fields, "unknown") ||
+		strings.Contains(string(rawFam), "secret-value") || strings.Contains(string(rawFam), "Evil") || strings.Contains(string(rawFam), "weird field") {
+		t.Fatalf("消毒失败或泄漏敏感值: %s", string(rawFam))
+	}
+
+	// 7. 真实 Codex 混合历史 golden：warn 放行，reject 拦截
+	mixed := `{"input":[
+		{"type":"additional_tools","id":"at_1","role":"developer","tools":[{"type":"namespace","name":"functions","tools":[]}]},
+		{"type":"message","id":"msg_1","role":"user","content":[{"type":"input_text","text":"hi"}]},
+		{"type":"reasoning","id":"rs_1","summary":[{"type":"summary_text","text":"hmm"}],"encrypted_content":"opaque"},
+		{"type":"custom_tool_call","id":"ct_1","call_id":"call_1","name":"exec","input":"1+1"},
+		{"type":"custom_tool_call_output","id":"cto_1","call_id":"call_1","output":"2"},
+		{"type":"function_call_output","id":"fco_1","name":"codex_apps_open_page","namespace":"agent","output":"{\"page_id\":null}"},
+		{"type":"future_thing","id":"ft_1","payload":"anything"}
+	]}`
+	res, err = g.ResolveRequestDetailed(ctx, "scope-a", mixed, PolicyWarn)
+	if err != nil || res.Restriction != nil || len(res.UnknownFamilies) != 1 || res.UnknownFamilies[0].Type != "future_thing" {
+		t.Fatalf("Codex 混合历史 warn 失败: %+v err=%v", res, err)
+	}
+	_, err = g.ResolveRequest(ctx, "scope-a", mixed)
+	if !errAs(err, &re) || re.Code != "invalid_reference_shape" {
+		t.Fatalf("Codex 混合历史在默认 ResolveRequest(Reject) 下应拒绝: %v", err)
+	}
 }

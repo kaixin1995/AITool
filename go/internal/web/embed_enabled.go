@@ -22,6 +22,9 @@ func embeddedSubFS() fs.FS {
 	return sub
 }
 
+// HasEmbeddedFrontend 报告当前二进制是否内嵌了可用前端 index.html。
+func HasEmbeddedFrontend() bool { return hasEmbeddedFrontend() }
+
 func hasEmbeddedFrontend() bool {
 	sub := embeddedSubFS()
 	if sub == nil {

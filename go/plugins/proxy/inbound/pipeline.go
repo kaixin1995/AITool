@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -34,6 +35,7 @@ type inboundRequest struct {
 	HasCompactTrig   bool
 	SessionSeed      string
 	Restriction      *ReferenceRestriction
+	UnknownFamilies  []UnknownItemFamily
 	IncomingHeaders  http.Header
 	AnthropicErrFmt  bool
 	EmitWSFrame      func(sseBlock string) error
@@ -195,6 +197,42 @@ func (p *pipeline) execute(ctx context.Context, w http.ResponseWriter, r *http.R
 		outcome.ErrorMessage = msg
 		p.writeReqError(w, r, req, http.StatusBadRequest, "invalid_request_error", msg, nil)
 		return false, nil, nil
+	}
+	if req.Restriction != nil && strings.EqualFold(req.ClientProtocol, "Responses") {
+		available = p.restrictReferenceRoutes(ctx, available, req.ClientProtocol, req.Restriction)
+		if len(available) == 0 {
+			refErr := &ReferenceGuardError{
+				Code:    "reference_owner_mismatch",
+				Message: "The reference owner is not available in the authorized route.",
+			}
+			outcome.StatusCode = refErr.HTTPStatus()
+			outcome.ErrorMessage = refErr.Error()
+			p.recordGatewayRejection(ctx, r, reqID, req.ClientProtocol, req.ModelName, req.RawBody, refErr.HTTPStatus(), refErr.Code, "")
+			p.writeAttemptFailure(w, r, req, nil, refErr)
+			return false, nil, refErr
+		}
+	}
+	if len(req.UnknownFamilies) > 0 && strings.EqualFold(req.ClientProtocol, "Responses") {
+		if !HasNativeResponsesRoute(available) {
+			itemType := req.UnknownFamilies[0].Type
+			slog.Warn("Responses unknown item family cannot be converted",
+				"model", req.ModelName, "families", FormatUnknownFamilies(req.UnknownFamilies))
+			refErr := &ReferenceGuardError{
+				Code:       "unsupported_item_type_for_conversion",
+				Message:    fmt.Sprintf("请求包含协议转换不支持的条目类型 %q：当前可用站点均不支持 Responses 原生转发。请为该模型配置 Responses 原生站点后重试。", itemType),
+				Diagnostic: "item_type=" + itemType,
+			}
+			outcome.StatusCode = refErr.HTTPStatus()
+			outcome.ErrorMessage = refErr.Error()
+			protoLabel := req.ClientProtocol
+			if req.EmitWSFrame != nil {
+				protoLabel = "ResponsesWebSocket"
+			}
+			p.recordGatewayRejection(ctx, r, reqID, protoLabel, req.ModelName, req.RawBody, refErr.HTTPStatus(), refErr.Code, refErr.Diagnostic)
+			p.writeAttemptFailure(w, r, req, nil, refErr)
+			return false, nil, refErr
+		}
+		available = PreferNativeResponsesRoutes(available, req.UnknownFamilies)
 	}
 
 	convKey := ""
@@ -803,7 +841,12 @@ func (p *pipeline) resolveReferenceOwner(ctx context.Context, cand *metadata.Rou
 
 func (p *pipeline) writeAttemptFailure(w http.ResponseWriter, r *http.Request, req *inboundRequest, res *proxycore.ForwardResult, refFault *ReferenceGuardError) {
 	if refFault != nil {
-		p.writeReqError(w, r, req, refFault.HTTPStatus(), "invalid_request_error", refFault.Error(), &refFault.Code)
+		safeCode := SafeReferenceCode(refFault.Code)
+		msg := refFault.Error()
+		if safeCode == "unsupported_item_type_for_conversion" {
+			msg = refFault.Message
+		}
+		p.writeReqError(w, r, req, refFault.HTTPStatus(), "invalid_request_error", msg, &safeCode)
 		return
 	}
 	if res != nil && res.StatusCode > 0 && len(res.Body) > 0 && req.EmitWSFrame == nil {
@@ -867,7 +910,85 @@ func (p *pipeline) loadRuntimeSettings(ctx context.Context) *domain.SystemRuntim
 		SessionAffinityEnabled:         true,
 		TieredRouteCooldownEnabled:     true,
 		StreamHeadBufferEnabled:        true,
+		ResponsesUnknownItemPolicy:     strPtr("warn"),
 	}
+}
+
+// HasNativeResponsesRoute 判断是否存在支持 Responses 原生透传的路由。
+func HasNativeResponsesRoute(routes []*metadata.RouteTarget) bool {
+	for _, r := range routes {
+		if r != nil && strings.EqualFold(r.ResolveProtocolForClient("Responses"), "Responses") {
+			return true
+		}
+	}
+	return false
+}
+
+// PreferNativeResponsesRoutes 当存在未知条目家族时收敛到原生 Responses 路由（上游是协议权威）；
+// 若无任何原生路由则原样保留，交由调用方返回 unsupported_item_type_for_conversion 精确错误。
+func PreferNativeResponsesRoutes(routes []*metadata.RouteTarget, families []UnknownItemFamily) []*metadata.RouteTarget {
+	if len(families) == 0 {
+		return routes
+	}
+	native := make([]*metadata.RouteTarget, 0, len(routes))
+	for _, r := range routes {
+		if r != nil && strings.EqualFold(r.ResolveProtocolForClient("Responses"), "Responses") {
+			native = append(native, r)
+		}
+	}
+	if len(native) > 0 {
+		return native
+	}
+	return routes
+}
+
+func (p *pipeline) restrictReferenceRoutes(ctx context.Context, routes []*metadata.RouteTarget, clientProto string, restriction *ReferenceRestriction) []*metadata.RouteTarget {
+	if restriction == nil || len(routes) == 0 {
+		return routes
+	}
+	out := make([]*metadata.RouteTarget, 0, len(routes))
+	for _, cand := range routes {
+		actualProto := cand.ResolveProtocolForClient(clientProto)
+		ownerProvider, ownerAccount, _, err := p.resolveReferenceOwner(ctx, cand)
+		if err != nil || ownerProvider != restriction.OwnerProviderKey || ownerAccount != restriction.OwnerAccountID {
+			continue
+		}
+		if p.d.RefGuard != nil && p.d.RefGuard.Namespace(actualProto, cand.BaseUrl) != restriction.UpstreamNamespace {
+			continue
+		}
+		out = append(out, cand)
+	}
+	return out
+}
+
+func (p *pipeline) recordUnknownItemsAdmitted(ctx context.Context, r *http.Request, reqID, clientProto, modelName string, rawBody []byte, families []UnknownItemFamily) {
+	if p.d.GatewayDiag == nil || len(families) == 0 {
+		return
+	}
+	var hdrs http.Header
+	reqPath, remoteAddr, source := "/v1/responses", "", "proxy"
+	if r != nil {
+		hdrs = r.Header
+		reqPath = r.URL.Path
+		remoteAddr = r.RemoteAddr
+		source = resolveSource(r)
+	}
+	p.d.GatewayDiag.OnUnknownItemsAdmitted(ctx, reqID, clientProto, source, reqPath, modelName, hdrs, rawBody, remoteAddr, families)
+}
+
+func (p *pipeline) recordGatewayRejection(ctx context.Context, r *http.Request, reqID, clientProto, modelName string, rawBody []byte, statusCode int, category, diagnostic string) {
+	if p.d.GatewayDiag == nil {
+		return
+	}
+	var hdrs http.Header
+	reqPath, remoteAddr, source := "/v1/responses", "", "proxy"
+	if r != nil {
+		hdrs = r.Header
+		reqPath = r.URL.Path
+		remoteAddr = r.RemoteAddr
+		source = resolveSource(r)
+	}
+	p.d.GatewayDiag.OnGatewayRejected(ctx, reqID, clientProto, source, reqPath, modelName, hdrs, rawBody, remoteAddr, statusCode, category, diagnostic)
 }
 
 func extractAccessToken(r *http.Request) string {

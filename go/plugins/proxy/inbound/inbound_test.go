@@ -603,3 +603,178 @@ func mustRead(r io.Reader) []byte {
 	b, _ := io.ReadAll(r)
 	return b
 }
+
+// TestUpstreamRouteSteering 对齐 .NET UpstreamRouteSteeringTests：
+// 存在原生 Responses 路由时收敛到原生；全是转换路由时原样返回以给出精确错误；无未知家族时原样保留。
+func TestUpstreamRouteSteering(t *testing.T) {
+	route := func(supportsResponses bool, name string) *metadata.RouteTarget {
+		return &metadata.RouteTarget{
+			SiteId:            "site-" + name,
+			SiteName:          name,
+			ProtocolType:      "OpenAI",
+			SupportsOpenAi:    true,
+			SupportsResponses: supportsResponses,
+		}
+	}
+	families := []inbound.UnknownItemFamily{{Type: "future_thing", Fields: []string{"id", "output"}}}
+
+	mixed := []*metadata.RouteTarget{route(false, "chat-site"), route(true, "native-site"), route(false, "chat-2")}
+	steered := inbound.PreferNativeResponsesRoutes(mixed, families)
+	if len(steered) != 1 || steered[0].SiteName != "native-site" {
+		t.Fatalf("混合路由未收敛到原生 Responses: %+v", steered)
+	}
+	if !inbound.HasNativeResponsesRoute(mixed) {
+		t.Fatal("HasNativeResponsesRoute 应返回 true")
+	}
+
+	chatOnly := []*metadata.RouteTarget{route(false, "chat-a"), route(false, "chat-b")}
+	steeredChat := inbound.PreferNativeResponsesRoutes(chatOnly, families)
+	if len(steeredChat) != 2 || inbound.HasNativeResponsesRoute(chatOnly) {
+		t.Fatalf("无原生路由时应原样保留: %+v", steeredChat)
+	}
+
+	untouched := inbound.PreferNativeResponsesRoutes(mixed, nil)
+	if len(untouched) != 3 {
+		t.Fatalf("无未知家族时不得裁剪路由: %+v", untouched)
+	}
+}
+
+type spyGatewayDiag struct {
+	admitted int32
+	rejected int32
+	lastCode string
+}
+
+func (s *spyGatewayDiag) OnUnknownItemsAdmitted(_ context.Context, _, _, _, _, _ string, _ http.Header, _ []byte, _ string, _ []inbound.UnknownItemFamily) {
+	atomic.AddInt32(&s.admitted, 1)
+}
+
+func (s *spyGatewayDiag) OnGatewayRejected(_ context.Context, _, _, _, _, _ string, _ http.Header, _ []byte, _ string, _ int, category, _ string) {
+	atomic.AddInt32(&s.rejected, 1)
+	s.lastCode = category
+}
+
+func TestResponsesUnknownItemPolicyEndToEnd(t *testing.T) {
+	h := newHarness(t)
+	var diag spyGatewayDiag
+	// 重新挂载带 GatewayDiag spy 的 Responses 路由以验证遥测触发。
+	deps := h.deps
+	deps.GatewayDiag = &diag
+	rDiag := chi.NewRouter()
+	reg := &stubReg{r: rDiag}
+	if err := inbound.NewResponses(deps).Register(reg); err != nil {
+		t.Fatal(err)
+	}
+	reg.ApplyMounts()
+	diagSrv := httptest.NewServer(rDiag)
+	defer diagSrv.Close()
+
+	var chatHits, nativeHits int32
+	chatUp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&chatHits, 1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":"chatcmpl-1","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"chat ok"},"finish_reason":"stop"}]}`)
+	}))
+	defer chatUp.Close()
+
+	nativeUp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&nativeHits, 1)
+		raw := string(mustRead(r.Body))
+		if r.URL.Path == "/v1/responses/compact" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"id":"resp_cmp_1","object":"response.compaction","output":[{"type":"compaction","id":"cmp_1","encrypted_content":"opaque-compact"}]}`)
+			return
+		}
+		if strings.Contains(raw, `"stream":true`) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_ws_unk\",\"status\":\"in_progress\"}}\n\n")
+			_, _ = io.WriteString(w, "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\n")
+			_, _ = io.WriteString(w, "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_ws_unk\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"id\":\"msg_u\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\"}]}]}}\n\n")
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":"resp_nat_1","object":"response","status":"completed","output":[{"type":"message","id":"msg_nat_1","role":"assistant","content":[{"type":"output_text","text":"native ok"}]}]}`)
+	}))
+	defer nativeUp.Close()
+
+	// 1. 仅存在 OpenAI Chat 转换路由：warn 策略下精准拒为 unsupported_item_type_for_conversion
+	h.addSiteAndRoute(t, "site-chat", chatUp.URL, "OpenAI", "gpt-4o", "gpt-4o", 1)
+	unknownPayload := `{"model":"gpt-4o","input":[{"type":"future_thing_v9","id":"ft_1","payload":"abc"}]}`
+
+	resNoNative := postJSON(t, diagSrv.URL+"/v1/responses", "Bearer sk-client-test", "", unknownPayload)
+	noNatBody := string(mustRead(resNoNative.Body))
+	resNoNative.Body.Close()
+	if resNoNative.StatusCode != 400 || !strings.Contains(noNatBody, "unsupported_item_type_for_conversion") {
+		t.Fatalf("仅转换路由时应返回 unsupported_item_type_for_conversion 400, got %d %s", resNoNative.StatusCode, noNatBody)
+	}
+	if atomic.LoadInt32(&chatHits) != 0 || atomic.LoadInt32(&diag.admitted) != 1 || atomic.LoadInt32(&diag.rejected) != 1 || diag.lastCode != "unsupported_item_type_for_conversion" {
+		t.Fatalf("无原生路由时不得发上游且需记遥测/拒绝: chatHits=%d diag=%+v", chatHits, diag)
+	}
+
+	// Compact 与 WebSocket 入口同样返回 unsupported_item_type_for_conversion
+	cmpNoNative := postJSON(t, diagSrv.URL+"/v1/responses/compact", "Bearer sk-client-test", "", unknownPayload)
+	cmpNoNatBody := string(mustRead(cmpNoNative.Body))
+	cmpNoNative.Body.Close()
+	if cmpNoNative.StatusCode != 400 || !strings.Contains(cmpNoNatBody, "unsupported_item_type_for_conversion") {
+		t.Fatalf("compact 无原生路由应返回 unsupported_item_type_for_conversion, got %d %s", cmpNoNative.StatusCode, cmpNoNatBody)
+	}
+
+	// 2. 增加较低优先级 Responses 原生路由（prio=2）：未知家族触发优先路由引导，跳过 prio=1 chat-site 直达 prio=2 native-site
+	h.addSiteAndRoute(t, "site-resp-native", nativeUp.URL, "Responses", "gpt-4o", "gpt-4o", 2)
+	resSteered := postJSON(t, diagSrv.URL+"/v1/responses", "Bearer sk-client-test", "", unknownPayload)
+	steeredBody := string(mustRead(resSteered.Body))
+	resSteered.Body.Close()
+	if resSteered.StatusCode != 200 || !strings.Contains(steeredBody, "native ok") {
+		t.Fatalf("未知家族应路由引导至原生 Responses 站点: status=%d body=%s", resSteered.StatusCode, steeredBody)
+	}
+	if atomic.LoadInt32(&chatHits) != 0 || atomic.LoadInt32(&nativeHits) != 1 {
+		t.Fatalf("应完全绕过 chat-site 直达 native-site: chat=%d native=%d", chatHits, nativeHits)
+	}
+
+	// WebSocket 同样在 warn 下放行并路由引导到 native-site
+	wsURL := "ws" + strings.TrimPrefix(diagSrv.URL, "http") + "/v1/responses"
+	wsCtx, wsCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer wsCancel()
+	wsConn, _, err := websocket.Dial(wsCtx, wsURL, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Authorization": []string{"Bearer sk-client-test"}},
+	})
+	if err != nil {
+		t.Fatalf("ws dial: %v", err)
+	}
+	defer wsConn.CloseNow()
+	if err := wsConn.Write(wsCtx, websocket.MessageText, []byte(`{"type":"response.create","model":"gpt-4o","input":[{"type":"future_thing_v9","id":"ft_ws_1","payload":"abc"}]}`)); err != nil {
+		t.Fatal(err)
+	}
+	wsDone := false
+	for !wsDone {
+		_, d, rerr := wsConn.Read(wsCtx)
+		if rerr != nil {
+			t.Fatalf("ws read: %v", rerr)
+		}
+		if strings.Contains(string(d), "response.completed") {
+			wsDone = true
+		}
+	}
+	_ = wsConn.Close(websocket.StatusNormalClosure, "ok")
+	if atomic.LoadInt32(&chatHits) != 0 || atomic.LoadInt32(&nativeHits) != 2 {
+		t.Fatalf("WS 未知家族应仅命中 native-site: chat=%d native=%d", chatHits, nativeHits)
+	}
+
+	// 3. 切换为 reject 策略：HTTP/Compact/WS 一律返回 invalid_reference_shape
+	if _, err := h.backend.Writer().Exec(`UPDATE SystemRuntimeSettings SET ResponsesUnknownItemPolicy='reject' WHERE Id=1`); err != nil {
+		t.Fatal(err)
+	}
+	h.cache.Invalidate()
+	resReject := postJSON(t, diagSrv.URL+"/v1/responses", "Bearer sk-client-test", "", unknownPayload)
+	rejectBody := string(mustRead(resReject.Body))
+	resReject.Body.Close()
+	if resReject.StatusCode != 400 || !strings.Contains(rejectBody, "invalid_reference_shape") {
+		t.Fatalf("reject 策略应返回 invalid_reference_shape 400: status=%d body=%s", resReject.StatusCode, rejectBody)
+	}
+	cmpReject := postJSON(t, diagSrv.URL+"/v1/responses/compact", "Bearer sk-client-test", "", unknownPayload)
+	cmpRejectBody := string(mustRead(cmpReject.Body))
+	cmpReject.Body.Close()
+	if cmpReject.StatusCode != 400 || !strings.Contains(cmpRejectBody, "invalid_reference_shape") {
+		t.Fatalf("compact reject 策略应返回 invalid_reference_shape 400: status=%d body=%s", cmpReject.StatusCode, cmpRejectBody)
+	}
+}

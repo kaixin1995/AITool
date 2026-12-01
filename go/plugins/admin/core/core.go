@@ -872,6 +872,7 @@ func (p *Plugin) getSettings(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, "运行时设置缺失", domain.ErrInternal)
 		return
 	}
+	s.NormalizeDefaults()
 	ok(w, s, "")
 }
 
@@ -889,6 +890,13 @@ func (p *Plugin) putSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	in.Id = 1
 	clampSettings(&in)
+	// Responses 未知条目家族策略：仅接受白名单值 ("warn" / "reject")，其余（含 nil/空）保持现值。
+	if in.ResponsesUnknownItemPolicy != nil && (*in.ResponsesUnknownItemPolicy == "warn" || *in.ResponsesUnknownItemPolicy == "reject") {
+		v := *in.ResponsesUnknownItemPolicy
+		in.ResponsesUnknownItemPolicy = &v
+	} else {
+		in.ResponsesUnknownItemPolicy = cur.ResponsesUnknownItemPolicy
+	}
 	// 不可经 API 修改的字段保持原值
 	in.LastUsageLogPrunedAt = cur.LastUsageLogPrunedAt
 	in.LastUsageLogPrunedCount = cur.LastUsageLogPrunedCount

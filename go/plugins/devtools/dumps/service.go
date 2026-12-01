@@ -50,22 +50,35 @@ type DiagnosticSamplingStatus struct {
 
 // DiagnosticDumpItem 转储条目元数据（对齐 .NET ProxyDiagnosticDumpItem）。
 type DiagnosticDumpItem struct {
-	FileName         string    `json:"fileName"`
-	FilePath         string    `json:"filePath"`
-	Category         string    `json:"category"` // failure | sample
-	Timestamp        time.Time `json:"timestamp"`
-	RouteName        string    `json:"routeName"`
-	SiteName         string    `json:"siteName"`
-	RequestModel     string    `json:"requestModel"`
-	AttemptedModel   string    `json:"attemptedModel"`
-	ClientProtocol   string    `json:"clientProtocol"`
-	UpstreamProtocol string    `json:"upstreamProtocol"`
-	ForwardingMode   string    `json:"forwardingMode"`
-	StatusCode       *int      `json:"statusCode"`
-	Success          bool      `json:"success"`
-	TotalDurationMs  int64     `json:"totalDurationMs"`
-	ErrorSummary     string    `json:"errorSummary"`
-	FileSizeBytes    int64     `json:"fileSizeBytes"`
+	FileName            string    `json:"fileName"`
+	FilePath            string    `json:"filePath"`
+	Category            string    `json:"category"` // failure | sample | unknown_item
+	Timestamp           time.Time `json:"timestamp"`
+	RouteName           string    `json:"routeName"`
+	SiteName            string    `json:"siteName"`
+	RequestModel        string    `json:"requestModel"`
+	AttemptedModel      string    `json:"attemptedModel"`
+	ClientProtocol      string    `json:"clientProtocol"`
+	UpstreamProtocol    string    `json:"upstreamProtocol"`
+	ForwardingMode      string    `json:"forwardingMode"`
+	ForwardingModeLabel string    `json:"forwardingModeLabel,omitempty"`
+	StatusCode          *int      `json:"statusCode"`
+	Success             bool      `json:"success"`
+	TotalDurationMs     int64     `json:"totalDurationMs"`
+	ErrorSummary        string    `json:"errorSummary"`
+	FileSizeBytes       int64     `json:"fileSizeBytes"`
+}
+
+// FormatForwardingMode 空值表示尚未决定转发方式（如网关校验拒绝），不得误标为兼容转换。
+func FormatForwardingMode(forwardingMode string) string {
+	switch strings.ToLower(strings.TrimSpace(forwardingMode)) {
+	case "direct":
+		return "直接透传 (direct)"
+	case "bridge":
+		return "兼容转换 (bridge)"
+	default:
+		return "未转发 (not forwarded)"
+	}
 }
 
 // DiagnosticRecordInput 一次请求落盘所需诊断上下文。
@@ -205,10 +218,24 @@ func (s *Service) DisableSampling() DiagnosticSamplingStatus {
 	return s.GetSamplingStatus()
 }
 
+func (s *Service) isDumpEnabled(ctx context.Context) bool {
+	if s.metadata == nil {
+		return true
+	}
+	rt, err := s.metadata.GetRuntimeSettings(ctx)
+	if err != nil || rt == nil {
+		return false
+	}
+	return rt.DeveloperFeaturesEnabled && rt.DeveloperFailureDumpEnabled
+}
+
 // Record 根据成功/失败态和采样窗口将诊断报文落盘。
 func (s *Service) Record(in DiagnosticRecordInput) {
 	now := s.nowUTC()
 	s.maybePeriodicPrune(now)
+	if !s.isDumpEnabled(context.Background()) {
+		return
+	}
 
 	isFail := !in.Success || in.StreamInterrupt || in.StatusCode >= 400
 	if !isFail {
@@ -234,7 +261,25 @@ func (s *Service) Record(in DiagnosticRecordInput) {
 		subDir = "failures"
 		limitPerDay = s.GetConfig().MaxFailuresPerDay
 	}
+	s.writeDump(now, category, subDir, "", limitPerDay, in)
+}
 
+// RecordUnknownItemAllowed 记录 Responses 未知条目家族放行遥测（策略=warn），写入 unknown-items/ 供下一版补白名单。
+// 复用失败转储的开关门控与按日限额策略；绝不记录错误类使用日志。
+func (s *Service) RecordUnknownItemAllowed(in DiagnosticRecordInput) {
+	now := s.nowUTC()
+	s.maybePeriodicPrune(now)
+	if !s.isDumpEnabled(context.Background()) {
+		return
+	}
+	in.Success = true
+	if in.StatusCode == 0 {
+		in.StatusCode = http.StatusOK
+	}
+	s.writeDump(now, "unknown_item", "unknown-items", "unknown_item_allowed", s.GetConfig().MaxFailuresPerDay, in)
+}
+
+func (s *Service) writeDump(now time.Time, category, subDir, dumpType string, limitPerDay int, in DiagnosticRecordInput) {
 	dayDir := now.Local().Format("2006-01-02")
 	targetDir := filepath.Join(s.logsDir, dayDir, subDir)
 	if err := os.MkdirAll(targetDir, 0o755); err != nil {
@@ -261,26 +306,31 @@ func (s *Service) Record(in DiagnosticRecordInput) {
 	fileName := fmt.Sprintf("%s_%s_%s.json", now.Format("150405"), category, shortID)
 	fullPath := filepath.Join(targetDir, fileName)
 
+	modeLabel := FormatForwardingMode(in.ForwardingMode)
 	dumpDoc := map[string]any{
-		"requestId":        in.RequestID,
-		"category":         category,
-		"timestamp":        now,
-		"routeName":        in.RouteName,
-		"siteName":         in.SiteName,
-		"targetBaseUrl":    in.TargetBaseURL,
-		"requestModel":     in.RequestModel,
-		"attemptedModel":   in.AttemptedModel,
-		"clientProtocol":   in.ClientProtocol,
-		"upstreamProtocol": in.UpstreamProtocol,
-		"forwardingMode":   in.ForwardingMode,
-		"statusCode":       in.StatusCode,
-		"success":          in.Success,
-		"totalDurationMs":  in.TotalDurationMs,
-		"errorMessage":     in.ErrorMessage,
-		"clientHeaders":    safeHeaders,
-		"rawRequestBody":   truncateBytes(in.RawRequestBody, maxBytes),
-		"preparedBody":     truncateBytes(in.PreparedBody, maxBytes),
-		"responseBody":     truncateBytes(in.ResponseBody, maxBytes),
+		"requestId":           in.RequestID,
+		"category":            category,
+		"timestamp":           now,
+		"routeName":           in.RouteName,
+		"siteName":            in.SiteName,
+		"targetBaseUrl":       in.TargetBaseURL,
+		"requestModel":        in.RequestModel,
+		"attemptedModel":      in.AttemptedModel,
+		"clientProtocol":      in.ClientProtocol,
+		"upstreamProtocol":    in.UpstreamProtocol,
+		"forwardingMode":      in.ForwardingMode,
+		"forwardingModeLabel": modeLabel,
+		"statusCode":          in.StatusCode,
+		"success":             in.Success,
+		"totalDurationMs":     in.TotalDurationMs,
+		"errorMessage":        in.ErrorMessage,
+		"clientHeaders":       safeHeaders,
+		"rawRequestBody":      truncateBytes(in.RawRequestBody, maxBytes),
+		"preparedBody":        truncateBytes(in.PreparedBody, maxBytes),
+		"responseBody":        truncateBytes(in.ResponseBody, maxBytes),
+	}
+	if dumpType != "" {
+		dumpDoc["dumpType"] = dumpType
 	}
 	b, err := json.MarshalIndent(dumpDoc, "", "  ")
 	if err != nil {
@@ -301,22 +351,23 @@ func (s *Service) Record(in DiagnosticRecordInput) {
 		errSum = errSum[:200]
 	}
 	item := DiagnosticDumpItem{
-		FileName:         fileName,
-		FilePath:         fullPath,
-		Category:         category,
-		Timestamp:        now,
-		RouteName:        in.RouteName,
-		SiteName:         in.SiteName,
-		RequestModel:     in.RequestModel,
-		AttemptedModel:   in.AttemptedModel,
-		ClientProtocol:   in.ClientProtocol,
-		UpstreamProtocol: in.UpstreamProtocol,
-		ForwardingMode:   in.ForwardingMode,
-		StatusCode:       scPtr,
-		Success:          in.Success,
-		TotalDurationMs:  in.TotalDurationMs,
-		ErrorSummary:     errSum,
-		FileSizeBytes:    int64(len(b)),
+		FileName:            fileName,
+		FilePath:            fullPath,
+		Category:            category,
+		Timestamp:           now,
+		RouteName:           in.RouteName,
+		SiteName:            in.SiteName,
+		RequestModel:        in.RequestModel,
+		AttemptedModel:      in.AttemptedModel,
+		ClientProtocol:      in.ClientProtocol,
+		UpstreamProtocol:    in.UpstreamProtocol,
+		ForwardingMode:      in.ForwardingMode,
+		ForwardingModeLabel: modeLabel,
+		StatusCode:          scPtr,
+		Success:             in.Success,
+		TotalDurationMs:     in.TotalDurationMs,
+		ErrorSummary:        errSum,
+		FileSizeBytes:       int64(len(b)),
 	}
 
 	s.mu.Lock()
@@ -412,7 +463,7 @@ func (s *Service) PruneOldDumps(retentionDays *int) int {
 		}
 		dayPath := filepath.Join(s.logsDir, ent.Name())
 		if dt.Before(cutoffDay) {
-			for _, sub := range []string{"failures", "samples"} {
+			for _, sub := range []string{"failures", "samples", "unknown-items"} {
 				sp := filepath.Join(dayPath, sub)
 				if files, err := filepath.Glob(filepath.Join(sp, "*.json")); err == nil {
 					deleted += len(files)
@@ -425,6 +476,7 @@ func (s *Service) PruneOldDumps(retentionDays *int) int {
 		} else {
 			deleted += pruneExcessFiles(filepath.Join(dayPath, "failures"), s.GetConfig().MaxFailuresPerDay)
 			deleted += pruneExcessFiles(filepath.Join(dayPath, "samples"), maxSamplesPerDayDir)
+			deleted += pruneExcessFiles(filepath.Join(dayPath, "unknown-items"), s.GetConfig().MaxFailuresPerDay)
 		}
 	}
 	return deleted
@@ -444,7 +496,7 @@ func (s *Service) ClearAllDumps() int {
 			continue
 		}
 		dayPath := filepath.Join(s.logsDir, ent.Name())
-		for _, sub := range []string{"failures", "samples"} {
+		for _, sub := range []string{"failures", "samples", "unknown-items"} {
 			sp := filepath.Join(dayPath, sub)
 			if files, err := filepath.Glob(filepath.Join(sp, "*.json")); err == nil {
 				deleted += len(files)
@@ -557,6 +609,20 @@ func (h *DumpHook) BeforeUpstreamSend(_ context.Context, hc *pluginsdk.HookConte
 		}
 		if v, ok := req.Values["upstreamProtocol"].(string); ok {
 			rec.UpstreamProtocol = v
+		}
+	}
+	return pluginsdk.DecisionContinue, nil
+}
+
+func (h *DumpHook) OnUpstreamResponseHead(_ context.Context, hc *pluginsdk.HookContext, _ int, _ http.Header) (pluginsdk.HookDecision, *pluginsdk.GatewayError) {
+	if hc == nil {
+		return pluginsdk.DecisionContinue, nil
+	}
+	if rec, ok := hc.Values[hookDumpsCtxKey].(*DiagnosticRecordInput); ok && rec != nil {
+		if raw, ok := hc.Values["devtools.trace.attempt"].(map[string]any); ok && raw != nil {
+			if fm, _ := raw["forwardingMode"].(string); fm != "" {
+				rec.ForwardingMode = fm
+			}
 		}
 	}
 	return pluginsdk.DecisionContinue, nil

@@ -231,6 +231,32 @@ func (s *Store) CompleteRequest(traceID, status string, statusCode int, errMsg, 
 	e.UpdatedAt = now
 }
 
+// SafeGatewayRejectionLabel 对齐 .NET TraceGatewayRejectionAsync 安全标签白名单，
+// 将未知代码归类为 "reference_rejected"，防止不受信外部错误字符串污染追踪摘要。
+func SafeGatewayRejectionLabel(category string) string {
+	switch category {
+	case "invalid_compaction", "invalid_reference_shape", "invalid_reference_context",
+		"unknown_reference", "reference_conflict", "reference_replay_required",
+		"reference_owner_mismatch", "reference_store_unavailable",
+		"unsupported_item_type_for_conversion":
+		return category
+	default:
+		return "reference_rejected"
+	}
+}
+
+// RecordGatewayRejection 登记一条网关前置校验拒绝记录（未进入任何上游路由尝试）。
+func (s *Store) RecordGatewayRejection(req TraceRequest, statusCode int, category, diagnostic string) string {
+	id := s.AddRequest(req)
+	label := SafeGatewayRejectionLabel(category)
+	msg := label
+	if strings.TrimSpace(diagnostic) != "" {
+		msg = label + ": " + diagnostic
+	}
+	s.CompleteRequest(id, "failed", statusCode, msg, "", "application/json", false, 0, 0, 0, 0)
+	return id
+}
+
 // List 返回全部活跃（未过期）调用追踪条目快照（最新在前）。
 func (s *Store) List() []TraceEntry {
 	now := s.now()

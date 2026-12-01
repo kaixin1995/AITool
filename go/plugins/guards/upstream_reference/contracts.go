@@ -37,6 +37,45 @@ type Restriction struct {
 	UpstreamNamespace string
 }
 
+// UnknownItemPolicy 对白名单外未知条目家族的处置策略（对齐 UpstreamUnknownItemPolicy）。
+type UnknownItemPolicy int
+
+const (
+	// PolicyReject 一律 400 拒绝（旧行为）。
+	PolicyReject UnknownItemPolicy = 0
+	// PolicyWarn 放行 + 消毒遥测 + 路由优先原生透传（默认）。
+	PolicyWarn UnknownItemPolicy = 1
+)
+
+// ParseUnknownItemPolicy 解析策略字符串（缺省/未知值按 Warn 处理，可用性优先）。
+func ParseUnknownItemPolicy(value string) UnknownItemPolicy {
+	if strings.EqualFold(strings.TrimSpace(value), "reject") {
+		return PolicyReject
+	}
+	return PolicyWarn
+}
+
+// UnknownItemFamily 脱敏后的未知条目家族形状（只含消毒标识标签，绝不记录值）。
+type UnknownItemFamily struct {
+	Type   string   `json:"type"`
+	Fields []string `json:"fields"`
+}
+
+// ReferenceResolution 引用解析完整结果（归属约束 + 放行的未知家族列表）。
+type ReferenceResolution struct {
+	Restriction     *Restriction
+	UnknownFamilies []UnknownItemFamily
+}
+
+// IDOwnership 单个引用 id 的跨 scope 归属探针结果（对齐 UpstreamReferenceIdOwnership）。
+type IDOwnership int
+
+const (
+	IDOwnershipUnknown      IDOwnership = 0
+	IDOwnershipOwnedByScope IDOwnership = 1
+	IDOwnershipOwnedByOther IDOwnership = 2
+)
+
 // Context 提交上下文（owner + 命名空间 + 可选代际校验 + 可选约束回验）。
 type Context struct {
 	ClientScope        string

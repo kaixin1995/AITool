@@ -38,7 +38,31 @@ type SystemRuntimeSettings struct {
 	CodexQuotaMaxCacheHours             int     `db:"CodexQuotaMaxCacheHours"         json:"oauthQuotaMaxCacheHours"`
 	CodexAutoDisableThresholdPercent    int     `db:"CodexAutoDisableThresholdPercent" json:"oauthAutoDisableThresholdPercent"`
 	CodexInspectionCacheEnabled         bool    `db:"CodexInspectionCacheEnabled"     json:"oauthInspectionCacheEnabled"`
+	ResponsesUnknownItemPolicy          *string `db:"ResponsesUnknownItemPolicy"      json:"responsesUnknownItemPolicy"`
 	DefaultAiTargetMappingId            *string `db:"DefaultAiTargetMappingId"       json:"defaultAiTargetMappingId"`
+}
+
+// EffectiveResponsesUnknownItemPolicy 返回有效的 Responses 未知条目家族策略（缺省/无法识别按 "warn" 处理）。
+func (s *SystemRuntimeSettings) EffectiveResponsesUnknownItemPolicy() string {
+	if s != nil && s.ResponsesUnknownItemPolicy != nil && *s.ResponsesUnknownItemPolicy == "reject" {
+		return "reject"
+	}
+	return "warn"
+}
+
+// NormalizeDefaults 填充可空兼容列的默认展示值（避免旧库 NULL 导致前端异常）。
+func (s *SystemRuntimeSettings) NormalizeDefaults() {
+	if s == nil {
+		return
+	}
+	eff := "warn"
+	if s.ResponsesUnknownItemPolicy != nil {
+		v := *s.ResponsesUnknownItemPolicy
+		if v == "reject" || v == "warn" {
+			eff = v
+		}
+	}
+	s.ResponsesUnknownItemPolicy = &eff
 }
 
 func (SystemRuntimeSettings) TableName() string { return "SystemRuntimeSettings" }

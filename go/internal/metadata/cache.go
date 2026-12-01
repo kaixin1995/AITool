@@ -198,6 +198,7 @@ func (c *Cache) GetRuntimeSettings(ctx context.Context) (*domain.SystemRuntimeSe
 		if !found {
 			return nil, fmt.Errorf("metadata: SystemRuntimeSettings 未初始化")
 		}
+		s.NormalizeDefaults()
 		c.mu.Lock()
 		c.settings = &s
 		c.ensureExpiryLocked()

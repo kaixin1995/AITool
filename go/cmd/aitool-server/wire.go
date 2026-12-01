@@ -103,6 +103,7 @@ func newGatewayWiring(
 		}
 	}
 
+	refGuard := upstream_reference.NewGuard(ownerStore)
 	headerAdapter := &proxywiring.HeaderProfilesAdapter{Catalog: catalog}
 	return &gatewayWiring{
 		dbDir:         dbDir,
@@ -113,8 +114,8 @@ func newGatewayWiring(
 		headerAdapter: headerAdapter,
 		sessionSvc:    sessionSvc,
 		sessionAdapt:  &proxywiring.SessionAdapter{Service: sessionSvc},
-		refGuard:      upstream_reference.NewGuard(ownerStore),
-		refAdapt:      &proxywiring.ReferenceAdapter{Guard: upstream_reference.NewGuard(ownerStore)},
+		refGuard:      refGuard,
+		refAdapt:      &proxywiring.ReferenceAdapter{Guard: refGuard},
 		backend:       backend,
 		metaCache:     metaCache,
 		circuits:      circuits,

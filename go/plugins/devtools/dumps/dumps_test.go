@@ -65,6 +65,29 @@ func TestDumpsRecordListReadPruneAndSampling(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &listEnv); err != nil || len(listEnv.Data) != 2 {
 		t.Fatalf("expected 2 dumps, got %s err=%v", w.Body.String(), err)
 	}
+	if listEnv.Data[0].ForwardingModeLabel != "未转发 (not forwarded)" {
+		t.Fatalf("empty forwardingMode must format as 未转发, got %q", listEnv.Data[0].ForwardingModeLabel)
+	}
+	if FormatForwardingMode("direct") != "直接透传 (direct)" || FormatForwardingMode("bridge") != "兼容转换 (bridge)" || FormatForwardingMode("") != "未转发 (not forwarded)" {
+		t.Fatalf("FormatForwardingMode mismatch")
+	}
+
+	// 4b. RecordUnknownItemAllowed writes to unknown-items with dumpType=unknown_item_allowed
+	p.Service().RecordUnknownItemAllowed(DiagnosticRecordInput{
+		RequestID:      "unk-3333",
+		RouteName:      "gateway unknown item",
+		RequestModel:   "gpt-5",
+		ClientProtocol: "Responses",
+		ErrorMessage:   "unknown_item_allowed: future_thing(id,output,type)",
+		RawRequestBody: `{"model":"gpt-5"}`,
+	})
+	list2 := p.Service().ListRecentDumps(10)
+	if len(list2) != 3 || list2[0].Category != "unknown_item" || !list2[0].Success {
+		t.Fatalf("expected unknown_item dump recorded, got %+v", list2)
+	}
+	if rawDump, ok := p.Service().ReadDumpContent(list2[0].FileName); !ok || !strings.Contains(rawDump, `"dumpType": "unknown_item_allowed"`) {
+		t.Fatalf("unknown_item dump file content mismatch: ok=%v body=%s", ok, rawDump)
+	}
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, AdminPrefix+"/diagnostic-dumps/"+listEnv.Data[0].FileName, nil))
 	if w.Code != 200 {
@@ -82,7 +105,7 @@ func TestDumpsRecordListReadPruneAndSampling(t *testing.T) {
 	}
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodDelete, AdminPrefix+"/diagnostic-dumps", nil))
-	if w.Code != 200 || !strings.Contains(w.Body.String(), `"deletedCount":2`) {
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"deletedCount":3`) {
 		t.Fatalf("clear dumps mismatch: %d %s", w.Code, w.Body.String())
 	}
 	if entries, _ := os.ReadDir(logsDir); len(entries) != 0 {

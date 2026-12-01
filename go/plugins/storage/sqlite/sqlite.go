@@ -108,8 +108,8 @@ func (b *Backend) InitializeDatabase(ctx context.Context) error {
  RouteQuotaOrderingEnabled, SessionAffinityEnabled, TieredRouteCooldownEnabled,
  StrictClientErrorFallbackEnabled, StreamHeadBufferEnabled,
  LastUsageLogPrunedCount, CodexFeaturesEnabled, CodexInspectionEnabled,
- CodexInspectionIntervalSeconds, CodexQuotaMaxCacheHours, CodexAutoDisableThresholdPercent, CodexInspectionCacheEnabled)
-SELECT 1, 60, 300, 1, 0, 60, 0, 1, 5, 2, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 120, 0, 0, 0, 0, 0, 0, 0, 0, 1800, 6, 95, 0
+ CodexInspectionIntervalSeconds, CodexQuotaMaxCacheHours, CodexAutoDisableThresholdPercent, CodexInspectionCacheEnabled, ResponsesUnknownItemPolicy)
+SELECT 1, 60, 300, 1, 0, 60, 0, 1, 5, 2, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 120, 0, 0, 0, 0, 0, 0, 0, 0, 1800, 6, 95, 0, 'warn'
 WHERE NOT EXISTS (SELECT 1 FROM SystemRuntimeSettings WHERE Id = 1)`); err != nil {
 		return fmt.Errorf("sqlite: 运行时设置种子失败: %w", err)
 	}

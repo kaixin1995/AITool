@@ -3,6 +3,7 @@ package inbound
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -82,20 +83,31 @@ func (p *ResponsesPlugin) handleResponsesCore(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	// G5.3：必须在任何剥离或本地压缩展开之前从原始字节解析上游引用归属。
+	// G5.3：必须在任何剥离或本地压缩展开之前从原始字节解析上游引用归属，并按策略处置未知条目家族。
+	rt := pipe.loadRuntimeSettings(r.Context())
+	unknownItemPolicy := ParseUnknownItemPolicy(rt.EffectiveResponsesUnknownItemPolicy())
 	var restriction *ReferenceRestriction
+	var unknownFamilies []UnknownItemFamily
 	if pipe.d.RefGuard != nil {
-		var refErr *ReferenceGuardError
-		restriction, refErr = pipe.d.RefGuard.ResolveRequest(r.Context(), ak.Id, rawBody)
+		res, refErr := pipe.d.RefGuard.ResolveRequestDetailed(r.Context(), ak.Id, rawBody, unknownItemPolicy)
 		if refErr != nil {
+			safeCode := SafeReferenceCode(refErr.Code)
+			pipe.recordGatewayRejection(r.Context(), r, newUUIDv7String(), "Responses", modelName, rawBody, refErr.HTTPStatus(), safeCode, refErr.Diagnostic)
 			writeJSON(w, refErr.HTTPStatus(), map[string]any{
 				"error": map[string]any{
 					"type":    "invalid_request_error",
-					"code":    refErr.Code,
+					"code":    safeCode,
 					"message": refErr.Message,
 				},
 			})
 			return
+		}
+		restriction = res.Restriction
+		unknownFamilies = res.UnknownFamilies
+		if len(unknownFamilies) > 0 {
+			slog.Warn("Responses unknown item families admitted (policy=warn)",
+				"model", modelName, "compact", isCompact, "families", FormatUnknownFamilies(unknownFamilies))
+			pipe.recordUnknownItemsAdmitted(r.Context(), r, newUUIDv7String(), "Responses", modelName, rawBody, unknownFamilies)
 		}
 	}
 
@@ -119,6 +131,7 @@ func (p *ResponsesPlugin) handleResponsesCore(w http.ResponseWriter, r *http.Req
 		IsCompact:       isCompact,
 		HasCompactTrig:  hasCompactTrig,
 		Restriction:     restriction,
+		UnknownFamilies: unknownFamilies,
 		IncomingHeaders: r.Header,
 	})
 }

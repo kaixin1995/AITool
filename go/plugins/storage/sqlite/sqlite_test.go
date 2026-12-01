@@ -101,6 +101,11 @@ func TestInitializeDatabaseOnLegacyDotnetDB(t *testing.T) {
 	if _, err := b.reader.Query(`SELECT Id, Enabled FROM PluginStates LIMIT 1`); err != nil {
 		t.Fatalf("PluginStates 未创建: %v", err)
 	}
+	// 老库自动补齐 ResponsesUnknownItemPolicy 列且可空扫描兼容
+	var policyPtr *string
+	if err := b.reader.QueryRow(`SELECT ResponsesUnknownItemPolicy FROM SystemRuntimeSettings WHERE Id=1`).Scan(&policyPtr); err != nil {
+		t.Fatalf("ResponsesUnknownItemPolicy 老库补列缺失或扫描失败: %v", err)
+	}
 	// 明文密钥清洗
 	var postPlain int
 	if err := b.reader.QueryRow(`SELECT COUNT(*) FROM ProxyAccessKeys WHERE PlainKey <> ''`).Scan(&postPlain); err != nil {

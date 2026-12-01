@@ -116,6 +116,8 @@ func main() {
 	srv := &web.Server{Kernel: k, WWWRoot: resolvePath(*wwwroot), InFlight: gauge}
 	if web.WWWRootExists(srv.WWWRoot) {
 		logger.Info("宿主: SPA 静态资源已挂载", "wwwroot", srv.WWWRoot)
+	} else if web.HasEmbeddedFrontend() {
+		logger.Info("宿主: 已启用内嵌前端静态资源 (embed_frontend)")
 	} else {
 		logger.Warn("宿主: 未找到 wwwroot/index.html，仅提供 API", "wwwroot", srv.WWWRoot)
 	}

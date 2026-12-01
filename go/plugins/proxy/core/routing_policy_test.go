@@ -69,6 +69,7 @@ func TestTieredCooldownAndStrictFallback(t *testing.T) {
 
 	clk := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	circuits := NewCircuitStore(0, 0)
+	circuits.Now = func() time.Time { return clk }
 	policy := NewCandidatePolicy(b.Reader(), circuits, nil)
 	policy.Now = func() time.Time { return clk }
 

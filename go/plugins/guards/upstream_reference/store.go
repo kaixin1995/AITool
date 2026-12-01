@@ -137,6 +137,47 @@ func (s *OwnerStore) Resolve(ctx stdctx.Context, clientScope string, references 
 	return result, nil
 }
 
+// ProbeOwnership 非抛式跨 scope 单 id 归属探针（用于 PolicyWarn 未知家族宽容准入）。
+// 故意跨 clientScope 查询：识别 id 是否已被其他访问密钥占用（走私信号）；存储异常退化为 Unknown（可用性优先）。
+func (s *OwnerStore) ProbeOwnership(ctx stdctx.Context, clientScope string, reference Lookup) (IDOwnership, error) {
+	if err := ctx.Err(); err != nil {
+		return IDOwnershipUnknown, err
+	}
+	if err := validateScope(clientScope); err != nil {
+		return IDOwnershipUnknown, err
+	}
+	if err := validateLookups([]Lookup{reference}); err != nil {
+		return IDOwnershipUnknown, err
+	}
+	var rowScope string
+	var isNative bool
+	var exposureStatus int
+	var expiresAt int64
+	var isConflict bool
+	err := s.Reader.QueryRowContext(ctx,
+		`SELECT ClientScope, IsNative, ExposureStatus, ExpiresAtUtcTicks, IsConflict
+		 FROM UpstreamReferenceOwners WHERE Kind=? AND LookupDigest=? LIMIT 1`,
+		reference.Kind, reference.Digest).Scan(&rowScope, &isNative, &exposureStatus, &expiresAt, &isConflict)
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return IDOwnershipUnknown, ctxErr
+		}
+		return IDOwnershipUnknown, nil
+	}
+	now := utcTicksOf(s.Now())
+	if expiresAt <= now || !isNative || exposureStatus != ExposureCommittedForExposure {
+		return IDOwnershipUnknown, nil
+	}
+	// 粘滞冲突对所有 scope 污染：硬拒绝。
+	if isConflict {
+		return IDOwnershipOwnedByOther, nil
+	}
+	if rowScope == clientScope {
+		return IDOwnershipOwnedByScope, nil
+	}
+	return IDOwnershipOwnedByOther, nil
+}
+
 // Commit 提交归属：首语句必为写；代际校验（轮换即冲突）；
 // 每 1 分钟一次有界过期清扫；同 owner 不续期；冲突粘墓碑后事务外抛出。
 func (s *OwnerStore) Commit(ctx stdctx.Context, ownerCtx Context, references []Lookup, native bool) error {

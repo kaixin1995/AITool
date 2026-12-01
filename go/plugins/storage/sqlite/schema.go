@@ -365,6 +365,7 @@ Primary key("ClientScope","Kind","LookupDigest"))`,
 "CodexQuotaMaxCacheHours" integer NOT NULL,
 "CodexAutoDisableThresholdPercent" integer NOT NULL,
 "CodexInspectionCacheEnabled" bit NOT NULL,
+"ResponsesUnknownItemPolicy" varchar(32) NULL,
 "DefaultAiTargetMappingId" uniqueidentifier NULL)`,
 	`CREATE TABLE IF NOT EXISTS "QuotaRecheckSchedules"(
 "ProviderKey" varchar(100) NOT NULL,

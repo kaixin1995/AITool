@@ -3,7 +3,9 @@ package inbound
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/coder/websocket"
@@ -51,21 +53,39 @@ func (p *ResponsesPlugin) handleResponsesWebSocket(w http.ResponseWriter, r *htt
 			continue
 		}
 
-		// 验证上一轮已完成 id 的本地上下文重放约束 + 引用守卫校验
+		// 验证上一轮已完成 id 的本地上下文重放约束 + 引用守卫与未知条目家族策略校验
 		var rawRoot map[string]any
 		if json.Unmarshal(data, &rawRoot) != nil || rawRoot == nil {
 			_ = writeWSErrorFrame(ctx, conn, http.StatusBadRequest, "Invalid JSON request.")
 			continue
 		}
 
+		rt := pipe.loadRuntimeSettings(ctx)
+		wsUnknownPolicy := ParseUnknownItemPolicy(rt.EffectiveResponsesUnknownItemPolicy())
+		prevID := strings.TrimSpace(stringValue(rawRoot["previous_response_id"]))
+		exactReplay := prevID != "" && state.HasFullTranscript &&
+			prevID == state.LastCompletedRespID && state.LastCompletedOwner != nil
+
 		var restriction *ReferenceRestriction
+		var unknownFamilies []UnknownItemFamily
 		if pipe.d.RefGuard != nil {
-			var refErr *ReferenceGuardError
-			restriction, refErr = pipe.d.RefGuard.ResolveRequest(ctx, ak.Id, data)
+			res, refErr := pipe.d.RefGuard.ResolveRequestDetailed(ctx, ak.Id, data, wsUnknownPolicy)
+			if refErr != nil && exactReplay && refErr.Code == "reference_replay_required" {
+				var stripped map[string]any
+				if json.Unmarshal(data, &stripped) == nil && stripped != nil {
+					delete(stripped, "previous_response_id")
+					if sb, serr := json.Marshal(stripped); serr == nil {
+						res, refErr = pipe.d.RefGuard.ResolveRequestDetailed(ctx, ak.Id, sb, wsUnknownPolicy)
+					}
+				}
+			}
 			if refErr != nil {
+				pipe.recordGatewayRejection(ctx, r, newUUIDv7String(), "ResponsesWebSocket", stringValue(rawRoot["model"]), data, refErr.HTTPStatus(), SafeReferenceCode(refErr.Code), refErr.Diagnostic)
 				_ = writeWSErrorFrame(ctx, conn, refErr.HTTPStatus(), refErr.Error())
 				continue
 			}
+			restriction = res.Restriction
+			unknownFamilies = append([]UnknownItemFamily(nil), res.UnknownFamilies...)
 		}
 
 		lastReq := ""
@@ -73,16 +93,45 @@ func (p *ResponsesPlugin) handleResponsesWebSocket(w http.ResponseWriter, r *htt
 		if state.HasFullTranscript {
 			lastReq = state.LastRequestJSON
 			lastOut = state.LastResponseOutput
-			if prevID := strings.TrimSpace(stringValue(rawRoot["previous_response_id"])); prevID != "" &&
-				prevID == state.LastCompletedRespID && restriction == nil && state.LastCompletedOwner != nil {
+			if exactReplay && restriction == nil {
 				restriction = state.LastCompletedOwner
 			}
+		}
+
+		if len(unknownFamilies) > 0 {
+			slog.Warn("Responses WebSocket unknown item families admitted (policy=warn)",
+				"model", stringValue(rawRoot["model"]), "families", FormatUnknownFamilies(unknownFamilies))
+			pipe.recordUnknownItemsAdmitted(ctx, r, newUUIDv7String(), "ResponsesWebSocket", stringValue(rawRoot["model"]), data, unknownFamilies)
 		}
 
 		normalizedReq, normErr := normalizeResponsesWebSocketRequest(data, lastReq, lastOut)
 		if normErr != "" {
 			_ = writeWSErrorFrame(ctx, conn, http.StatusBadRequest, normErr)
 			continue
+		}
+
+		// 合并后的完整历史也必须接受引用守卫与未知家族策略复检（防止 append 引入跨域或新未知家族未引导）。
+		if pipe.d.RefGuard != nil {
+			mergedRes, mergedErr := pipe.d.RefGuard.ResolveRequestDetailed(ctx, ak.Id, normalizedReq, wsUnknownPolicy)
+			if mergedErr != nil {
+				pipe.recordGatewayRejection(ctx, r, newUUIDv7String(), "ResponsesWebSocket", stringValue(rawRoot["model"]), normalizedReq, mergedErr.HTTPStatus(), SafeReferenceCode(mergedErr.Code), mergedErr.Diagnostic)
+				_ = writeWSErrorFrame(ctx, conn, mergedErr.HTTPStatus(), mergedErr.Error())
+				continue
+			}
+			if restriction != nil && mergedRes.Restriction != nil && *restriction != *mergedRes.Restriction {
+				refErr := &ReferenceGuardError{Code: "reference_owner_mismatch", Message: "The request references different upstream owners or namespaces."}
+				pipe.recordGatewayRejection(ctx, r, newUUIDv7String(), "ResponsesWebSocket", stringValue(rawRoot["model"]), normalizedReq, refErr.HTTPStatus(), refErr.Code, "")
+				_ = writeWSErrorFrame(ctx, conn, refErr.HTTPStatus(), refErr.Error())
+				continue
+			}
+			if restriction == nil {
+				restriction = mergedRes.Restriction
+			}
+			for _, f := range mergedRes.UnknownFamilies {
+				if !containsUnknownFamily(unknownFamilies, f) {
+					unknownFamilies = append(unknownFamilies, f)
+				}
+			}
 		}
 
 		var normRoot map[string]any
@@ -117,6 +166,7 @@ func (p *ResponsesPlugin) handleResponsesWebSocket(w http.ResponseWriter, r *htt
 			HasCompactTrig:  compactTrig,
 			SessionSeed:     state.ConnectionSeed,
 			Restriction:     restriction,
+			UnknownFamilies: unknownFamilies,
 			IncomingHeaders: r.Header,
 			EmitWSFrame: func(payload string) error {
 				for _, frame := range extractWSSendFrames(payload) {
@@ -314,4 +364,13 @@ func hasCompleteLocalTranscript(normalized []byte) bool {
 		return false
 	}
 	return true
+}
+
+func containsUnknownFamily(list []UnknownItemFamily, f UnknownItemFamily) bool {
+	for _, x := range list {
+		if x.Type == f.Type && slices.Equal(x.Fields, f.Fields) {
+			return true
+		}
+	}
+	return false
 }

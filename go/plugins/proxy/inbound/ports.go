@@ -3,6 +3,7 @@ package inbound
 import (
 	"context"
 	"net/http"
+	"strings"
 
 	"github.com/kaixin1995/AITool/go/internal/domain"
 	"github.com/kaixin1995/AITool/go/internal/metadata"
@@ -66,11 +67,70 @@ func (e *ReferenceGuardError) HTTPStatus() int {
 	return http.StatusBadRequest
 }
 
+// UnknownItemPolicy 对白名单外未知条目家族的处置策略（对齐 UpstreamUnknownItemPolicy）。
+type UnknownItemPolicy int
+
+const (
+	UnknownItemPolicyReject UnknownItemPolicy = 0
+	UnknownItemPolicyWarn   UnknownItemPolicy = 1
+)
+
+// ParseUnknownItemPolicy 解析未知条目家族策略（缺省或无法识别均按 Warn 处理）。
+func ParseUnknownItemPolicy(value string) UnknownItemPolicy {
+	if strings.EqualFold(strings.TrimSpace(value), "reject") {
+		return UnknownItemPolicyReject
+	}
+	return UnknownItemPolicyWarn
+}
+
+// UnknownItemFamily 脱敏后的未知条目家族标签（不含客户端值）。
+type UnknownItemFamily struct {
+	Type   string
+	Fields []string
+}
+
+// ReferenceResolution 引用解析完整结果。
+type ReferenceResolution struct {
+	Restriction     *ReferenceRestriction
+	UnknownFamilies []UnknownItemFamily
+}
+
+// FormatUnknownFamilies 格式化未知家族摘要（只含消毒标签，仅用于日志/错误摘要）。
+func FormatUnknownFamilies(families []UnknownItemFamily) string {
+	if len(families) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(families))
+	for _, f := range families {
+		parts = append(parts, f.Type+"("+strings.Join(f.Fields, ",")+")")
+	}
+	return strings.Join(parts, ";")
+}
+
+// SafeReferenceCode 对齐 .NET SafeReferenceCode，确保对外 error.code 仅来自受控白名单。
+func SafeReferenceCode(code string) string {
+	switch code {
+	case "invalid_reference_shape", "invalid_reference_context", "unknown_reference",
+		"reference_conflict", "reference_replay_required", "reference_owner_mismatch",
+		"reference_store_unavailable", "unsupported_item_type_for_conversion":
+		return code
+	default:
+		return "reference_rejected"
+	}
+}
+
 // ReferenceGuard Responses 引用归属守卫端口（G5.3 解耦端口）。
 type ReferenceGuard interface {
 	ResolveRequest(ctx context.Context, clientScope string, rawBody []byte) (*ReferenceRestriction, *ReferenceGuardError)
+	ResolveRequestDetailed(ctx context.Context, clientScope string, rawBody []byte, policy UnknownItemPolicy) (ReferenceResolution, *ReferenceGuardError)
 	CommitOutput(ctx context.Context, commitCtx ReferenceCommitContext, bodyOrEventJSON string, native bool) *ReferenceGuardError
 	Namespace(protocol, origin string) string
+}
+
+// GatewayDiagHook 可选网关前置诊断端口（用于未知家族放行遥测转储及前置拒绝追踪；避免入站直接依赖 devtools/*）。
+type GatewayDiagHook interface {
+	OnUnknownItemsAdmitted(ctx context.Context, reqID, clientProto, source, reqPath, modelName string, headers http.Header, rawBody []byte, remoteAddr string, families []UnknownItemFamily)
+	OnGatewayRejected(ctx context.Context, reqID, clientProto, source, reqPath, modelName string, headers http.Header, rawBody []byte, remoteAddr string, statusCode int, category, diagnostic string)
 }
 
 // OAuthLease 发送边界凭据租约（含 401 刷新、401 吊销、403 禁用回调）。

@@ -10,12 +10,34 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"slices"
+	"sort"
 	"strings"
 	"unicode/utf8"
 )
 
-const maxIdentifierBytes = 8192
-const maxCompactionBytes = 16 * 1024 * 1024
+const (
+	maxIdentifierBytes = 8192
+	maxCompactionBytes = 16 * 1024 * 1024
+	maxUnknownFamilies = 8
+	maxLabelLength     = 64
+)
+
+// knownInlineItemTypes 具备显式载荷白名单的内联历史条目家族；除此之外视为未知家族。
+var knownInlineItemTypes = map[string]bool{
+	"message": true, "function_call": true, "function_call_output": true,
+	"custom_tool_call": true, "custom_tool_call_output": true,
+	"local_shell_call": true, "local_shell_call_output": true,
+	"shell_call": true, "shell_call_output": true,
+	"apply_patch_call": true, "apply_patch_call_output": true,
+	"reasoning": true, "compaction": true, "compaction_summary": true,
+	"web_search_call": true, "file_search_call": true,
+	"code_interpreter_call": true, "image_generation_call": true,
+	"mcp_call": true, "mcp_list_tools": true,
+	"mcp_approval_request": true, "mcp_approval_response": true,
+	"computer_call": true, "computer_call_output": true,
+	"additional_tools": true, "tool_search_call": true, "tool_search_output": true,
+}
 
 // Guard 引用守卫。
 type Guard struct {
@@ -25,21 +47,35 @@ type Guard struct {
 // NewGuard 创建守卫。
 func NewGuard(store *OwnerStore) *Guard { return &Guard{Store: store} }
 
-// ResolveRequest 请求侧解析（剥离前提取引用，返回上游约束；无引用返回 nil）。
+// ResolveRequest 请求侧解析（严格 Reject 策略；兼容旧调用方）。
 func (g *Guard) ResolveRequest(ctx context.Context, clientScope, originalRawJSON string) (*Restriction, error) {
-	if err := validateScope(clientScope); err != nil {
-		return nil, err
-	}
-	root, err := parseStrict(originalRawJSON)
+	res, err := g.ResolveRequestDetailed(ctx, clientScope, originalRawJSON, PolicyReject)
 	if err != nil {
 		return nil, err
 	}
+	return res.Restriction, nil
+}
+
+// ResolveRequestDetailed 带未知家族策略的请求侧引用解析。
+// Reject 保持全白名单闭失败；Warn 对未知家族执行跨 scope id 探针（命中他方立即硬拒，否则放行并输出消毒遥测标签）。
+func (g *Guard) ResolveRequestDetailed(ctx context.Context, clientScope, originalRawJSON string, policy UnknownItemPolicy) (ReferenceResolution, error) {
+	if err := ctx.Err(); err != nil {
+		return ReferenceResolution{}, err
+	}
+	if err := validateScope(clientScope); err != nil {
+		return ReferenceResolution{}, err
+	}
+	root, err := parseStrict(originalRawJSON)
+	if err != nil {
+		return ReferenceResolution{}, err
+	}
 	seen := map[Lookup]bool{}
+	var unknownFamilies []UnknownItemFamily
 	if previous := root["previous_response_id"]; previous != nil {
 		if _, isNull := previous.(jsonNull); isNull {
 			// null 跳过
 		} else if err := addReference(seen, KindResponse, valueString(previous)); err != nil {
-			return nil, invalidRef("previous_response_id: invalid identifier")
+			return ReferenceResolution{}, invalidRef("previous_response_id: invalid identifier")
 		}
 	}
 	if conversation := root["conversation"]; conversation != nil {
@@ -47,62 +83,66 @@ func (g *Guard) ResolveRequest(ctx context.Context, clientScope, originalRawJSON
 			if convObj, isObj := conversation.(map[string]any); isObj {
 				for key := range convObj {
 					if key != "id" {
-						return nil, invalidRef("conversation: unsupported fields")
+						return ReferenceResolution{}, invalidRef("conversation: unsupported fields")
 					}
 				}
 			}
 			if err := addConversation(seen, conversation); err != nil {
-				return nil, invalidRef("conversation: invalid identifier")
+				return ReferenceResolution{}, invalidRef("conversation: invalid identifier")
 			}
 		}
 	}
 	if _, has := root["item_reference"]; has {
-		return nil, invalidRef("root: item_reference is unsupported")
+		return ReferenceResolution{}, invalidRef("root: item_reference is unsupported")
 	}
 	if input, has := root["input"]; has {
 		switch t := input.(type) {
 		case []any:
 			for itemIndex, itemNode := range t {
 				if err := ctx.Err(); err != nil {
-					return nil, err
+					return ReferenceResolution{}, err
 				}
 				item, isObj := itemNode.(map[string]any)
 				if !isObj {
-					return nil, invalidRef(fmt.Sprintf("input[%d]: expected object", itemIndex))
+					return ReferenceResolution{}, invalidRef(fmt.Sprintf("input[%d]: expected object", itemIndex))
 				}
-				hasType := item["type"] != nil
-				hasID := item["id"] != nil
-				typeStr := ""
-				if s, isStr := item["type"].(string); isStr {
-					typeStr = s
-					hasType = true
-				} else if item["type"] != nil {
-					hasType = true
-				}
-				isReference := (hasType && typeStr == "item_reference") || (!hasType && hasID)
+				idVal, hasID := item["id"]
+				typeVal, hasType := item["type"]
+				typeStr, typeIsStr := typeVal.(string)
+				isReference := (hasType && typeIsStr && typeStr == "item_reference") || (!hasType && hasID)
 				if isReference {
 					// 无 type 的 id 对象绝不能绕过归属检查。
 					for key := range item {
 						if key != "type" && key != "id" {
-							return nil, invalidRef(fmt.Sprintf("input[%d]: invalid reference fields", itemIndex))
+							return ReferenceResolution{}, invalidRef(fmt.Sprintf("input[%d]: invalid reference fields", itemIndex))
 						}
 					}
 					if !hasID {
-						return nil, invalidRef(fmt.Sprintf("input[%d]: invalid_reference_item", itemIndex))
+						return ReferenceResolution{}, invalidRef(fmt.Sprintf("input[%d]: invalid_reference_item", itemIndex))
 					}
-					if err := addReference(seen, KindItem, valueString(item["id"])); err != nil {
-						return nil, invalidRef(fmt.Sprintf("input[%d]: invalid_reference_item", itemIndex))
+					if err := addReference(seen, KindItem, valueString(idVal)); err != nil {
+						return ReferenceResolution{}, invalidRef(fmt.Sprintf("input[%d]: invalid_reference_item", itemIndex))
 					}
 				} else {
-					if hasID && (!hasType || !isExplicitInlineItem(item, typeStr)) {
-						return nil, invalidRef(fmt.Sprintf("input[%d]: invalid_inline_item", itemIndex))
+					knownFamily := typeIsStr && knownInlineItemTypes[typeStr]
+					// 已知家族载荷失败就是引用走私形状：任何策略都必须闭失败。
+					if hasID && (!typeIsStr || (knownFamily && !isExplicitInlineItem(item, typeStr))) {
+						return ReferenceResolution{}, invalidRef(fmt.Sprintf("input[%d]: invalid_inline_item", itemIndex))
+					}
+					if hasID && typeIsStr && !knownFamily {
+						if policy == PolicyReject {
+							return ReferenceResolution{}, invalidRef(fmt.Sprintf("input[%d]: invalid_inline_item", itemIndex))
+						}
+						if err := g.admitUnknownFamily(ctx, itemIndex, item, typeStr, idVal, clientScope, &unknownFamilies); err != nil {
+							return ReferenceResolution{}, err
+						}
 					}
 					if err := collectCompaction(item, seen); err != nil {
-						return nil, invalidRef(fmt.Sprintf("input[%d]: invalid_inline_item", itemIndex))
+						return ReferenceResolution{}, invalidRef(fmt.Sprintf("input[%d]: invalid_inline_item", itemIndex))
 					}
-					allowToolSchemaKeys := typeStr == "additional_tools" || typeStr == "tool_search_output"
+					allowToolSchemaKeys := typeIsStr && (typeStr == "additional_tools" || typeStr == "tool_search_output")
 					if err := rejectNestedReferences(item, allowToolSchemaKeys, 0); err != nil {
-						return nil, err
+						return ReferenceResolution{}, err
 					}
 				}
 			}
@@ -111,14 +151,91 @@ func (g *Guard) ResolveRequest(ctx context.Context, clientScope, originalRawJSON
 		case nil:
 			// null input 无引用。
 		default:
-			return nil, invalidRef("input: unsupported kind")
+			return ReferenceResolution{}, invalidRef("input: unsupported kind")
 		}
 	}
 	lookups := make([]Lookup, 0, len(seen))
 	for ref := range seen {
 		lookups = append(lookups, ref)
 	}
-	return g.Store.Resolve(ctx, clientScope, lookups)
+	rest, err := g.Store.Resolve(ctx, clientScope, lookups)
+	if err != nil {
+		return ReferenceResolution{}, err
+	}
+	return ReferenceResolution{Restriction: rest, UnknownFamilies: unknownFamilies}, nil
+}
+
+// admitUnknownFamily 收集脱敏后的未知条目家族形状，并对携带 id 做跨 scope 归属探针（命中他方则硬拒）。
+func (g *Guard) admitUnknownFamily(ctx context.Context, itemIndex int, item map[string]any, itemType string, idVal any, clientScope string, unknownFamilies *[]UnknownItemFamily) error {
+	fieldSet := make(map[string]struct{}, len(item))
+	for k := range item {
+		fieldSet[sanitizeLabel(k)] = struct{}{}
+	}
+	fields := make([]string, 0, len(fieldSet))
+	for f := range fieldSet {
+		fields = append(fields, f)
+	}
+	sort.Strings(fields)
+	if len(fields) > 8 {
+		fields = fields[:8]
+	}
+	family := UnknownItemFamily{
+		Type:   sanitizeLabel(itemType),
+		Fields: fields,
+	}
+	if len(*unknownFamilies) < maxUnknownFamilies {
+		dup := false
+		for _, existing := range *unknownFamilies {
+			if existing.Type == family.Type && slices.Equal(existing.Fields, family.Fields) {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			*unknownFamilies = append(*unknownFamilies, family)
+		}
+	}
+	idStr, isStr := idVal.(string)
+	if !isStr || strings.TrimSpace(idStr) == "" || !utf8.ValidString(idStr) {
+		return nil
+	}
+	rawBytes := []byte(idStr)
+	defer clear(rawBytes)
+	if len(rawBytes) > maxIdentifierBytes {
+		return nil
+	}
+	sum := sha256.Sum256(rawBytes)
+	digest := hex.EncodeToString(sum[:])
+	own, err := g.Store.ProbeOwnership(ctx, clientScope, Lookup{Kind: KindItem, Digest: digest})
+	if err != nil {
+		return err
+	}
+	if own == IDOwnershipOwnedByOther {
+		return &ReferenceError{
+			Code:       "reference_owner_mismatch",
+			Message:    "The request item belongs to a different upstream owner.",
+			Diagnostic: fmt.Sprintf("input[%d]: type=%s; reason=unknown_family_foreign_id", itemIndex, family.Type),
+		}
+	}
+	return nil
+}
+
+// sanitizeLabel 保守协议标识符字符集过滤（^[a-z][a-zA-Z0-9_.]{0,63}$），不匹配折叠为 "unknown"。
+func sanitizeLabel(value string) string {
+	if value == "" || len(value) > maxLabelLength {
+		return "unknown"
+	}
+	if value[0] < 'a' || value[0] > 'z' {
+		return "unknown"
+	}
+	for i := 1; i < len(value); i++ {
+		c := value[i]
+		isAlphaNum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+		if !isAlphaNum && c != '_' && c != '.' {
+			return "unknown"
+		}
+	}
+	return value
 }
 
 // CommitOutput 输出侧提交（协议响应根/生命周期事件/输出项事件三类形状）。
@@ -316,8 +433,10 @@ func isExplicitInlineItem(item map[string]any, typ string) bool {
 			optionalString(item, "namespace", false) && hasString(item, "call_id", false) &&
 			hasString(item, "name", false) && hasString(item, "arguments", true)
 	case "function_call_output":
-		return hasOnly(item, "type", "id", "call_id", "output", "status") &&
-			hasString(item, "call_id", false) && hasTextOrContent(item, "output")
+		// Codex 0.171 alpha namespace 工具用 name (+namespace) 关联输出，不再携带 call_id。
+		return hasOnly(item, "type", "id", "call_id", "name", "namespace", "output", "status") &&
+			(hasString(item, "call_id", false) || (hasString(item, "name", false) && optionalString(item, "namespace", false))) &&
+			hasTextOrContent(item, "output")
 	case "custom_tool_call":
 		return hasOnly(item, "type", "id", "call_id", "name", "namespace", "input", "status") &&
 			optionalString(item, "namespace", false) && hasString(item, "call_id", false) &&

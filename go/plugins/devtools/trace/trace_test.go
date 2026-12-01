@@ -119,4 +119,20 @@ func TestTraceStoreCapRedactSummarizeAndAPI(t *testing.T) {
 	if w.Code != 200 {
 		t.Fatalf("reset-all failed: %d", w.Code)
 	}
+
+	// 4. Gateway rejection trace label whitelist includes unsupported_item_type_for_conversion
+	id := store.RecordGatewayRejection(TraceRequest{
+		RequestID:    "rej-1",
+		Source:       "proxy",
+		ProtocolType: "Responses",
+		RequestPath:  "/v1/responses",
+		RequestModel: "gpt-5",
+	}, 400, "unsupported_item_type_for_conversion", "item_type=future_thing")
+	got, ok := store.Get(id)
+	if !ok || got.Status != "failed" || got.StatusCode != 400 || got.ErrorMessage != "unsupported_item_type_for_conversion: item_type=future_thing" {
+		t.Fatalf("gateway rejection trace mismatch: ok=%v entry=%+v", ok, got)
+	}
+	if SafeGatewayRejectionLabel("random_user_text") != "reference_rejected" {
+		t.Fatalf("unknown rejection label must normalize to reference_rejected")
+	}
 }

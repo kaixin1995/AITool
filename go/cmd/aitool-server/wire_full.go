@@ -210,7 +210,100 @@ func (w *gatewayWiring) wireInboundDeps(d inbound.Deps, codexP *codex.Plugin, go
 		},
 		GoogleDisabler: googleP.Refresher().Disable,
 	}
+	d.GatewayDiag = w.gatewayDiagHook()
 	return d
+}
+
+type fullGatewayDiagHook struct {
+	w *gatewayWiring
+}
+
+func (w *gatewayWiring) gatewayDiagHook() inbound.GatewayDiagHook {
+	return &fullGatewayDiagHook{w: w}
+}
+
+func (h *fullGatewayDiagHook) runtimeSettings(ctx context.Context) (traceEnabled, dumpEnabled bool) {
+	if h.w == nil || h.w.metaCache == nil {
+		return false, false
+	}
+	rt, err := h.w.metaCache.GetRuntimeSettings(ctx)
+	if err != nil || rt == nil {
+		return false, false
+	}
+	return rt.DeveloperFeaturesEnabled && rt.DeveloperTraceEnabled,
+		rt.DeveloperFeaturesEnabled && rt.DeveloperFailureDumpEnabled
+}
+
+func flattenDiagHeaders(hdr http.Header) map[string]string {
+	out := make(map[string]string, len(hdr))
+	for k, vs := range hdr {
+		if len(vs) > 0 {
+			out[k] = strings.Join(vs, ", ")
+		}
+	}
+	return out
+}
+
+func (h *fullGatewayDiagHook) OnUnknownItemsAdmitted(ctx context.Context, reqID, clientProto, source, reqPath, modelName string, headers http.Header, rawBody []byte, remoteAddr string, families []inbound.UnknownItemFamily) {
+	_, dumpOn := h.runtimeSettings(ctx)
+	if !dumpOn || h.w.dumpsPlugin == nil || h.w.dumpsPlugin.Service() == nil {
+		return
+	}
+	h.w.dumpsPlugin.Service().RecordUnknownItemAllowed(dumps.DiagnosticRecordInput{
+		RequestID:      reqID,
+		ClientProtocol: clientProto,
+		RequestSource:  source,
+		ClientIP:       remoteAddr,
+		UserAgent:      headers.Get("User-Agent"),
+		RequestPath:    reqPath,
+		RouteName:      "gateway unknown item",
+		RequestModel:   modelName,
+		ClientHeaders:  flattenDiagHeaders(headers),
+		RawRequestBody: string(rawBody),
+		Success:        true,
+		StatusCode:     http.StatusOK,
+		ErrorMessage:   "unknown_item_allowed: " + inbound.FormatUnknownFamilies(families),
+	})
+}
+
+func (h *fullGatewayDiagHook) OnGatewayRejected(ctx context.Context, reqID, clientProto, source, reqPath, modelName string, headers http.Header, rawBody []byte, remoteAddr string, statusCode int, category, diagnostic string) {
+	traceOn, dumpOn := h.runtimeSettings(ctx)
+	flatHdrs := flattenDiagHeaders(headers)
+	ua := headers.Get("User-Agent")
+	if traceOn && h.w.tracePlugin != nil && h.w.tracePlugin.Store() != nil {
+		h.w.tracePlugin.Store().RecordGatewayRejection(trace.TraceRequest{
+			RequestID:      reqID,
+			Source:         source,
+			UserAgent:      ua,
+			ClientIP:       remoteAddr,
+			ProtocolType:   clientProto,
+			RequestPath:    reqPath,
+			RequestModel:   modelName,
+			RequestBody:    string(rawBody),
+			RequestHeaders: flatHdrs,
+		}, statusCode, category, diagnostic)
+	}
+	if dumpOn && h.w.dumpsPlugin != nil && h.w.dumpsPlugin.Service() != nil {
+		msg := trace.SafeGatewayRejectionLabel(category)
+		if strings.TrimSpace(diagnostic) != "" {
+			msg = msg + ": " + diagnostic
+		}
+		h.w.dumpsPlugin.Service().Record(dumps.DiagnosticRecordInput{
+			RequestID:      reqID,
+			ClientProtocol: clientProto,
+			RequestSource:  source,
+			ClientIP:       remoteAddr,
+			UserAgent:      ua,
+			RequestPath:    reqPath,
+			RouteName:      "gateway rejection",
+			RequestModel:   modelName,
+			ClientHeaders:  flatHdrs,
+			RawRequestBody: string(rawBody),
+			Success:        false,
+			StatusCode:     statusCode,
+			ErrorMessage:   msg,
+		})
+	}
 }
 
 func (w *gatewayWiring) registerExtendedPlugins(k *kernel.Kernel, inDeps inbound.Deps) error {

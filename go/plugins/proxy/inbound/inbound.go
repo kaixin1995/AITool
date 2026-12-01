@@ -38,6 +38,7 @@ type Deps struct {
 	OAuth             OAuthCoordinator
 	HeaderProfiles    HeaderProfileSource
 	TraceHook         UsageTraceHook
+	GatewayDiag       GatewayDiagHook
 	PipelineHooks     func() []pluginsdk.ProxyLifecycleHook
 	DeclarativeCompat func(model string) []protocore.CompatibilityRule
 }

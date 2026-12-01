@@ -292,12 +292,12 @@ func TestAdminAccessKeys(t *testing.T) {
 func TestAdminSystemAndDashboard(t *testing.T) {
 	h := newAdminHarness(t)
 	code, body := h.do(t, "GET", "/api/admin/system/settings", nil)
-	if code != 200 || !strings.Contains(string(body), `"proxyRequestTimeoutSeconds":60`) {
+	if code != 200 || !strings.Contains(string(body), `"proxyRequestTimeoutSeconds":60`) || !strings.Contains(string(body), `"responsesUnknownItemPolicy":"warn"`) {
 		t.Fatalf("settings 默认: %d %s", code, body)
 	}
-	// 更新 + 钳制（超界值收敛）
+	// 更新 + 钳制（超界值收敛）+ ResponsesUnknownItemPolicy 切换与白名单约束
 	code, _ = h.do(t, "PUT", "/api/admin/system/settings",
-		[]byte(`{"proxyRequestTimeoutSeconds":99999,"proxyRetryCount":2,"oauthFeaturesEnabled":true,"circuitBreakerFailureThreshold":8,"oauthAutoDisableThresholdPercent":90}`))
+		[]byte(`{"proxyRequestTimeoutSeconds":99999,"proxyRetryCount":2,"oauthFeaturesEnabled":true,"circuitBreakerFailureThreshold":8,"oauthAutoDisableThresholdPercent":90,"responsesUnknownItemPolicy":"reject"}`))
 	if code != 200 {
 		t.Fatalf("update: %d", code)
 	}
@@ -307,6 +307,19 @@ func TestAdminSystemAndDashboard(t *testing.T) {
 	}
 	if !strings.Contains(string(body), `"oauthFeaturesEnabled":true`) {
 		t.Fatalf("开关未生效: %s", body)
+	}
+	if !strings.Contains(string(body), `"responsesUnknownItemPolicy":"reject"`) {
+		t.Fatalf("responsesUnknownItemPolicy 未更新: %s", body)
+	}
+	// 非白名单值 / 空值 PUT 保持现值 ("reject")
+	code, _ = h.do(t, "PUT", "/api/admin/system/settings",
+		[]byte(`{"proxyRequestTimeoutSeconds":60,"responsesUnknownItemPolicy":"bogus"}`))
+	if code != 200 {
+		t.Fatalf("update bogus policy: %d", code)
+	}
+	code, body = h.do(t, "GET", "/api/admin/system/settings", nil)
+	if !strings.Contains(string(body), `"responsesUnknownItemPolicy":"reject"`) {
+		t.Fatalf("非白名单值不应覆盖现值: %s", body)
 	}
 
 	// 看板

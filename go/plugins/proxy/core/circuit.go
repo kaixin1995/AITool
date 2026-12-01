@@ -39,6 +39,7 @@ type CircuitStore struct {
 	mu            sync.RWMutex
 	blockDuration time.Duration
 	failThreshold int
+	Now           func() time.Time
 
 	failCounts map[[16]byte]int
 	blocked    map[[16]byte]time.Time
@@ -83,7 +84,7 @@ func (s *CircuitStore) UpdateOptions(blockDuration time.Duration, failThreshold 
 
 // IsBlocked 熔断或任一 Rest 未到期（热路径；读锁）。
 func (s *CircuitStore) IsBlocked(key [16]byte) bool {
-	now := time.Now()
+	now := s.currentNow()
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if until, ok := s.blocked[key]; ok {
@@ -103,9 +104,10 @@ func (s *CircuitStore) IsBlocked(key [16]byte) bool {
 
 // Block 失败计数累计；达阈值写熔断窗口（已熔断不重复计数）。
 func (s *CircuitStore) Block(key [16]byte, meta *CircuitRouteMeta) {
+	now := s.currentNow()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if until, ok := s.blocked[key]; ok && now().Before(until) {
+	if until, ok := s.blocked[key]; ok && now.Before(until) {
 		return // 已熔断
 	}
 	s.failCounts[key]++
@@ -113,17 +115,15 @@ func (s *CircuitStore) Block(key [16]byte, meta *CircuitRouteMeta) {
 		s.meta[key] = meta
 	}
 	if s.failCounts[key] >= s.failThreshold {
-		s.blocked[key] = time.Now().Add(s.blockDuration)
+		s.blocked[key] = now.Add(s.blockDuration)
 	}
 }
 
-// Rest 分级冷却（quota 类按站点互斥串行化——对齐 .NET QuotaGate 语义）。
+// Rest 分级冷却（quota 类按站点互斥串行化——对齐 .NET QuotaGate 语义；始终加 s.mu 保护 map 状态）。
 func (s *CircuitStore) Rest(key [16]byte, until time.Time, reason string, meta *CircuitRouteMeta, kind RouteRestKind, siteID string) {
 	if kind == RestQuota && siteID != "" {
 		quotaMu.Lock()
 		defer quotaMu.Unlock()
-		s.restCore(key, until, reason, meta, kind, siteID)
-		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -133,7 +133,7 @@ func (s *CircuitStore) Rest(key [16]byte, until time.Time, reason string, meta *
 var quotaMu sync.Mutex
 
 func (s *CircuitStore) restCore(key [16]byte, until time.Time, reason string, meta *CircuitRouteMeta, kind RouteRestKind, siteID string) {
-	if !until.After(now()) {
+	if !until.After(s.currentNow()) {
 		return
 	}
 	s.restVersion++
@@ -255,7 +255,7 @@ type RestView struct {
 }
 
 func (s *CircuitStore) Snapshot() []SnapshotEntry {
-	now := time.Now()
+	now := s.currentNow()
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	seen := map[[16]byte]bool{}
@@ -283,4 +283,9 @@ func (s *CircuitStore) Snapshot() []SnapshotEntry {
 	return out
 }
 
-func now() time.Time { return time.Now() }
+func (s *CircuitStore) currentNow() time.Time {
+	if s != nil && s.Now != nil {
+		return s.Now()
+	}
+	return time.Now()
+}
