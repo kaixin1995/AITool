@@ -1,0 +1,279 @@
+package xai
+
+// xAI (Grok) OAuth 插件封装（实现 pluginsdk.Plugin / OAuthProviderPlugin / ExtraRoutesProvider /
+// Register(Admin) / Start(5 分钟后台续期巡检) / ApplyFeatureToggle）。
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/kaixin1995/AITool/go/internal/domain"
+	"github.com/kaixin1995/AITool/go/internal/netpolicy"
+	"github.com/kaixin1995/AITool/go/pkg/pluginsdk"
+	oauthcore "github.com/kaixin1995/AITool/go/plugins/oauth/core"
+)
+
+// PluginDeps 宿主注入。
+type PluginDeps struct {
+	Writer         *sql.DB
+	Reader         *sql.DB
+	HTTP           *http.Client
+	Operations     netpolicy.OperationPreparer
+	NetworkFactory netpolicy.BoundClientFactory
+	Cache          CacheInvalidator
+	Logger         *slog.Logger
+	Now            func() time.Time
+}
+
+// Plugin xAI OAuth 插件。
+type Plugin struct {
+	deps      PluginDeps
+	oauth     *OAuthClient
+	fetcher   *ModelFetcher
+	prov      *Provisioner
+	refresher *CredentialRefresher
+	quota     *QuotaService
+	renewer   *TokenRefresher
+	admin     *AdminAPI
+}
+
+// NewPlugin 构造 xAI OAuth 插件及其内部服务栈。
+func NewPlugin(d PluginDeps) *Plugin {
+	httpClient := d.HTTP
+	if httpClient == nil {
+		httpClient = http.DefaultClient
+	}
+	var policies PolicyStore
+	if ps, ok := d.Operations.(PolicyStore); ok {
+		policies = ps
+	}
+	oauth := NewOAuthClient(httpClient)
+	oauth.Now = d.Now
+	if d.Logger != nil {
+		oauth.Logger = d.Logger
+	}
+	fetcher := &ModelFetcher{HTTP: httpClient, Timeout: 30 * time.Second}
+	if d.Logger != nil {
+		fetcher.Logger = d.Logger
+	}
+	prov := NewProvisioner(d.Writer, d.Reader, d.Cache, policies, d.Logger)
+	prov.Now = d.Now
+
+	refresher := &CredentialRefresher{
+		Writer: d.Writer,
+		Reader: d.Reader,
+		OAuth:  oauth,
+		Cache:  d.Cache,
+		Logger: d.Logger,
+		Now:    d.Now,
+	}
+	quota := NewQuotaService(d.Writer, d.Reader, d.Logger)
+	quota.HTTP = httpClient
+	quota.Now = d.Now
+	quota.Invalidate = func() {
+		if d.Cache != nil {
+			d.Cache.InvalidateRouteTargets()
+		}
+	}
+	renewer := NewTokenRefresher(d.Writer, d.Reader, oauth, d.Cache, d.Logger)
+	renewer.Now = d.Now
+
+	admin := NewAdminAPI(AdminDeps{
+		Writer:         d.Writer,
+		Reader:         d.Reader,
+		OAuth:          oauth,
+		ModelFetcher:   fetcher,
+		Provisioner:    prov,
+		Quota:          quota,
+		Refresher:      refresher,
+		Cache:          d.Cache,
+		Operations:     d.Operations,
+		NetworkFactory: d.NetworkFactory,
+		Now:            d.Now,
+		Logger:         d.Logger,
+	})
+	return &Plugin{
+		deps:      d,
+		oauth:     oauth,
+		fetcher:   fetcher,
+		prov:      prov,
+		refresher: refresher,
+		quota:     quota,
+		renewer:   renewer,
+		admin:     admin,
+	}
+}
+
+func (p *Plugin) OAuth() *OAuthClient              { return p.oauth }
+func (p *Plugin) ModelFetcher() *ModelFetcher       { return p.fetcher }
+func (p *Plugin) Provisioner() *Provisioner         { return p.prov }
+func (p *Plugin) Refresher() *CredentialRefresher   { return p.refresher }
+func (p *Plugin) Quota() *QuotaService              { return p.quota }
+func (p *Plugin) TokenRefresher() *TokenRefresher   { return p.renewer }
+func (p *Plugin) Admin() *AdminAPI                  { return p.admin }
+
+func (p *Plugin) Manifest() pluginsdk.PluginManifest {
+	return pluginsdk.PluginManifest{
+		ID:             PluginID,
+		Name:           "xAI (Grok) OAuth",
+		Version:        "1.0.0",
+		Category:       pluginsdk.CategoryOAuth,
+		Capabilities:   []pluginsdk.Capability{pluginsdk.CapNetworkOutbound, pluginsdk.CapStorageRead, pluginsdk.CapStorageWrite, pluginsdk.CapAdminRoutes, pluginsdk.CapBackgroundJobs},
+		DefaultEnabled: true,
+		Description:    "xAI / Grok RFC 8628 设备码 + ~/.grok/auth.json 导入 + gRPC-web 账单配额解析 + 5 分钟令牌续期。",
+	}
+}
+
+func (p *Plugin) Register(reg pluginsdk.Registrar) error {
+	reg.AddOAuthProvider(p)
+	reg.MountAdmin(pluginsdk.RouteMount{
+		Pattern: AdminRoutePrefix,
+		Mount:   p.admin.Mount,
+	})
+	_ = reg.ProvideService(ServiceName, p)
+	return nil
+}
+
+func (p *Plugin) Start(_ context.Context, rt pluginsdk.Runtime) error {
+	if rt == nil {
+		return nil
+	}
+	return rt.ScheduleJob(pluginsdk.JobSpec{
+		ID:       "xai-token-refresh",
+		Kind:     pluginsdk.JobInterval,
+		Interval: RenewalScanInterval,
+		Run: func(ctx context.Context) error {
+			_, err := p.renewer.RefreshDueAccounts(ctx)
+			return err
+		},
+	})
+}
+
+func (p *Plugin) Stop(context.Context) error                { return nil }
+func (p *Plugin) Reload(context.Context, json.RawMessage) error { return nil }
+
+// ---- pluginsdk.OAuthProviderPlugin / ExtraRoutesProvider ----
+
+func (p *Plugin) VendorKey() string                  { return ProviderKey }
+func (p *Plugin) AuthFlowKind() pluginsdk.AuthFlowKind { return pluginsdk.FlowDeviceCodePoll }
+func (p *Plugin) DisplayName() string                { return "xAI / Grok" }
+
+func (p *Plugin) Login(ctx context.Context, _ pluginsdk.Runtime) (any, error) {
+	return p.oauth.StartDeviceFlow(ctx)
+}
+
+func (p *Plugin) CompleteLogin(ctx context.Context, _ pluginsdk.Runtime, state map[string]any) (any, error) {
+	deviceCode, _ := state["deviceCode"].(string)
+	if strings.TrimSpace(deviceCode) == "" {
+		return nil, errors.New("xai: deviceCode is required")
+	}
+	res, err := p.oauth.ExchangeDeviceCode(ctx, deviceCode)
+	if err != nil {
+		return nil, err
+	}
+	if !res.IsSuccess || res.TokenSet == nil {
+		return res, nil
+	}
+	displayName, _ := state["displayName"].(string)
+	if strings.TrimSpace(displayName) == "" {
+		if res.TokenSet.Email != nil && strings.TrimSpace(*res.TokenSet.Email) != "" {
+			displayName = *res.TokenSet.Email
+		} else {
+			displayName = "Grok 账号"
+		}
+	}
+	return p.prov.ProvisionFromTokens(ctx, ProvisionInput{
+		DisplayName:    displayName,
+		Email:          res.TokenSet.Email,
+		ExternalUserID: res.TokenSet.ExternalUserID,
+		AccessToken:    res.TokenSet.AccessToken,
+		RefreshToken:   optionalStrPtr(res.TokenSet.RefreshToken),
+		TokenType:      strPtr(res.TokenSet.TokenType),
+		Scope:          res.TokenSet.Scope,
+		TokenExpiresAt: res.TokenSet.ExpiresAt,
+	}, nil, false)
+}
+
+func (p *Plugin) Refresh(ctx context.Context, _ pluginsdk.Runtime, account map[string]any) (map[string]any, error) {
+	id, _ := account["id"].(string)
+	stale, _ := account["accessToken"].(string)
+	token, err := p.refresher.RefreshForAccount(ctx, id, stale)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"accessToken": token}, nil
+}
+
+func (p *Plugin) FetchModels(ctx context.Context, _ pluginsdk.Runtime, account map[string]any) ([]string, error) {
+	token, _ := account["accessToken"].(string)
+	models, err := p.fetcher.Fetch(ctx, token)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(models))
+	for _, m := range models {
+		out = append(out, m.Slug)
+	}
+	return out, nil
+}
+
+func (p *Plugin) FetchQuota(ctx context.Context, _ pluginsdk.Runtime, account map[string]any) ([]pluginsdk.QuotaWindow, error) {
+	id, _ := account["id"].(string)
+	row, err := loadAccountT(ctx, p.deps.Reader, id)
+	if err != nil {
+		return nil, err
+	}
+	if row == nil {
+		return nil, ErrAccountGone
+	}
+	info, err := p.quota.Query(ctx, row, true)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]pluginsdk.QuotaWindow, 0, len(info.Windows))
+	for _, w := range info.Windows {
+		item := pluginsdk.QuotaWindow{
+			Key:         w.ID,
+			Label:       w.Label,
+			UsedPercent: w.UsedPercent,
+		}
+		if w.ResetAtUtc != nil {
+			item.ResetAt = *w.ResetAtUtc
+		}
+		out = append(out, item)
+	}
+	return out, nil
+}
+
+func (p *Plugin) SelectDisablePercent(windows []pluginsdk.QuotaWindow) float64 {
+	var best float64
+	for _, w := range windows {
+		if !w.DisplayOnly && w.UsedPercent > best {
+			best = w.UsedPercent
+		}
+	}
+	return best
+}
+
+func (p *Plugin) ExtraAdminRoutes() []pluginsdk.RouteMount {
+	return []pluginsdk.RouteMount{{Pattern: AdminRoutePrefix, Mount: p.admin.Mount}}
+}
+
+// ApplyFeatureToggle 同步系统级 OAuth 开关。
+func (p *Plugin) ApplyFeatureToggle(ctx context.Context, enabled bool) error {
+	return p.quota.ApplyFeatureToggle(ctx, enabled)
+}
+
+var (
+	_ pluginsdk.Plugin              = (*Plugin)(nil)
+	_ pluginsdk.OAuthProviderPlugin = (*Plugin)(nil)
+	_ pluginsdk.ExtraRoutesProvider = (*Plugin)(nil)
+	_ oauthcore.RefreshProvider     = (*CredentialRefresher)(nil)
+	_ *domain.XaiAccount            = (*domain.XaiAccount)(nil)
+)

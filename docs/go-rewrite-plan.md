@@ -313,31 +313,31 @@ go/
 
 > **阶段目标**：装好 Go 工具链，建成 `pkg/pluginsdk` + `internal/kernel` 微内核骨架、配置/内存守卫/静态托管与 Golden 测试框架，从第一天起所有业务即按标准插件接入。
 
-- [ ] **G0.1 安装本地 Go 工具链并验证零 CGO 跨平台编译**
+- [x] **G0.1 安装本地 Go 工具链并验证零 CGO 跨平台编译**
   - 安装 Go 1.24+ 与 `golangci-lint`。
   - 验证 `go version`、`go test` 以及 `GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build`。
   - **DoD**：本地 Windows 与 Linux amd64 静态产物均可一键编译。
-- [ ] **G0.2 初始化 `go/` 单 Module 目录骨架与 Build Tags**
+- [x] **G0.2 初始化 `go/` 单 Module 目录骨架与 Build Tags**
   - 创建 `go/go.mod`、`cmd/aitool-server`、`cmd/aitool-migrate`、`pkg/pluginsdk`、`internal/`、`plugins/` 基础骨架，定义 `minimal_gateway`、`embed_frontend`、`wasm_plugins` Build Tags。
   - 更新根目录 `.gitignore`（忽略编译产物二进制与临时测试库）。
   - **DoD**：`go test ./...` 与 `go vet ./...` 零告警通过。
-- [ ] **G0.3 设计并落地 `pkg/pluginsdk`（12 大扩展点 Interface 契约）**
+- [x] **G0.3 设计并落地 `pkg/pluginsdk`（12 大扩展点 Interface 契约）**
   - 落地：`pkg/pluginsdk/{manifest,plugin,inbound,bridge,transport,routing,hooks,oauth,sitequota,storage,jobs,admin,tools,telemetry}.go`。
   - 明确定义 12 大扩展点接口、`PluginManifest`、`Capability`、`ProxyRequestEnvelope`、`ProxyHookContext`、`HookDecision`。
   - **DoD**：Mock 插件编译期接口实现断言测试（`var _ pluginsdk.Xxx = (*mock)(nil)`）全部通过。
-- [ ] **G0.4 设计并落地 `internal/kernel`（Go 微内核核心引擎）**
+- [x] **G0.4 设计并落地 `internal/kernel`（Go 微内核核心引擎）**
   - 落地：`internal/kernel/{registry,dag,servicebus,eventbus,pipeline,scheduler,router}.go`。
   - 实现：DAG 依赖拓扑排序（环检测）、`ServiceBus`、非阻塞异步 `EventBus`、`atomic.Pointer[CompiledPipeline]` 无锁快照切换、统一 `JobScheduler`、动态插件启停与内置 `/api/admin/plugins` 基础控制面。
   - **DoD**：`go test -race ./internal/kernel/...` 覆盖依赖排序、环拒绝、并发读写 `CompiledPipeline` 热切换、禁用插件即时摘除钩子与取消后台 goroutine、单插件 `panic` 隔离。
-- [ ] **G0.5 宿主配置、内存守卫、日志与 Vue SPA 托管（`cmd/aitool-server`）**
+- [x] **G0.5 宿主配置、内存守卫、日志与 Vue SPA 托管（`cmd/aitool-server`）**
   - 对照：`Program.cs`、`appsettings.json`、`ServerBindSettings.cs`、`AppVersionInfo.cs`。
   - 实现 `appsettings.json` + 环境变量覆盖（兼容 `ASPNETCORE_URLS` / `Server__Port` 等）、`-ldflags` 注入版本号与构建时间、`slog` + `lumberjack` 滚动日志、`GOMEMLIMIT` + 闲时 `debug.FreeOSMemory()`、`GET /health`、gzip 响应压缩、静态 `wwwroot/`（`/assets/*` 强缓存、`index.html` 与 SPA Fallback `no-cache`）+ 可选 `//go:embed`、`100MB` 请求体上限、`SIGINT/SIGTERM` 优雅停机。
   - **DoD**：加载现有 `src/AITool.Web/wwwroot/` 正常打开 Vue 登录页，`/health` 200，冷启动 < 50ms、空载 RSS < 25MB。
-- [ ] **G0.6 双轨验证与 Golden Fixture 测试脚手架**
+- [x] **G0.6 双轨验证与 Golden Fixture 测试脚手架**
   - 落地：`go/test/parity/` 辅助包（临时 SQLite、随机端口 `httptest.Server` / 真实 TCP 监听、Mock 上游 HTTP/SSE Server、JSON 语义比对器、插件装配测试辅助）与 `go/test/fixtures/` 目录规范。
   - **夹具导出纪律**：所有黄金夹具从钉死的对照基线提交导出并注明来源哈希；导出前先完成 PC-01～11 甄别（见文档头部警示）；SSE 流式夹具须覆盖逐事件序列（含随机 id/时间戳的归一化规则）。
   - **DoD**：示例端到端测试 `go test -race ./test/parity/...` 通过。
-- [ ] **G0.7 端点审计门禁与守卫覆盖测试（每批次强制执行，源自 rust-rewrite 分支实测教训）**
+- [x] **G0.7 端点审计门禁与守卫覆盖测试（每批次强制执行，源自 rust-rewrite 分支实测教训）**
   - 落地：**端点审计脚本**——扫描 `.NET` 全部 Controller 路由标注生成全量端点基线（rust-rewrite 分支 `rust/tools/endpoint-audit.js` 可直接移植，实测基线 213 个端点），与 Go 侧 chi 路由链比对，输出缺失/多余/方法不符清单；扫描时显式排除 bin/obj 空壳目录（见文档头部警示）。
   - **UI 契约核对**：以 `frontend/src/api/*.ts` 为响应形状的 golden source，逐模块对照 .NET 控制器实现（端点存在 ≠ 行为对齐：rust-rewrite 曾在测试全绿的情况下存在大面积「近似实现」——路由策略仅存库未生效、遥测口径自造、84/213 端点缺失）。每个 Phase 验收 = 端点审计零缺口 + 逐控制器行为对照，二者缺一不可。
   - **守卫覆盖专项**：插件启停重建路由树后，断言 `/api/admin/*` JWT 守卫仍完整覆盖（含 SPA fallback 与后注册路由；chi `Use` 只包注册时已有路由，见 §3.4）；断言「禁用插件 → 对应路由 404，其余路由照常 200/401」。
@@ -349,27 +349,27 @@ go/
 
 > **阶段目标**：完成 `storage/sqlite` 与 `crypto/auth` 底座，完整兼容 30 张表、`DateTimeOffset` 本地时间、现有登录密码/JWT/RefreshToken 轮换，以及老库密文迁移工具。
 
-- [ ] **G1.1 `internal/domain` 全量实体与通用契约（30 张表 + `ApiResponse[T]`）**
+- [x] **G1.1 `internal/domain` 全量实体与通用契约（30 张表 + `ApiResponse[T]`）**
   - 对照：`src/AITool.Domain/` 全部 32 文件。
   - 严格对齐所有字段 `json:"camelCase"`、非 nil 空切片约定、`ClientEmulationConstants`、`WorkBuddyClientConstants`、`GoogleAccountKinds`、`ApiResponse[T]` 四键结构。
   - **DoD**：JSON 序列化/反序列化单元测试全覆盖。
-- [ ] **G1.2 `plugins/storage/sqlite` 读写分离连接层、PRAGMA 与 `DbTime` 兼容层**
+- [x] **G1.2 `plugins/storage/sqlite` 读写分离连接层、PRAGMA 与 `DbTime` 兼容层**
   - 对照：`AppDbContext.cs`（L180–270）。
   - 实现 `StorageBackendPlugin`：`writerDB`（`MaxOpenConns(1)`）+ `readerDB`（`MaxOpenConns(2)` + 空闲自动关闭，连接数受红线 7 cache 算术约束）、`WAL`/`synchronous=NORMAL`/`busy_timeout=5000`/`cache_size=-8192`（8MB 可配置）、`DbTime` 本地时钟与 RFC3339 双向兼容编解码。
   - **DoD**：复刻 `DateTimeOffsetQueryConsistencyTests` 全场景通过。
-- [ ] **G1.3 30 张表幂等 DDL、索引与历史列自动补齐（+ `PluginStates` 状态持久化）**
+- [x] **G1.3 30 张表幂等 DDL、索引与历史列自动补齐（+ `PluginStates` 状态持久化）**
   - 对照：`AppDbContext.InitializeDatabase`。
   - 空库一次性建全 30 表；老 `aitool.db` 只增缺失列/索引不删数据；新增轻量 `PluginStates` 表（不侵入原 30 表）。
   - **DoD**：复刻 `LegacySchemaMigrationTests`、`QuotaRecheckScheduleMigrationTests`，并通过脱敏老库副本启动冒烟。
-- [ ] **G1.4 `internal/crypto` 与 `vault/aead`（密码/JWT/本地认证/便携 AEAD）**
+- [x] **G1.4 `internal/crypto` 与 `vault/aead`（密码/JWT/本地认证/便携 AEAD）**
   - 对照：`PasswordHasher.cs`、`LocalAuthSettings.cs`、`JwtTokenService.cs`、`LoginRateLimitService.cs`、`AdminAuthService.cs`。
   - 精确实现 `pbkdf2$100000$<saltB64>$<hashB64>`（`subtle.ConstantTimeCompare`）+ 旧无盐小写 MD5 校验升级、`.aitool-auth.json` 文件锁与原子替换 + 泄露指纹黑名单、HS256 JWT（含 `sub`/`name`/`schemas...name`/`jti`）、RefreshToken 大写 hex `HMAC-SHA256` 原子单次消费、便携 `XChaCha20-Poly1305` + `.aitool-master.key`。
   - **DoD**：用 `.NET` 真实生成的密码哈希、JWT、`.aitool-auth.json` 黄金夹具，Go 交叉验签 100% 通过。
-- [ ] **G1.5 认证管理插件（`AuthApi` + `/api` 认证守卫中间件）**
+- [x] **G1.5 认证管理插件（`AuthApi` + `/api` 认证守卫中间件）**
   - 对照：`AuthApiController.cs`、`Program.cs`（L678–703、L783–790）。
   - 实现 `GET /api/auth/status`、`POST /api/auth/{setup,login,refresh,logout,change-password}`、IP 防爆破与 `/api` 401 守卫。
   - **DoD**：复刻 `AdminAuthTests`、`LocalAuthSettingsTests`、`PasswordHasherTests`、`ApiResponseTests`；Vue `LoginView.vue` 直连全通。
-- [ ] **G1.6 `cmd/aitool-migrate` 离线密文迁移与库校验 CLI**
+- [x] **G1.6 `cmd/aitool-migrate` 离线密文迁移与库校验 CLI**
   - 对照：`ProxyProfileSecretService.cs`、`SessionIsolationKeyStore.cs`、`GatewayEnhancementSettings.cs`。
   - 实现 `import-secrets`（导入 `.NET` 解密导出包并以 `.aitool-master.key` 重加密写回）与 `verify-db`。
   - **DoD**：端到端迁移测试验证加密代理密码、会话主密钥与 `gateway-enhancements.json` 迁移后可无缝解密。
@@ -380,22 +380,22 @@ go/
 
 > **阶段目标**：将基础配置管理全部以 `AdminModulePlugin` 落地，经 `EventBus` 自动驱动 300s 元数据缓存失效。
 
-- [ ] **G2.1 站点与目录管理插件（`admin/core/sites`：`SitesApi` + `SiteCatalogApi` + `SiteCascadeDeleter`）**
+- [x] **G2.1 站点与目录管理插件（`admin/core/sites`：`SitesApi` + `SiteCatalogApi` + `SiteCascadeDeleter`）**
   - 对照：`SitesApiController.cs`、`SiteCatalogApiController.cs`、`SiteCascadeDeleter.cs`、`OpenAiSiteCatalogClient.cs`。
   - 默认隐藏 `ManagedSource` 非空站点（`includeManaged=true` 可见），事务级联删除，写后广播 `EventBus` 失效事件。
   - **DoD**：复刻 `SiteCascadeDeleterTests`、`SiteCascadeTransactionIsolationTests`；前端 `/sites` 全通。
-- [ ] **G2.2 模型、定价与厂商目录插件（`admin/core/models`）**
+- [x] **G2.2 模型、定价与厂商目录插件（`admin/core/models`）**
   - 对照：`ModelsApiController.cs`、`ModelPricingService.cs`、`ModelVendorCatalogService.cs`、`model-pricing.json`、`model-vendor-catalog.json`。
   - **DoD**：复刻 `ModelPricingServiceTests`；前端 `/models` 全通。
-- [ ] **G2.3 路由规则与兼容规则集插件（`admin/core/routes` + `compatibility`）**
+- [x] **G2.3 路由规则与兼容规则集插件（`admin/core/routes` + `compatibility`）**
   - 对照：`RouteRulesApiController.cs`、`CompatibilityProfilesApiController.cs`、`RouteGraphMutationGate.cs`。
   - 覆盖 `TargetKind="Site"|"RouteEntry"` 递归防环、三级优先级、时间窗与写串行门。
   - **DoD**：复刻 `RouteReferenceApiTests`、`RouteSelectionServiceTests`；前端 `/routes#routes` 与 `#compatibility` 全通。
-- [ ] **G2.4 访问密钥、系统设置与总览看板插件（`admin/core/accesskeys` + `system` + `dashboard`）**
+- [x] **G2.4 访问密钥、系统设置与总览看板插件（`admin/core/accesskeys` + `system` + `dashboard`）**
   - 对照：`AccessKeysApiController.cs`、`SystemSettingsApiController.cs`、`DashboardApiController.cs`、`SystemRuntimeSettingsService.cs`。
   - 将系统设置中的特性开关与微内核插件状态双向同步。
   - **DoD**：复刻 `AccessKeyStorageTests`、`SystemRuntimeSettingsServiceTests`、`SystemRuntimeSettingsServiceSqliteTests`。
-- [ ] **G2.5 热路径 300s 元数据缓存（`singleflight` 防击穿 + `EventBus` 自动失效）**
+- [x] **G2.5 热路径 300s 元数据缓存（`singleflight` 防击穿 + `EventBus` 自动失效）**
   - 对照：`ProxyRequestMetadataCache.cs`（2,850 行）。
   - 300s TTL + `singleflight` + generation 防并发脏写；完整复刻嵌套路由展开、多 Key 展开、时间窗过滤、四层请求头合并、同字节序 `CircuitKey` 派生。
   - **DoD**：复刻 `ProxyMetadataCacheTests`、`ClientEmulationResolutionTests`、`RouteReferenceExecutionTests`。
@@ -487,22 +487,22 @@ go/
 
 > **阶段目标**：建成统一 OAuth 底座插件 `oauth/core`，将 4 套专用 OAuth 栈全部实现为平权的 `OAuthProviderPlugin`。
 
-- [ ] **G6.1 统一 OAuth 底座插件（`plugins/oauth/core`）**
+- [x] **G6.1 统一 OAuth 底座插件（`plugins/oauth/core`）**
   - 对照：`ForwardCredentialResolver.cs`、`ForwardOAuthInvalidationService.cs`、`ModelCredentialRecovery.cs`、`QuotaAccountStateWriter.cs`、`OAuthFeatureToggleAttribute.cs`。
   - 隐藏站点供给器、五态禁用隔离矩阵、基于 `singleflight` / 按账号互斥锁的 401 实时单飞刷新门、发包前凭据重验、总开关映射至 `oauth-*` 插件组。
   - **DoD**：复刻 `ForwardCredentialSnapshotTests`、`ForwardCredentialSendTests`、`ForwardOAuthInvalidationTests`、`AuxiliaryOAuthInvalidationTests`、`ModelCredentialRecoveryTests`、`TokenRefreshDisabledAccountTests`。
-- [ ] **G6.2 Codex OAuth 插件（`plugins/oauth/dedicated/codex`）**
+- [x] **G6.2 Codex OAuth 插件（`plugins/oauth/dedicated/codex`）**
   - 对照：`Codex*` 全部客户端/解析器/服务与 `CodexApiController.cs`（兼容 `api/admin/oauth` + `api/admin/codex`）。
   - 实现 `OAuthProviderPlugin` + `CooldownRecoverable` + `ResetCreditsCapable` + `QuotaHistoryCapable` + 每 5 分钟续期任务。
   - **DoD**：复刻 9 个 Codex 单元测试与集成测试集。
-- [ ] **G6.3 Google Antigravity OAuth 插件（`plugins/oauth/dedicated/google`）**
+- [x] **G6.3 Google Antigravity OAuth 插件（`plugins/oauth/dedicated/google`）**
   - 对照：`Google*` 全部客户端/解析器/服务与 `GoogleAccountsApiController.cs`。
   - 完整保留 `1.0.1.64` 逻辑：有 `ProjectId` 时用 `errgroup` 并行调用 `fetchAvailableModels` 与 `retrieveUserQuotaSummary`（共用账号网络租约与 `AntigravityDesktopHeaders`），合并 `quotaSummary`，解析 `gemini-5h`（18000s）与 `gemini-weekly`（604800s）、Proto3 零值省略、仅周配额不伪造 5H、`summary` 403 降级不误禁用、`SelectDisablePercent` 仅取全部 Gemini 窗口最大值。
   - **DoD**：复刻 `GoogleAccountBasicsTests`、`GoogleAccountLastQuotaCheckedAtBindingTests`、`GoogleQuotaMatchingTests`、`GeminiProxyEndToEndTests`、`DedicatedOAuthNetworkTests`。
-- [ ] **G6.4 Kimi OAuth 插件（`plugins/oauth/dedicated/kimi`）**
+- [x] **G6.4 Kimi OAuth 插件（`plugins/oauth/dedicated/kimi`）**
   - 对照：`Kimi*` 与 `KimiAccountsApiController.cs`（RFC 8628 设备码轮询）。
   - **DoD**：复刻 `KimiModelNormalizationTests`、`KimiOAuthBasicsTests`、`KimiQuotaParserTests`。
-- [ ] **G6.5 xAI / Grok OAuth 插件（`plugins/oauth/dedicated/xai`）**
+- [x] **G6.5 xAI / Grok OAuth 插件（`plugins/oauth/dedicated/xai`）**
   - 对照：`Xai*`、`GrokQuotaParser.cs`、`XaiAccountsApiController.cs`（极简手写 gRPC-web protobuf wire 解析 + `~/.grok/auth.json` 导入）。
   - **DoD**：复刻 `GrokQuotaParserTests` 与 xAI 端到端测试。
 

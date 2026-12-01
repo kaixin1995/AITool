@@ -37,6 +37,10 @@ type Deps struct {
 	Pricing *pricing.Service
 	// VendorCatalog 模型厂商目录服务（nil = 以工作目录 + 内嵌模板懒创建）。
 	VendorCatalog *vendorcatalog.Service
+	// CatalogHTTP 站点目录抓取出站客户端解析器（nil = 使用 http.DefaultClient 并对配置了代理 URL 的站点 Fail-Closed）。
+	CatalogHTTP func(ctx context.Context, egressProxyURL string) (*http.Client, func(), error)
+	// CatalogTaskLimit 并发批量抓取最大任务数（<=0 默认 16）。
+	CatalogTaskLimit int
 }
 
 type busIface interface {
@@ -45,11 +49,13 @@ type busIface interface {
 
 // Plugin 管理核心插件。
 type Plugin struct {
-	d           Deps
-	pricingOnce sync.Once
-	pricingLazy *pricing.Service
-	vendorOnce  sync.Once
-	vendorLazy  *vendorcatalog.Service
+	d            Deps
+	pricingOnce  sync.Once
+	pricingLazy  *pricing.Service
+	vendorOnce   sync.Once
+	vendorLazy   *vendorcatalog.Service
+	catalogOnce  sync.Once
+	catalogStore *siteCatalogStore
 }
 
 func New(d Deps) *Plugin { return &Plugin{d: d} }
@@ -72,6 +78,7 @@ func (p *Plugin) Register(reg pluginsdk.Registrar) error {
 	reg.MountAdmin(pluginsdk.RouteMount{Pattern: "/api/admin/models", Mount: p.mountModels})
 	reg.MountAdmin(pluginsdk.RouteMount{Pattern: "/api/admin/route-rules", Mount: p.mountRoutes})
 	reg.MountAdmin(pluginsdk.RouteMount{Pattern: "/api/admin/compatibility-profiles", Mount: p.mountCompatibility})
+	reg.MountAdmin(pluginsdk.RouteMount{Pattern: "/api/admin/site-catalog", Mount: p.mountSiteCatalog})
 	return nil
 }
 

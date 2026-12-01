@@ -34,7 +34,8 @@ type PluginDeps struct {
 	// HTTP 出站客户端（nil = http.DefaultClient）。
 	HTTP *http.Client
 	// Operations 登录的操作级网络上下文构造方；同时实现 PolicyStore 时供给器用它落网络策略。
-	Operations netpolicy.OperationPreparer
+	Operations     netpolicy.OperationPreparer
+	NetworkFactory netpolicy.BoundClientFactory
 	// Cache 配置变更后的缓存失效（可空）。
 	Cache  CacheInvalidator
 	Logger *slog.Logger
@@ -162,7 +163,7 @@ func (p *Plugin) build() *services {
 	provisioner := NewProvisioner(d.Writer, d.Reader, d.Cache, policies, logger)
 	provisioner.Now = p.now()
 	admin := NewAdminAPI(AdminDeps{Writer: d.Writer, Reader: d.Reader, OAuth: oauth, ModelFetcher: models, Provisioner: provisioner,
-		Quota: quota, Refresher: refresher, Operations: d.Operations,
+		Quota: quota, Refresher: refresher, Operations: d.Operations, NetworkFactory: d.NetworkFactory,
 		FeatureEnabled: p.settingEnabled("CodexFeaturesEnabled"), Now: p.now(), Logger: logger})
 	return &services{oauth: oauth, models: models, refresher: refresher, renewal: renewal, quota: quota,
 		provisioner: provisioner, admin: admin}

@@ -21,6 +21,7 @@ import (
 	"github.com/kaixin1995/AITool/go/internal/domain"
 	"github.com/kaixin1995/AITool/go/internal/mvcbind"
 	"github.com/kaixin1995/AITool/go/internal/netpolicy"
+	oauthcore "github.com/kaixin1995/AITool/go/plugins/oauth/core"
 )
 
 // AdminRoutePrefix 管理接口路由前缀。
@@ -37,7 +38,8 @@ type AdminDeps struct {
 	Quota        *QuotaService
 	Refresher    *CredentialRefresher
 	// Operations 登录的操作级网络上下文构造方（nil = 策略服务不可用）。
-	Operations netpolicy.OperationPreparer
+	Operations     netpolicy.OperationPreparer
+	NetworkFactory netpolicy.BoundClientFactory
 	// FeatureEnabled OAuth 功能总开关（false → 全部 404）。
 	FeatureEnabled func(ctx context.Context) (bool, error)
 	Now            func() time.Time
@@ -46,7 +48,8 @@ type AdminDeps struct {
 
 // AdminAPI Kimi 账号管理端点。
 type AdminAPI struct {
-	d AdminDeps
+	d         AdminDeps
+	pollLocks *oauthcore.KeyedLock
 }
 
 // NewAdminAPI 创建管理端点。
@@ -57,21 +60,27 @@ func NewAdminAPI(d AdminDeps) *AdminAPI {
 	if d.Now == nil {
 		d.Now = time.Now
 	}
-	return &AdminAPI{d: d}
+	return &AdminAPI{d: d, pollLocks: &oauthcore.KeyedLock{}}
 }
 
-// Mount 注册端点。
+// Mount 注册端点（含兼容旧版 /device-flow 与前端对照 .NET 版 13 端点）。
 func (a *AdminAPI) Mount(r chi.Router) {
+	r.Post("/start-device-flow", a.startDeviceFlow)
+	r.Post("/poll-token", a.pollToken)
 	r.Post("/device-flow", a.deviceFlow)
 	r.Get("/device-flow", a.deviceFlowStatus)
 	r.Post("/device-flow/complete", a.deviceFlowComplete)
 	r.Get("/accounts", a.listAccounts)
+	r.Post("/accounts/batch-apply-models", a.batchApplyModels)
+	r.Post("/accounts/{id}/refresh-token", a.refreshToken)
 	r.Post("/accounts/{id}/refresh-quota", a.refreshQuota)
 	r.Post("/accounts/{id}/toggle", a.toggle)
 	r.Delete("/accounts/{id}", a.deleteAccount)
 	r.Put("/accounts/{id}", a.updateAccount)
 	r.Get("/accounts/{id}/fetch-models", a.fetchModels)
 	r.Post("/accounts/{id}/import-selected-models", a.importSelectedModels)
+	r.Post("/import-credential", a.importCredential)
+	r.Get("/export-credential", a.exportCredential)
 }
 
 func (a *AdminAPI) featureOn(w http.ResponseWriter, r *http.Request) bool {
@@ -459,7 +468,7 @@ func nilIfBlank(p *string) any {
 	return *p
 }
 
-// toggle 启停账号（启停接口：req.enabled 非空优先；无账号 → 404）。
+// toggle 启停账号（兼容前端 isEnabled 与旧测试 enabled；无账号 → 404）。
 func (a *AdminAPI) toggle(w http.ResponseWriter, r *http.Request) {
 	var req *toggleRequest
 	isNull, ok := bindNullable(w, r, &req)
@@ -482,8 +491,12 @@ func (a *AdminAPI) toggle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	enabled := !account.IsEnabled
-	if req != nil && req.Enabled != nil {
-		enabled = *req.Enabled
+	if req != nil {
+		if req.IsEnabled != nil {
+			enabled = *req.IsEnabled
+		} else if req.Enabled != nil {
+			enabled = *req.Enabled
+		}
 	}
 	if err := a.d.Provisioner.Toggle(r.Context(), account.Id, enabled); err != nil {
 		a.internalError(w, err)
@@ -496,7 +509,8 @@ func (a *AdminAPI) toggle(w http.ResponseWriter, r *http.Request) {
 }
 
 type toggleRequest struct {
-	Enabled *bool `json:"enabled"`
+	Enabled   *bool `json:"enabled"`
+	IsEnabled *bool `json:"isEnabled"`
 }
 
 // deleteAccount 删除账号（级联）；不存在 → 200 {deleted:false}（对齐 .NET 返回 false 不抛）。
@@ -641,7 +655,8 @@ func defaultCatalog() []RemoteModel {
 }
 
 type importModelsRequest struct {
-	Models []importModelItem `json:"models"`
+	Models     []importModelItem `json:"models"`
+	Selections []importModelItem `json:"selections"`
 }
 
 type importModelItem struct {
@@ -676,7 +691,11 @@ func (a *AdminAPI) importSelectedModels(w http.ResponseWriter, r *http.Request) 
 		a.internalError(w, errors.New("runtime error: invalid memory address or nil pointer dereference"))
 		return
 	}
-	selections := normalizeItems(req.Models)
+	items := req.Models
+	if len(items) == 0 {
+		items = req.Selections
+	}
+	selections := normalizeItems(items)
 	if len(selections) == 0 {
 		writeBare(w, http.StatusBadRequest, bareMessage{"未收到模型清单"})
 		return
