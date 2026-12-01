@@ -15,13 +15,35 @@ import (
 	proxycore "github.com/kaixin1995/AITool/go/plugins/proxy/core"
 )
 
+const maxCapturedStreamBytes = 128 * 1024
+
 type streamOutcome struct {
-	Result         proxycore.ForwardResult
-	CanFallback    bool
-	ReferenceFault *ReferenceGuardError
-	CompletedID    string
-	CompletedOut   string
-	BytesWritten   int64
+	Result               proxycore.ForwardResult
+	CanFallback          bool
+	ReferenceFault       *ReferenceGuardError
+	CompletedID          string
+	CompletedOut         string
+	BytesWritten         int64
+	UpstreamResponseBody string
+	ClientResponseBody   string
+}
+
+func appendCapturedChunk(sb *strings.Builder, truncated *bool, chunk string) {
+	if chunk == "" || *truncated {
+		return
+	}
+	rem := maxCapturedStreamBytes - sb.Len()
+	if rem <= 0 {
+		*truncated = true
+		return
+	}
+	if len(chunk) <= rem {
+		sb.WriteString(chunk)
+		return
+	}
+	sb.WriteString(chunk[:rem])
+	sb.WriteString("\n... [流式响应捕获截断：仅保留前 128 KiB]")
+	*truncated = true
 }
 
 // sseIdleReader 包裹上游响应流，每次 Read 重置空闲读超时定时器。
@@ -76,8 +98,20 @@ func bridgeSSEStream(
 	converters *protocore.ConverterRegistry,
 	refGuard ReferenceGuard,
 	commitCtx *ReferenceCommitContext,
-) streamOutcome {
-	var outcome streamOutcome
+	captureBodies bool,
+) (outcome streamOutcome) {
+	var upstreamBuf, clientBuf strings.Builder
+	var upstreamTrunc, clientTrunc bool
+	defer func() {
+		if captureBodies {
+			outcome.UpstreamResponseBody = upstreamBuf.String()
+			outcome.ClientResponseBody = clientBuf.String()
+			if outcome.ClientResponseBody == "" {
+				outcome.ClientResponseBody = outcome.UpstreamResponseBody
+			}
+		}
+	}()
+
 	outcome.Result = proxycore.ForwardResult{
 		StatusCode:  resp.StatusCode,
 		IsStreaming: true,
@@ -102,6 +136,9 @@ func bridgeSSEStream(
 	writeBlock := func(block string) error {
 		if block == "" {
 			return nil
+		}
+		if captureBodies {
+			appendCapturedChunk(&clientBuf, &clientTrunc, block)
 		}
 		// 客户端侧 SSE 块若为 Responses 事件，暴露前原子提交归属引用。
 		if refGuard != nil && commitCtx != nil && strings.EqualFold(clientProtocol, "Responses") {
@@ -196,6 +233,9 @@ func bridgeSSEStream(
 	seenDataBlock := false
 
 	processRawBlock := func(rawBlock string) error {
+		if captureBodies && strings.TrimSpace(rawBlock) != "" {
+			appendCapturedChunk(&upstreamBuf, &upstreamTrunc, rawBlock+"\n\n")
+		}
 		evName, payload := parseSSEEventAndPayload(rawBlock)
 		if payload == "" {
 			return nil
@@ -232,19 +272,20 @@ func bridgeSSEStream(
 			return errors.New("upstream sse error before content")
 		}
 
-		// 直通场景累计用量
-		if isPassthrough {
-			if in, cached, out, ok := proxycore.ExtractUsageFromChunk([]byte(payload), actualProtocol); ok {
-				if in > outcome.Result.InputTokens {
-					outcome.Result.InputTokens = in
-				}
-				if cached > outcome.Result.CachedTokens {
-					outcome.Result.CachedTokens = cached
-				}
-				if out > outcome.Result.OutputTokens {
-					outcome.Result.OutputTokens = out
-				}
+		// 统一从上游原始事件提取规范化用量（直通与跨协议口径完全一致，避免 OpenAI/Responses 缓存 token 双算）
+		if in, cached, out, ok := proxycore.ExtractUsageFromChunk([]byte(payload), actualProtocol); ok {
+			if in > outcome.Result.InputTokens {
+				outcome.Result.InputTokens = in
 			}
+			if cached > outcome.Result.CachedTokens {
+				outcome.Result.CachedTokens = cached
+			}
+			if out > outcome.Result.OutputTokens {
+				outcome.Result.OutputTokens = out
+			}
+		}
+
+		if isPassthrough {
 			return deliverChunk(rawBlock + "\n\n")
 		}
 
@@ -256,10 +297,12 @@ func bridgeSSEStream(
 			outcome.CanFallback = true
 			return errors.New("stream protocol conversion failed")
 		}
-		if in, cached, out := session.Usage(); in > 0 || cached > 0 || out > 0 {
-			outcome.Result.InputTokens = in
-			outcome.Result.CachedTokens = cached
-			outcome.Result.OutputTokens = out
+		if outcome.Result.InputTokens == 0 && outcome.Result.CachedTokens == 0 && outcome.Result.OutputTokens == 0 {
+			if in, cached, out := session.Usage(); in > 0 || cached > 0 || out > 0 {
+				outcome.Result.InputTokens = in
+				outcome.Result.CachedTokens = cached
+				outcome.Result.OutputTokens = out
+			}
 		}
 		if converted != "" {
 			if err := deliverChunk(converted); err != nil {

@@ -170,15 +170,17 @@ func (s *Store) RecordPrepared(traceID, siteID, siteName, attemptedModel, upstre
 	e.UpdatedAt = now
 }
 
-// RecordAttempt 追加单次上游尝试记录并更新追踪总览字段。
-func (s *Store) RecordAttempt(traceID string, att TraceAttempt) {
+// BeginAttempt 登记一条进行中（pending）的上游尝试（返回 AttemptID），便于界面实时展示等待态。
+func (s *Store) BeginAttempt(traceID string, att TraceAttempt) string {
 	if traceID == "" {
-		return
+		return ""
 	}
 	now := s.now()
 	att.PreparedRequestBody = CapBody(att.PreparedRequestBody)
-	att.ResponseBody = CapBody(att.ResponseBody)
 	att.PreparedRequestHeaders = RedactHeaders(att.PreparedRequestHeaders)
+	if att.Status == "" {
+		att.Status = "pending"
+	}
 	if att.AttemptID == "" {
 		att.AttemptID = newGUID()
 	}
@@ -188,7 +190,7 @@ func (s *Store) RecordAttempt(traceID string, att TraceAttempt) {
 	s.purgeExpiredLocked(now)
 	e, ok := s.byID[strings.ToLower(traceID)]
 	if !ok {
-		return
+		return ""
 	}
 	e.Attempts = append(e.Attempts, att)
 	e.TargetSiteID = &att.TargetSiteID
@@ -196,7 +198,67 @@ func (s *Store) RecordAttempt(traceID string, att TraceAttempt) {
 	e.AttemptedModel = att.AttemptedModel
 	e.UpstreamProtocolType = att.UpstreamProtocolType
 	e.PreparedRequestHeaders = att.PreparedRequestHeaders
+	e.Stage = "forwarding"
+	e.StageStartedAt = &now
+	e.Status = "pending"
 	e.UpdatedAt = now
+	return att.AttemptID
+}
+
+// CompleteAttempt 回写进行中的尝试终态；若 attemptID 未命中则降级追加为新尝试记录。
+func (s *Store) CompleteAttempt(traceID, attemptID string, att TraceAttempt) {
+	if traceID == "" {
+		return
+	}
+	now := s.now()
+	att.PreparedRequestBody = CapBody(att.PreparedRequestBody)
+	att.ResponseBody = CapBody(att.ResponseBody)
+	att.PreparedRequestHeaders = RedactHeaders(att.PreparedRequestHeaders)
+	if att.AttemptID == "" {
+		if attemptID != "" {
+			att.AttemptID = attemptID
+		} else {
+			att.AttemptID = newGUID()
+		}
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.purgeExpiredLocked(now)
+	e, ok := s.byID[strings.ToLower(traceID)]
+	if !ok {
+		return
+	}
+	replaced := false
+	if attemptID != "" {
+		for i := len(e.Attempts) - 1; i >= 0; i-- {
+			if strings.EqualFold(e.Attempts[i].AttemptID, attemptID) {
+				if att.PreparedRequestBody == "" {
+					att.PreparedRequestBody = e.Attempts[i].PreparedRequestBody
+				}
+				if len(att.PreparedRequestHeaders) == 0 {
+					att.PreparedRequestHeaders = e.Attempts[i].PreparedRequestHeaders
+				}
+				e.Attempts[i] = att
+				replaced = true
+				break
+			}
+		}
+	}
+	if !replaced {
+		e.Attempts = append(e.Attempts, att)
+	}
+	e.TargetSiteID = &att.TargetSiteID
+	e.TargetSiteName = att.TargetSiteName
+	e.AttemptedModel = att.AttemptedModel
+	e.UpstreamProtocolType = att.UpstreamProtocolType
+	e.PreparedRequestHeaders = att.PreparedRequestHeaders
+	e.UpdatedAt = now
+}
+
+// RecordAttempt 追加单次上游尝试记录并更新追踪总览字段。
+func (s *Store) RecordAttempt(traceID string, att TraceAttempt) {
+	s.CompleteAttempt(traceID, "", att)
 }
 
 // CompleteRequest 将追踪条目标记为最终完成态（success / failed / canceled）。
@@ -217,6 +279,11 @@ func (s *Store) CompleteRequest(traceID, status string, statusCode int, errMsg, 
 	e.StageStartedAt = &now
 	e.StatusCode = statusCode
 	e.ErrorMessage = errMsg
+	if respBody == "" && len(e.Attempts) > 0 {
+		if lastResp := e.Attempts[len(e.Attempts)-1].ResponseBody; lastResp != "" {
+			respBody = lastResp
+		}
+	}
 	e.ResponseBody = CapBody(respBody)
 	if contentType != "" {
 		e.ResponseContentType = contentType

@@ -580,13 +580,17 @@ func (h *DumpHook) OnRequestReceived(_ context.Context, hc *pluginsdk.HookContex
 			hdrs[k] = strings.Join(vs, ", ")
 		}
 	}
+	reqPath := strings.TrimSpace(hc.Envelope.RequestPath)
+	if reqPath == "" {
+		reqPath = "/v1"
+	}
 	hc.Values[hookDumpsCtxKey] = &DiagnosticRecordInput{
 		RequestID:      hc.RequestID,
 		ClientProtocol: string(hc.Envelope.ClientProtocol),
 		RequestSource:  hc.Envelope.Source,
 		ClientIP:       hc.Envelope.RemoteAddr,
 		UserAgent:      hc.Envelope.Headers.Get("User-Agent"),
-		RequestPath:    "/v1",
+		RequestPath:    reqPath,
 		RouteName:      hc.Envelope.Model,
 		RequestModel:   hc.Envelope.Model,
 		ClientHeaders:  hdrs,

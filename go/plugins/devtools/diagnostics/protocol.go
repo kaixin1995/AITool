@@ -420,21 +420,176 @@ func buildConversionPath(dir, src, dst string, streaming bool) string {
 }
 
 func buildChain(clientProto, upstreamProto string, streaming bool) ChainInfo {
+	isDirect := strings.EqualFold(clientProto, upstreamProto)
 	mode := "bridge"
-	if clientProto == upstreamProto {
+	if isDirect {
 		mode = "direct"
 	}
-	stages := []ChainStage{
-		{Kind: "client", Label: "客户端入站 (" + clientProto + ")", Protocol: clientProto, IsBridge: mode == "bridge"},
-		{Kind: "upstream", Label: "上游目标 (" + upstreamProto + ")", Protocol: upstreamProto, IsBridge: mode == "bridge"},
+	reqNote := "跨协议转换：请求体整体改写为目标协议"
+	if isDirect {
+		reqNote = "同协议透传：仅替换 model / 校正 stream 与 store 字段"
 	}
-	var events []EventMappingInfo
-	if streaming && mode == "bridge" {
-		events = []EventMappingInfo{
-			{SourceEvent: upstreamProto + " SSE", TargetEvent: clientProto + " SSE", Note: "状态机流式桥接"},
-		}
+	stages := []ChainStage{
+		{Kind: "client-request", Label: "客户端请求", Protocol: clientProto, Note: "客户端原始请求体", IsBridge: false},
+		{Kind: "transform", Label: "请求转换", Protocol: clientProto + " → " + upstreamProto, Function: buildRequestConversionFn(clientProto, upstreamProto), Note: reqNote, IsBridge: !isDirect},
+		{Kind: "upstream", Label: "上游处理", Protocol: upstreamProto, Note: "站点按上游协议处理", IsBridge: false},
+		{Kind: "transform-response", Label: "响应转换", Protocol: upstreamProto + " → " + clientProto, Function: buildResponseConversionFn(clientProto, upstreamProto, streaming), Note: buildResponseConversionNote(clientProto, upstreamProto, streaming), IsBridge: !isDirect},
+		{Kind: "client-response", Label: "客户端响应", Protocol: clientProto, Note: "客户端按入口协议接收", IsBridge: false},
+	}
+	events := []EventMappingInfo{}
+	if streaming && !isDirect {
+		events = buildEventMappings(clientProto, upstreamProto)
 	}
 	return ChainInfo{Mode: mode, Stages: stages, EventMappings: events}
+}
+
+func buildRequestConversionFn(client, upstream string) string {
+	if strings.EqualFold(client, upstream) {
+		if strings.EqualFold(client, "OpenAI") {
+			return "ReplaceOpenAiModelAndEnsureStreamUsage"
+		}
+		return "ReplaceModelName"
+	}
+	if strings.EqualFold(upstream, "Gemini") {
+		if strings.EqualFold(client, "Anthropic") {
+			return "BuildGeminiInnerFromAnthropic + WrapGeminiUpstreamBody"
+		}
+		if strings.EqualFold(client, "Responses") {
+			return "BuildGeminiInnerFromResponses + WrapGeminiUpstreamBody"
+		}
+		return "BuildGeminiInnerFromOpenAi + WrapGeminiUpstreamBody"
+	}
+	switch {
+	case strings.EqualFold(client, "OpenAI") && strings.EqualFold(upstream, "Responses"):
+		return "ConvertChatRequestToResponses"
+	case strings.EqualFold(client, "Responses") && strings.EqualFold(upstream, "OpenAI"):
+		return "ConvertResponsesRequestToChat"
+	case strings.EqualFold(client, "Responses") && strings.EqualFold(upstream, "Anthropic"):
+		return "BuildAnthropicRequestFromResponses"
+	case strings.EqualFold(client, "Anthropic") && strings.EqualFold(upstream, "Responses"):
+		return "BuildResponsesRequestFromAnthropic"
+	case strings.EqualFold(client, "Anthropic"):
+		return "BuildOpenAiRequestFromAnthropic"
+	default:
+		return "BuildAnthropicRequestFromOpenAi"
+	}
+}
+
+func buildResponseConversionFn(client, upstream string, streaming bool) string {
+	if strings.EqualFold(client, upstream) {
+		return "直接透传"
+	}
+	if strings.EqualFold(upstream, "Gemini") {
+		if strings.EqualFold(client, "Anthropic") {
+			if streaming {
+				return "ConvertGeminiSseChunkToAnthropic"
+			}
+			return "ConvertGeminiResponseToAnthropic"
+		}
+		if streaming {
+			return "ConvertGeminiSseChunkToOpenAi"
+		}
+		return "ConvertGeminiResponseToOpenAi"
+	}
+	switch {
+	case strings.EqualFold(client, "OpenAI") && strings.EqualFold(upstream, "Responses"):
+		if streaming {
+			return "ConvertResponsesStreamingToChat"
+		}
+		return "ConvertResponsesResponseToChat"
+	case strings.EqualFold(client, "Anthropic") && strings.EqualFold(upstream, "Responses"):
+		if streaming {
+			return "BuildAnthropicStreamFromResponses"
+		}
+		return "BuildAnthropicResponseFromResponses"
+	case strings.EqualFold(client, "Responses") && strings.EqualFold(upstream, "Anthropic"):
+		if streaming {
+			return "BuildResponsesStreamFromAnthropic"
+		}
+		return "BuildResponsesResponseFromAnthropic"
+	case strings.EqualFold(client, "Anthropic"):
+		if streaming {
+			return "BuildAnthropicStreamingResponseFromOpenAi"
+		}
+		return "BuildAnthropicResponseFromOpenAi"
+	default:
+		if streaming {
+			return "BuildOpenAiStreamingResponseFromAnthropic"
+		}
+		return "BuildOpenAiResponseFromAnthropic"
+	}
+}
+
+func buildResponseConversionNote(client, upstream string, streaming bool) string {
+	if strings.EqualFold(client, upstream) {
+		return "同协议透传：上游响应原样返回客户端"
+	}
+	if strings.EqualFold(client, "Responses") && strings.EqualFold(upstream, "Anthropic") {
+		return "Anthropic → Responses 直转：thinking 签名经 encrypted_content 桥接载体保留"
+	}
+	if streaming {
+		return "流式：逐事件转换（下方为事件对应关系）"
+	}
+	return "非流式：响应体整体改写为客户端协议"
+}
+
+func buildEventMappings(client, upstream string) []EventMappingInfo {
+	switch {
+	case strings.EqualFold(client, "OpenAI") && strings.EqualFold(upstream, "Responses"):
+		return []EventMappingInfo{
+			{SourceEvent: "response.created", TargetEvent: "chat.completion.chunk", Note: "首块：role=assistant"},
+			{SourceEvent: "response.output_text.delta", TargetEvent: "chat.completion.chunk", Note: "delta.content"},
+			{SourceEvent: "response.reasoning_summary_text.delta", TargetEvent: "chat.completion.chunk", Note: "delta.reasoning_content"},
+			{SourceEvent: "response.function_call_arguments.delta", TargetEvent: "chat.completion.chunk", Note: "delta.tool_calls"},
+			{SourceEvent: "response.completed", TargetEvent: "chat.completion.chunk + [DONE]", Note: "finish_reason + usage"},
+		}
+	case strings.EqualFold(client, "Anthropic") && strings.EqualFold(upstream, "Responses"):
+		return []EventMappingInfo{
+			{SourceEvent: "response.created", TargetEvent: "message_start", Note: "会话起始"},
+			{SourceEvent: "response.output_item.added", TargetEvent: "content_block_start", Note: "text → 文本块；function_call → tool_use"},
+			{SourceEvent: "response.output_text.delta", TargetEvent: "content_block_delta", Note: "delta.type=text_delta"},
+			{SourceEvent: "response.reasoning_summary_text.delta", TargetEvent: "content_block_delta", Note: "delta.type=thinking_delta"},
+			{SourceEvent: "response.function_call_arguments.delta", TargetEvent: "content_block_delta", Note: "delta.type=input_json_delta"},
+			{SourceEvent: "response.completed", TargetEvent: "message_delta + message_stop", Note: "stop_reason + 结束"},
+		}
+	case strings.EqualFold(client, "Anthropic") && strings.EqualFold(upstream, "OpenAI"):
+		return []EventMappingInfo{
+			{SourceEvent: "chat.completion.chunk（首块）", TargetEvent: "message_start", Note: "会话起始 + usage"},
+			{SourceEvent: "chat.completion.chunk（delta.content）", TargetEvent: "content_block_delta", Note: "delta.type=text_delta"},
+			{SourceEvent: "chat.completion.chunk（delta.reasoning_content）", TargetEvent: "content_block_delta", Note: "delta.type=thinking_delta"},
+			{SourceEvent: "chat.completion.chunk（delta.tool_calls）", TargetEvent: "content_block_start + content_block_delta", Note: "tool_use + input_json_delta"},
+			{SourceEvent: "[DONE]", TargetEvent: "message_delta + message_stop", Note: "stop_reason + 结束"},
+		}
+	case strings.EqualFold(client, "OpenAI") && strings.EqualFold(upstream, "Anthropic"):
+		return []EventMappingInfo{
+			{SourceEvent: "message_start", TargetEvent: "chat.completion.chunk", Note: "首块：role=assistant"},
+			{SourceEvent: "content_block_delta（text_delta）", TargetEvent: "chat.completion.chunk", Note: "delta.content"},
+			{SourceEvent: "content_block_delta（thinking_delta）", TargetEvent: "chat.completion.chunk", Note: "delta.reasoning_content"},
+			{SourceEvent: "content_block_start + content_block_delta（input_json_delta）", TargetEvent: "chat.completion.chunk", Note: "delta.tool_calls"},
+			{SourceEvent: "message_delta", TargetEvent: "chat.completion.chunk", Note: "finish_reason"},
+			{SourceEvent: "message_stop", TargetEvent: "[DONE]", Note: "流结束"},
+		}
+	case strings.EqualFold(client, "OpenAI") && strings.EqualFold(upstream, "Gemini"):
+		return []EventMappingInfo{
+			{SourceEvent: "generateContent (parts.text)", TargetEvent: "chat.completion.chunk", Note: "delta.content"},
+			{SourceEvent: "generateContent (parts.thought)", TargetEvent: "chat.completion.chunk", Note: "delta.reasoning_content (深度思考)"},
+			{SourceEvent: "generateContent (parts.functionCall)", TargetEvent: "chat.completion.chunk", Note: "delta.tool_calls"},
+			{SourceEvent: "generateContent (usageMetadata)", TargetEvent: "chat.completion.chunk", Note: "usage (promptTokenCount / candidatesTokenCount)"},
+			{SourceEvent: "generateContent (finishReason)", TargetEvent: "chat.completion.chunk + [DONE]", Note: "finish_reason"},
+		}
+	case strings.EqualFold(client, "Anthropic") && strings.EqualFold(upstream, "Gemini"):
+		return []EventMappingInfo{
+			{SourceEvent: "generateContent (parts.text)", TargetEvent: "content_block_delta", Note: "delta.type=text_delta"},
+			{SourceEvent: "generateContent (parts.thought)", TargetEvent: "content_block_delta", Note: "delta.type=thinking_delta"},
+			{SourceEvent: "generateContent (parts.functionCall)", TargetEvent: "content_block_start + content_block_delta", Note: "tool_use + input_json_delta"},
+			{SourceEvent: "generateContent (usageMetadata)", TargetEvent: "message_delta", Note: "usage (input_tokens / output_tokens)"},
+			{SourceEvent: "generateContent (finishReason)", TargetEvent: "message_delta + message_stop", Note: "stop_reason + 结束"},
+		}
+	default:
+		return []EventMappingInfo{
+			{SourceEvent: upstream + " SSE", TargetEvent: client + " SSE", Note: "状态机流式桥接"},
+		}
+	}
 }
 
 func extractInputSummary(dir, src string, streaming bool, payload, eventName string) map[string]any {

@@ -290,3 +290,61 @@ func TestForwardStreamingEstablishVsIdleTimeout(t *testing.T) {
 		t.Fatalf("SendWithRetry stream body interrupted prematurely: err=%v body=%s", err, string(bodyBytes))
 	}
 }
+
+func TestExtractUsageFromChunkProtocols(t *testing.T) {
+	cases := []struct {
+		name            string
+		proto           string
+		chunk           string
+		in, cached, out int64
+	}{
+		{
+			name:   "responses_raw_json",
+			proto:  "Responses",
+			chunk:  `{"type":"response.completed","response":{"id":"r1","status":"completed","usage":{"input_tokens":120,"input_tokens_details":{"cached_tokens":30},"output_tokens":15}}}`,
+			in:     90,
+			cached: 30,
+			out:    15,
+		},
+		{
+			name:   "responses_sse_framed",
+			proto:  "Responses",
+			chunk:  "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"usage\":{\"input_tokens\":80,\"input_tokens_details\":{\"cached_tokens\":20},\"output_tokens\":10}}}\n\n",
+			in:     60,
+			cached: 20,
+			out:    10,
+		},
+		{
+			name:   "anthropic_message_start_raw_json",
+			proto:  "Anthropic",
+			chunk:  `{"type":"message_start","message":{"id":"msg_1","usage":{"input_tokens":50,"cache_read_input_tokens":12,"output_tokens":3}}}`,
+			in:     50,
+			cached: 12,
+			out:    3,
+		},
+		{
+			name:   "openai_raw_json",
+			proto:  "OpenAI",
+			chunk:  `{"id":"c1","choices":[],"usage":{"prompt_tokens":100,"prompt_tokens_details":{"cached_tokens":40},"completion_tokens":25}}`,
+			in:     60,
+			cached: 40,
+			out:    25,
+		},
+		{
+			name:   "gemini_wrapped_raw_json",
+			proto:  "Gemini",
+			chunk:  `{"response":{"usageMetadata":{"promptTokenCount":70,"cachedContentTokenCount":10,"candidatesTokenCount":9}}}`,
+			in:     70,
+			cached: 10,
+			out:    9,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			in, cached, out, ok := ExtractUsageFromChunk([]byte(tc.chunk), tc.proto)
+			if !ok || in != tc.in || cached != tc.cached || out != tc.out {
+				t.Fatalf("got %d/%d/%d ok=%v, want %d/%d/%d ok=true", in, cached, out, ok, tc.in, tc.cached, tc.out)
+			}
+		})
+	}
+}

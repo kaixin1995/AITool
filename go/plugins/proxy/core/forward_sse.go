@@ -249,17 +249,44 @@ func splitSSEEvents(sseText string) []string {
 	return out
 }
 
-// extractUsageFromSSEPayload 流式块 usage 提取（choices[].usage / usage 字段）。
+// extractUsageObjectFromRoot 从 OpenAI/Responses/Anthropic/Gemini 的单块或整包 JSON 根对象提取 usage map。
+func extractUsageObjectFromRoot(root map[string]any, protocolType string) (map[string]any, string, bool) {
+	if root == nil {
+		return nil, protocolType, false
+	}
+	if u, ok := root["usage"].(map[string]any); ok && u != nil {
+		return u, protocolType, true
+	}
+	if resp, ok := root["response"].(map[string]any); ok && resp != nil {
+		if u, ok := resp["usage"].(map[string]any); ok && u != nil {
+			return u, protocolType, true
+		}
+		if u, ok := resp["usageMetadata"].(map[string]any); ok && u != nil {
+			return u, "Gemini", true
+		}
+	}
+	if msg, ok := root["message"].(map[string]any); ok && msg != nil {
+		if u, ok := msg["usage"].(map[string]any); ok && u != nil {
+			return u, protocolType, true
+		}
+	}
+	if u, ok := root["usageMetadata"].(map[string]any); ok && u != nil {
+		return u, "Gemini", true
+	}
+	return nil, protocolType, false
+}
+
+// extractUsageFromSSEPayload 流式块 usage 提取（兼容 OpenAI/Responses response.usage / Anthropic message.usage / Gemini usageMetadata）。
 func extractUsageFromSSEPayload(payload, protocolType string) (int64, int64, int64, bool) {
 	var root map[string]any
 	if json.Unmarshal([]byte(payload), &root) != nil {
 		return 0, 0, 0, false
 	}
-	u, ok := root["usage"].(map[string]any)
+	u, proto, ok := extractUsageObjectFromRoot(root, protocolType)
 	if !ok {
 		return 0, 0, 0, false
 	}
-	in, cached, outp := extractUsageFromMap(u, protocolType)
+	in, cached, outp := extractUsageFromMap(u, proto)
 	return in, cached, outp, true
 }
 
@@ -271,8 +298,8 @@ func ExtractUsage(body []byte, protocolType string) (int64, int64, int64) {
 	if json.Unmarshal(body, &root) != nil {
 		return 0, 0, 0
 	}
-	if u, ok := root["usage"].(map[string]any); ok {
-		in, cached, outp := extractUsageFromMap(u, protocolType)
+	if u, proto, ok := extractUsageObjectFromRoot(root, protocolType); ok {
+		in, cached, outp := extractUsageFromMap(u, proto)
 		return in, cached, outp
 	}
 	return 0, 0, 0
@@ -337,9 +364,16 @@ func extractUsageFromMap(u map[string]any, protocolType string) (int64, int64, i
 	return input, cached, output
 }
 
-// ExtractUsageFromChunk 原始 SSE 块中的 usage 提取（流式扫描用）。
+// ExtractUsageFromChunk 原始 SSE 块或单条事件 JSON 载荷中的 usage 提取（流式扫描用）。
 func ExtractUsageFromChunk(chunk []byte, protocolType string) (int64, int64, int64, bool) {
-	for _, evt := range splitSSEEvents(string(chunk)) {
+	text := strings.TrimSpace(string(chunk))
+	if text == "" {
+		return 0, 0, 0, false
+	}
+	if strings.HasPrefix(text, "{") {
+		return extractUsageFromSSEPayload(text, protocolType)
+	}
+	for _, evt := range splitSSEEvents(text) {
 		if in, cached, out, ok := extractUsageFromSSEPayload(strings.TrimSpace(evt), protocolType); ok {
 			return in, cached, out, true
 		}

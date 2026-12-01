@@ -25,7 +25,7 @@ func NewPlugin(d Deps) *Plugin {
 		d:     d,
 		store: store,
 		admin: &AdminAPI{d: d},
-		hook:  &TraceHook{Store: store},
+		hook:  &TraceHook{Store: store, Metadata: d.Metadata},
 	}
 }
 

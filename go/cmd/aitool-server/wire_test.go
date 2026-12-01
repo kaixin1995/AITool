@@ -818,3 +818,240 @@ func TestRealHTTPServerEndToEndChatDetectionAndAuth(t *testing.T) {
 		t.Fatalf("logout empty body failed: %d %s", rLogout.StatusCode, bLogout)
 	}
 }
+
+func TestDeveloperInvocationsStreamingTraceParity(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	dbPath := filepath.Join(tmp, "aitool-trace.db")
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/responses" {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_stream_1\"}}\n\n")
+			_, _ = io.WriteString(w, "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"你好\"}\n\n")
+			_, _ = io.WriteString(w, "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_stream_1\",\"status\":\"completed\",\"usage\":{\"input_tokens\":120,\"input_tokens_details\":{\"cached_tokens\":30},\"output_tokens\":15}}}\n\n")
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer up.Close()
+
+	backend, err := sqlite.Open(dbPath, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer backend.Close()
+	if err := backend.InitializeDatabase(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := backend.Writer().ExecContext(ctx,
+		`UPDATE SystemRuntimeSettings SET DeveloperFeaturesEnabled=1, DeveloperTraceEnabled=1 WHERE Id=1`); err != nil {
+		t.Fatal(err)
+	}
+
+	now := domain.NowDbTime()
+	siteID := "11111111-2222-3333-4444-555555555501"
+	modelID := "11111111-2222-3333-4444-555555555502"
+	mapID := "11111111-2222-3333-4444-555555555503"
+	keyID := "11111111-2222-3333-4444-555555555504"
+	rawKey := "sk-trace-parity-key"
+	sum := sha256.Sum256([]byte(rawKey))
+	keyHash := strings.ToUpper(hex.EncodeToString(sum[:]))
+
+	for _, rec := range []any{
+		&domain.Site{Id: siteID, Name: "StarSite", BaseUrl: up.URL, EndpointPathMode: "standard-root", ApiKey: "sk-up", ProtocolType: "Responses", SupportsResponses: true, IsEnabled: true, ClientEmulation: "default", CreatedAt: now},
+		&domain.ModelLibraryItem{Id: modelID, ModelName: "gpt-6.1-sol", DisplayName: "gpt-6.1-sol", ModelType: "chat", IsEnabled: true, ClientEmulation: "default", CreatedAt: now},
+		&domain.SiteModelMapping{Id: mapID, SiteId: siteID, ModelLibraryItemId: modelID, RemoteModelName: "gpt-6.1-sol", IsEnabled: true, ClientEmulation: "default"},
+		&domain.ProxyRouteRule{Id: "11111111-2222-3333-4444-555555555505", ExternalModelName: "1M", UpstreamModelName: "gpt-6.1-sol", TargetKind: "Site", SiteId: siteID, SiteModelName: "gpt-6.1-sol", Priority: 1, IsEnabled: true, AvailabilityMode: "always", TimeRangesJson: "[]"},
+		&domain.ProxyAccessKey{Id: keyID, KeyName: "TraceKey", AccessKeyHash: keyHash, MaskedValue: "sk-tr...ey", IsEnabled: true, AllowedRouteNames: "[]"},
+	} {
+		if err := storage.Insert(ctx, backend.Writer(), rec); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	localAuth := crypto.NewLocalAuthSettings(filepath.Join(tmp, ".aitool-auth.json"))
+	signingKey, err := localAuth.ResolveSigningKey("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	jwtSvc, err := crypto.NewJWTService(crypto.JWTOptions{Issuer: "AITool", Audience: "AIToolAdmin", SigningKey: signingKey, AccessTokenMinutes: 60, RefreshTokenDays: 7}, backend.Writer())
+	if err != nil {
+		t.Fatal(err)
+	}
+	authP := &auth.Plugin{Auth: localAuth, Limiter: crypto.NewLoginRateLimitService(), JWT: jwtSvc, Reader: backend.Reader()}
+
+	k := kernel.New(kernel.Options{Logger: logger, Guard: func(next http.Handler) http.Handler { return next }})
+	defer k.Shutdown(ctx)
+	if err := k.AttachStateStore(ctx, kernel.NewSQLitePluginStateStore(backend.Writer(), backend.Reader())); err != nil {
+		t.Fatal(err)
+	}
+	if err := k.Register(authP); err != nil {
+		t.Fatal(err)
+	}
+	if err := k.Register(sqlite.NewStoragePlugin(backend)); err != nil {
+		t.Fatal(err)
+	}
+
+	metaCache := metadata.NewCache(backend.Reader(), logger)
+	pricingSvc := pricing.NewDefault(tmp, logger)
+	pricingSvc.SetEmbeddedTemplate(pricing.DefaultTemplate)
+	vendorSvc := vendorcatalog.NewDefault(tmp)
+	vendorSvc.SetEmbeddedTemplate(vendorcatalog.DefaultTemplate)
+	circuits := coreproxy.NewCircuitStore(0, 0)
+	limiter := coreproxy.NewConcurrencyLimiter()
+	forwarder := coreproxy.NewForwarder()
+	telemetry := coreproxy.NewUsageLogWriter(backend.Writer(), logger)
+	defer telemetry.Close()
+
+	afterActivate, err := setupFullOrMinimalStack(
+		ctx, k, dbPath, t.TempDir(), backend, metaCache, pricingSvc, vendorSvc,
+		localAuth, authP.Limiter, circuits, limiter, forwarder, telemetry,
+		filepath.Join(tmp, "logs"), tmp, tmp, logger,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := k.ActivateAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if afterActivate != nil {
+		afterActivate(ctx)
+	}
+
+	srv := httptest.NewServer((&web.Server{Kernel: k, WWWRoot: t.TempDir()}).Handler())
+	defer srv.Close()
+	client := srv.Client()
+
+	postProxy := func(path, body string) string {
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+rawKey)
+		req.Header.Set("Content-Type", "application/json")
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("POST %s error: %v", path, err)
+		}
+		b, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		if res.StatusCode != 200 {
+			t.Fatalf("POST %s status=%d body=%s", path, res.StatusCode, string(b))
+		}
+		return string(b)
+	}
+
+	// 1. Streaming passthrough POST /v1/responses
+	if got := postProxy("/v1/responses", `{"model":"1M","input":"你好","stream":true}`); !strings.Contains(got, "response.completed") {
+		t.Fatalf("passthrough /v1/responses missing completed event: %s", got)
+	}
+
+	// 2. Bridged streaming POST /v1/chat/completions -> Responses upstream
+	if got := postProxy("/v1/chat/completions", `{"model":"1M","messages":[{"role":"user","content":"你好"}],"stream":true}`); !strings.Contains(got, "chat.completion.chunk") {
+		t.Fatalf("bridged /v1/chat/completions missing chunk event: %s", got)
+	}
+
+	// Query invocations list
+	resList, err := client.Get(srv.URL + "/api/admin/developer/invocations/list")
+	if err != nil || resList.StatusCode != 200 {
+		t.Fatalf("invocations list failed: %v %v", err, resList)
+	}
+	var listPayload struct {
+		Data struct {
+			Entries []struct {
+				TraceID     string `json:"traceId"`
+				RequestPath string `json:"requestPath"`
+			} `json:"entries"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(resList.Body).Decode(&listPayload); err != nil {
+		t.Fatal(err)
+	}
+	resList.Body.Close()
+	if len(listPayload.Data.Entries) != 2 {
+		t.Fatalf("expected 2 trace items, got %d", len(listPayload.Data.Entries))
+	}
+
+	seenPath := map[string]bool{}
+	for _, it := range listPayload.Data.Entries {
+		seenPath[it.RequestPath] = true
+		resDet, err := client.Get(srv.URL + "/api/admin/developer/invocations/" + it.TraceID)
+		if err != nil || resDet.StatusCode != 200 {
+			t.Fatalf("get trace detail %s failed: %v %v", it.TraceID, err, resDet)
+		}
+		var det struct {
+			Data struct {
+				RequestPath  string `json:"requestPath"`
+				ClientIP     string `json:"clientIp"`
+				ResponseBody string `json:"responseBody"`
+				InputTokens  int64  `json:"inputTokens"`
+				CachedTokens int64  `json:"cachedTokens"`
+				OutputTokens int64  `json:"outputTokens"`
+				Attempts     []struct {
+					Status         string `json:"status"`
+					ForwardingMode string `json:"forwardingMode"`
+					ResponseBody   string `json:"responseBody"`
+					InputTokens    int64  `json:"inputTokens"`
+					CachedTokens   int64  `json:"cachedTokens"`
+					OutputTokens   int64  `json:"outputTokens"`
+				} `json:"attempts"`
+			} `json:"data"`
+		}
+		if err := json.NewDecoder(resDet.Body).Decode(&det); err != nil {
+			t.Fatal(err)
+		}
+		resDet.Body.Close()
+		if strings.Contains(det.Data.ClientIP, ":") {
+			t.Fatalf("clientIp should strip port, got %q", det.Data.ClientIP)
+		}
+		if det.Data.InputTokens != 90 || det.Data.CachedTokens != 30 || det.Data.OutputTokens != 15 {
+			t.Fatalf("path %s detail tokens = %d/%d/%d, want 90/30/15", it.RequestPath, det.Data.InputTokens, det.Data.CachedTokens, det.Data.OutputTokens)
+		}
+		if len(det.Data.Attempts) != 1 {
+			t.Fatalf("path %s expected 1 attempt, got %d", it.RequestPath, len(det.Data.Attempts))
+		}
+		att := det.Data.Attempts[0]
+		if att.Status != "success" || att.InputTokens != 90 || att.CachedTokens != 30 || att.OutputTokens != 15 {
+			t.Fatalf("path %s attempt mismatch: %+v", it.RequestPath, att)
+		}
+		if det.Data.ResponseBody == "" || att.ResponseBody == "" {
+			t.Fatalf("path %s response bodies must not be empty: detail=%q attempt=%q", it.RequestPath, det.Data.ResponseBody, att.ResponseBody)
+		}
+		if it.RequestPath == "/v1/responses" {
+			if att.ForwardingMode != "direct" || !strings.Contains(det.Data.ResponseBody, "response.completed") {
+				t.Fatalf("passthrough trace mismatch: mode=%q detail=%q", att.ForwardingMode, det.Data.ResponseBody)
+			}
+		} else if it.RequestPath == "/v1/chat/completions" {
+			if att.ForwardingMode != "bridge" || !strings.Contains(det.Data.ResponseBody, "chat.completion.chunk") || !strings.Contains(att.ResponseBody, "response.completed") {
+				t.Fatalf("bridged trace mismatch: mode=%q client=%q upstream=%q", att.ForwardingMode, det.Data.ResponseBody, att.ResponseBody)
+			}
+		}
+	}
+	if !seenPath["/v1/responses"] || !seenPath["/v1/chat/completions"] {
+		t.Fatalf("expected both /v1/responses and /v1/chat/completions paths, got %+v", seenPath)
+	}
+
+	// 3. Disabling DeveloperTraceEnabled prevents recording new traces
+	if _, err := backend.Writer().ExecContext(ctx, `UPDATE SystemRuntimeSettings SET DeveloperTraceEnabled=0 WHERE Id=1`); err != nil {
+		t.Fatal(err)
+	}
+	metaCache.Invalidate()
+	_ = postProxy("/v1/responses", `{"model":"1M","input":"ignored","stream":true}`)
+	if _, err := backend.Writer().ExecContext(ctx, `UPDATE SystemRuntimeSettings SET DeveloperTraceEnabled=1 WHERE Id=1`); err != nil {
+		t.Fatal(err)
+	}
+	metaCache.Invalidate()
+	resList2, err := client.Get(srv.URL + "/api/admin/developer/invocations/list")
+	if err != nil || resList2.StatusCode != 200 {
+		t.Fatalf("invocations list after disable failed: %v", err)
+	}
+	var listPayload2 struct {
+		Data struct {
+			Entries []struct{ TraceID string `json:"traceId"` } `json:"entries"`
+		} `json:"data"`
+	}
+	_ = json.NewDecoder(resList2.Body).Decode(&listPayload2)
+	resList2.Body.Close()
+	if len(listPayload2.Data.Entries) != 2 {
+		t.Fatalf("expected trace count to stay 2 when DeveloperTraceEnabled=0, got %d", len(listPayload2.Data.Entries))
+	}
+}

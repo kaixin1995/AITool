@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -128,13 +129,14 @@ func (p *pipeline) execute(ctx context.Context, w http.ResponseWriter, r *http.R
 					AccessKeyID:     ak.Id,
 					AccessKeyName:   ak.KeyName,
 					ClientProtocol:  pluginsdk.ProtocolKind(req.ClientProtocol),
+					RequestPath:     requestPathForTrace(r, req),
 					Model:           req.ModelName,
 					Stream:          req.EnableStreaming,
 					ReasoningEffort: req.ReasoningEffort,
 					Source:          proxycore.SanitizeSource(req.Source),
 					RawBody:         req.RawBody,
 					Headers:         r.Header,
-					RemoteAddr:      r.RemoteAddr,
+					RemoteAddr:      clientIPOnly(r.RemoteAddr),
 					IsWebSocket:     req.EmitWSFrame != nil,
 					SessionSeed:     req.SessionSeed,
 				},
@@ -382,10 +384,12 @@ func (p *pipeline) runSingleAttempt(
 		limitKey := cand.SiteId + "|" + cand.SiteKeyId + "|" + cand.SiteModelName
 		slot := p.d.Concurrency.Acquire(ctx, limitKey, cand.MaxConcurrency, mode, queueTimeout)
 		if !slot.Acquired {
-			return &proxycore.ForwardResult{
+			failRes := &proxycore.ForwardResult{
 				StatusCode:   http.StatusTooManyRequests,
 				ErrorMessage: "model concurrency limit reached",
-			}, true, nil, "", "", 0
+			}
+			p.notifyAttemptHooks(ctx, hc, enteredHooks, cand, actualProto, false, req.EnableStreaming, req.RawBody, req.IncomingHeaders, "", "", "application/json", failRes)
+			return failRes, true, nil, "", "", 0
 		}
 		defer slot.Release()
 	}
@@ -401,6 +405,7 @@ func (p *pipeline) runSingleAttempt(
 				ErrorMessage: "forward_credential_invalid: " + lerr.Error(),
 			}
 			p.recordUsage(ak, req, cand, actualProto, reqID, attemptIdx, hasMoreAfter, false, failRes)
+			p.notifyAttemptHooks(ctx, hc, enteredHooks, cand, actualProto, false, req.EnableStreaming, req.RawBody, req.IncomingHeaders, "", "", "application/json", failRes)
 			return failRes, true, nil, "", "", 0
 		}
 		if lease != nil {
@@ -421,6 +426,7 @@ func (p *pipeline) runSingleAttempt(
 				ErrorMessage: "egress policy failed: " + egErr.Error(),
 			}
 			p.recordUsage(ak, req, cand, actualProto, reqID, attemptIdx, hasMoreAfter, false, failRes)
+			p.notifyAttemptHooks(ctx, hc, enteredHooks, cand, actualProto, false, req.EnableStreaming, req.RawBody, req.IncomingHeaders, "", "", "application/json", failRes)
 			if p.d.Policy != nil {
 				p.d.Policy.RecordFailure(ctx, cand, failRes.StatusCode, failRes.ErrorMessage, 0, rt.TieredRouteCooldownEnabled)
 			}
@@ -452,6 +458,7 @@ func (p *pipeline) runSingleAttempt(
 			ErrorMessage: "candidate header invalid: " + herr.Error(),
 		}
 		p.recordUsage(ak, req, cand, actualProto, reqID, attemptIdx, hasMoreAfter, bridgeMode, failRes)
+		p.notifyAttemptHooks(ctx, hc, enteredHooks, cand, actualProto, bridgeMode, req.EnableStreaming, preparedBody, req.IncomingHeaders, "", "", "application/json", failRes)
 		return failRes, true, nil, "", "", 0
 	}
 
@@ -465,6 +472,7 @@ func (p *pipeline) runSingleAttempt(
 				ErrorMessage: "session isolation failed: " + serr.Error(),
 			}
 			p.recordUsage(ak, req, cand, actualProto, reqID, attemptIdx, hasMoreAfter, bridgeMode, failRes)
+			p.notifyAttemptHooks(ctx, hc, enteredHooks, cand, actualProto, bridgeMode, req.EnableStreaming, preparedBody, headers, "", "", "application/json", failRes)
 			return failRes, true, nil, "", "", 0
 		}
 	}
@@ -485,6 +493,7 @@ func (p *pipeline) runSingleAttempt(
 				"attemptedModel":   cand.UpstreamModelName,
 				"targetBaseUrl":    cand.BaseUrl,
 				"upstreamProtocol": actualProto,
+				"forwardingMode":   forwardingModeOf(bridgeMode),
 			},
 		}
 		for _, h := range enteredHooks {
@@ -499,7 +508,9 @@ func (p *pipeline) runSingleAttempt(
 						msg = gwErr.Message
 					}
 				}
-				return &proxycore.ForwardResult{StatusCode: code, ErrorMessage: msg}, true, nil, "", "", 0
+				abortRes := &proxycore.ForwardResult{StatusCode: code, ErrorMessage: msg}
+				p.notifyAttemptHooks(ctx, hc, enteredHooks, cand, actualProto, bridgeMode, req.EnableStreaming, preparedBody, headers, "", "", "application/json", abortRes)
+				return abortRes, true, nil, "", "", 0
 			}
 		}
 		preparedBody = upReq.Body
@@ -560,11 +571,16 @@ func (p *pipeline) runSingleAttempt(
 
 	// 流式客户端路径（当 client要求 stream=true 且并非仅输出单条 compact JSON）
 	if req.EnableStreaming && !req.IsCompact && !summarizeCompact {
-		sRes, sFB, sRef, sID, sOut, sBytes := p.executeStreamingAttempt(
+		captureBodies := shouldCaptureBodies(hc)
+		sRes, sFB, sRef, sID, sOut, sBytes, upBody, cliBody := p.executeStreamingAttempt(
 			ctx, w, r, ak, req, rt, cand, actualProto, reqID, attemptIdx, hasMoreAfter,
-			fwdReq, bridgeMode, commitCtx, convKey,
+			fwdReq, bridgeMode, commitCtx, convKey, captureBodies,
 		)
-		p.notifyAttemptHooks(ctx, hc, enteredHooks, cand, actualProto, bridgeMode, true, preparedBody, headers, "", "text/event-stream", sRes)
+		ct := "text/event-stream"
+		if sRes != nil && !sRes.Success && sBytes == 0 && len(sRes.Body) > 0 {
+			ct = "application/json"
+		}
+		p.notifyAttemptHooks(ctx, hc, enteredHooks, cand, actualProto, bridgeMode, true, preparedBody, headers, upBody, cliBody, ct, sRes)
 		return sRes, sFB, sRef, sID, sOut, sBytes
 	}
 
@@ -622,6 +638,7 @@ func (p *pipeline) runSingleAttempt(
 
 	if fwdRes.IsCanceled {
 		p.recordUsage(ak, req, cand, actualProto, reqID, attemptIdx, false, bridgeMode, fwdRes)
+		p.notifyAttemptHooks(ctx, hc, enteredHooks, cand, actualProto, bridgeMode, false, fwdReq.PreparedRequestBody, headers, string(fwdRes.Body), string(adaptedBody), "application/json", fwdRes)
 		return fwdRes, false, nil, "", "", 0
 	}
 
@@ -631,6 +648,7 @@ func (p *pipeline) runSingleAttempt(
 			fwdRes.StatusCode = rerr.HTTPStatus()
 			fwdRes.ErrorMessage = rerr.Error()
 			p.recordUsage(ak, req, cand, actualProto, reqID, attemptIdx, hasMoreAfter, bridgeMode, fwdRes)
+			p.notifyAttemptHooks(ctx, hc, enteredHooks, cand, actualProto, bridgeMode, false, fwdReq.PreparedRequestBody, headers, string(fwdRes.Body), string(adaptedBody), "application/json", fwdRes)
 			return fwdRes, true, rerr, "", "", 0
 		}
 		completedID, completedOut = extractCompletedFieldsFromJSON(adaptedBody)
@@ -639,11 +657,12 @@ func (p *pipeline) runSingleAttempt(
 	strictBlocked := !fwdRes.Success && proxycore.ClientErrorBlocksFallback(rt.StrictClientErrorFallbackEnabled, fwdRes.StatusCode, firstNonEmptyStr(string(fwdRes.Body), fwdRes.ErrorMessage))
 	canFB := !fwdRes.Success && hasMoreAfter && !strictBlocked
 	p.recordUsage(ak, req, cand, actualProto, reqID, attemptIdx, canFB, bridgeMode, fwdRes)
-	respSnap := string(adaptedBody)
+	upstreamSnap := string(fwdRes.Body)
+	clientSnap := string(adaptedBody)
 	if !fwdRes.Success && len(fwdRes.Body) > 0 {
-		respSnap = string(fwdRes.Body)
+		clientSnap = upstreamSnap
 	}
-	p.notifyAttemptHooks(ctx, hc, enteredHooks, cand, actualProto, bridgeMode, false, fwdReq.PreparedRequestBody, headers, respSnap, "application/json", fwdRes)
+	p.notifyAttemptHooks(ctx, hc, enteredHooks, cand, actualProto, bridgeMode, false, fwdReq.PreparedRequestBody, headers, upstreamSnap, clientSnap, "application/json", fwdRes)
 
 	if fwdRes.Success {
 		if p.d.Circuits != nil {
@@ -706,16 +725,18 @@ func (p *pipeline) executeStreamingAttempt(
 	bridgeMode bool,
 	commitCtx *ReferenceCommitContext,
 	convKey string,
-) (*proxycore.ForwardResult, bool, *ReferenceGuardError, string, string, int64) {
+	captureBodies bool,
+) (*proxycore.ForwardResult, bool, *ReferenceGuardError, string, string, int64, string, string) {
 	started := time.Now()
 	resp, connectFail, _ := p.d.Forwarder.SendWithRetry(ctx, fwdReq)
 	if resp == nil {
 		if connectFail == nil {
 			connectFail = &proxycore.ForwardResult{StatusCode: http.StatusBadGateway, ErrorMessage: "upstream connect failed"}
 		}
+		errBody := string(connectFail.Body)
 		if connectFail.IsCanceled {
 			p.recordUsage(ak, req, cand, actualProto, reqID, attemptIdx, false, bridgeMode, connectFail)
-			return connectFail, false, nil, "", "", 0
+			return connectFail, false, nil, "", "", 0, errBody, errBody
 		}
 		strictBlocked := proxycore.ClientErrorBlocksFallback(rt.StrictClientErrorFallbackEnabled, connectFail.StatusCode, firstNonEmptyStr(string(connectFail.Body), connectFail.ErrorMessage))
 		canFB := hasMoreAfter && !strictBlocked
@@ -723,7 +744,7 @@ func (p *pipeline) executeStreamingAttempt(
 		if p.d.Policy != nil {
 			p.d.Policy.RecordFailure(ctx, cand, connectFail.StatusCode, string(connectFail.Body), connectFail.RetryAfterSeconds, rt.TieredRouteCooldownEnabled)
 		}
-		return connectFail, canFB, nil, "", "", 0
+		return connectFail, canFB, nil, "", "", 0, errBody, errBody
 	}
 	defer resp.Body.Close()
 
@@ -732,12 +753,12 @@ func (p *pipeline) executeStreamingAttempt(
 		ctx, w, req.EmitWSFrame, resp, started,
 		req.ClientProtocol, actualProto, cand.SiteModelName, req.RawBody,
 		req.IsCompletions, rt.StreamHeadBufferEnabled, idleTimeout,
-		p.d.Converters, p.d.RefGuard, commitCtx,
+		p.d.Converters, p.d.RefGuard, commitCtx, captureBodies,
 	)
 
 	if out.Result.IsCanceled {
 		p.recordUsage(ak, req, cand, actualProto, reqID, attemptIdx, false, bridgeMode, &out.Result)
-		return &out.Result, false, nil, "", "", out.BytesWritten
+		return &out.Result, false, nil, "", "", out.BytesWritten, out.UpstreamResponseBody, out.ClientResponseBody
 	}
 
 	canFB := !out.Result.Success && out.BytesWritten == 0 && out.CanFallback && hasMoreAfter
@@ -750,13 +771,13 @@ func (p *pipeline) executeStreamingAttempt(
 		if p.d.Policy != nil && p.d.Policy.Affinity != nil && convKey != "" {
 			p.d.Policy.Affinity.RecordSuccess(convKey, cand.CircuitKey)
 		}
-		return &out.Result, false, nil, out.CompletedID, out.CompletedOut, out.BytesWritten
+		return &out.Result, false, nil, out.CompletedID, out.CompletedOut, out.BytesWritten, out.UpstreamResponseBody, out.ClientResponseBody
 	}
 
 	if p.d.Policy != nil {
 		p.d.Policy.RecordFailure(ctx, cand, out.Result.StatusCode, out.Result.ErrorMessage, 0, rt.TieredRouteCooldownEnabled)
 	}
-	return &out.Result, canFB, out.ReferenceFault, "", "", out.BytesWritten
+	return &out.Result, canFB, out.ReferenceFault, "", "", out.BytesWritten, out.UpstreamResponseBody, out.ClientResponseBody
 }
 
 func (p *pipeline) recordUsage(
@@ -1272,20 +1293,18 @@ func (p *pipeline) notifyAttemptHooks(
 	isStreaming bool,
 	prepBody []byte,
 	headers http.Header,
-	respBody string,
+	upstreamRespBody string,
+	clientRespBody string,
 	contentType string,
 	res *proxycore.ForwardResult,
 ) {
 	if hc == nil || len(hooks) == 0 || res == nil {
 		return
 	}
-	if hc.Values["devtools.trace.id"] == nil && hc.Values["devtools.dumps.ctx"] == nil {
+	if !shouldCaptureBodies(hc) {
 		return
 	}
-	fwdMode := "direct"
-	if bridgeMode {
-		fwdMode = "bridge"
-	}
+	fwdMode := forwardingModeOf(bridgeMode)
 	status := "failed"
 	if res.IsCanceled {
 		status = "canceled"
@@ -1298,7 +1317,15 @@ func (p *pipeline) notifyAttemptHooks(
 			flatHdrs[k] = strings.Join(vs, ", ")
 		}
 	}
-	hc.Values["devtools.final_response_body"] = respBody
+	attemptResp := upstreamRespBody
+	if attemptResp == "" {
+		attemptResp = clientRespBody
+	}
+	finalResp := clientRespBody
+	if finalResp == "" {
+		finalResp = upstreamRespBody
+	}
+	hc.Values["devtools.final_response_body"] = finalResp
 	hc.Values["devtools.content_type"] = contentType
 	hc.Values["devtools.is_streaming"] = isStreaming
 	hc.Values["devtools.trace.attempt"] = map[string]any{
@@ -1312,7 +1339,7 @@ func (p *pipeline) notifyAttemptHooks(
 		"errorMessage":           errorMessageForLog(res),
 		"preparedRequestBody":    string(prepBody),
 		"preparedRequestHeaders": flatHdrs,
-		"responseBody":           respBody,
+		"responseBody":           attemptResp,
 		"responseContentType":    contentType,
 		"isStreaming":            isStreaming,
 		"inputTokens":            res.InputTokens,
@@ -1323,6 +1350,53 @@ func (p *pipeline) notifyAttemptHooks(
 	for _, h := range hooks {
 		_, _ = h.OnUpstreamResponseHead(ctx, hc, res.StatusCode, nil)
 	}
+}
+
+func shouldCaptureBodies(hc *pluginsdk.HookContext) bool {
+	return hc != nil && (hc.Values["devtools.trace.id"] != nil || hc.Values["devtools.dumps.ctx"] != nil)
+}
+
+func forwardingModeOf(bridgeMode bool) string {
+	if bridgeMode {
+		return "bridge"
+	}
+	return "direct"
+}
+
+func clientIPOnly(remoteAddr string) string {
+	s := strings.TrimSpace(remoteAddr)
+	if s == "" {
+		return ""
+	}
+	if host, _, err := net.SplitHostPort(s); err == nil && host != "" {
+		return host
+	}
+	return s
+}
+
+func requestPathForTrace(r *http.Request, req *inboundRequest) string {
+	if r != nil && r.URL != nil {
+		if p := strings.TrimSpace(r.URL.Path); p != "" {
+			return p
+		}
+	}
+	if req != nil {
+		switch {
+		case req.IsCompact:
+			return "/v1/responses/compact"
+		case req.IsEmbeddings:
+			return "/v1/embeddings"
+		case req.IsCompletions:
+			return "/v1/completions"
+		case strings.EqualFold(req.ClientProtocol, "Anthropic"):
+			return "/v1/messages"
+		case strings.EqualFold(req.ClientProtocol, "Responses"):
+			return "/v1/responses"
+		case strings.EqualFold(req.ClientProtocol, "Gemini"):
+			return "/v1beta/models"
+		}
+	}
+	return "/v1/chat/completions"
 }
 
 func init() { _ = errors.Is }

@@ -113,6 +113,34 @@ func TestProtocolDiagnosticsAndAiLoop(t *testing.T) {
 	if w.Code != 200 || !strings.Contains(w.Body.String(), "message_start") || !strings.Contains(w.Body.String(), "content_block_delta") {
 		t.Fatalf("streaming OpenAI->Anthropic failed: %d %s", w.Code, w.Body.String())
 	}
+	var streamDiagResp struct {
+		Data struct {
+			Chain struct {
+				Stages []struct {
+					Kind string `json:"kind"`
+				} `json:"stages"`
+				EventMappings []struct {
+					Source string `json:"source"`
+					Target string `json:"target"`
+				} `json:"eventMappings"`
+			} `json:"chain"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &streamDiagResp); err != nil {
+		t.Fatalf("unmarshal streaming diagnostics failed: %v", err)
+	}
+	if len(streamDiagResp.Data.Chain.Stages) != 5 {
+		t.Fatalf("expected 5 chain stages matching .NET, got %d: %+v", len(streamDiagResp.Data.Chain.Stages), streamDiagResp.Data.Chain.Stages)
+	}
+	wantStages := []string{"client-request", "transform", "upstream", "transform-response", "client-response"}
+	for i, want := range wantStages {
+		if streamDiagResp.Data.Chain.Stages[i].Kind != want {
+			t.Fatalf("stage[%d] = %q, want %q", i, streamDiagResp.Data.Chain.Stages[i].Kind, want)
+		}
+	}
+	if len(streamDiagResp.Data.Chain.EventMappings) == 0 {
+		t.Fatalf("expected non-empty eventMappings for streaming protocol bridge")
+	}
 
 	badStreamReq := map[string]any{
 		"direction":      "request",

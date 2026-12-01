@@ -36,6 +36,7 @@ type ProxyRequestEnvelope struct {
 	Stream          bool         `json:"stream"`
 	ReasoningEffort string       `json:"reasoningEffort,omitempty"`
 	Source          string       `json:"source"` // claude-code/codex/open-code/zcode/deepseek-harness/chat/proxy...
+	RequestPath     string       `json:"requestPath,omitempty"`
 	RawBody         []byte       `json:"-"`
 	Headers         http.Header  `json:"-"`
 	RemoteAddr      string       `json:"remoteAddr,omitempty"`

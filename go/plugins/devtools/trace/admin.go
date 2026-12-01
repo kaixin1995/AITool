@@ -543,13 +543,27 @@ func countSummary(entries []TraceEntry) (failed, pending int) {
 // TraceHook 实现 pluginsdk.ProxyLifecycleHook，接入 CompiledPipeline 热路径。
 type TraceHook struct {
 	pluginsdk.HookBase
-	Store *Store
+	Store    *Store
+	Metadata *metadata.Cache
 }
+
+const hookKeyAttemptID = "devtools.trace.attempt_id"
 
 func (h *TraceHook) Name() string { return PluginID }
 
-func (h *TraceHook) OnRequestReceived(_ context.Context, hc *pluginsdk.HookContext) (pluginsdk.HookDecision, *pluginsdk.GatewayError) {
-	if h.Store == nil || hc == nil || hc.Envelope == nil {
+func (h *TraceHook) enabled(ctx context.Context) bool {
+	if h.Metadata == nil {
+		return true
+	}
+	rt, err := h.Metadata.GetRuntimeSettings(ctx)
+	if err != nil || rt == nil {
+		return true
+	}
+	return rt.DeveloperFeaturesEnabled && rt.DeveloperTraceEnabled
+}
+
+func (h *TraceHook) OnRequestReceived(ctx context.Context, hc *pluginsdk.HookContext) (pluginsdk.HookDecision, *pluginsdk.GatewayError) {
+	if h.Store == nil || hc == nil || hc.Envelope == nil || !h.enabled(ctx) {
 		return pluginsdk.DecisionContinue, nil
 	}
 	hdrs := map[string]string{}
@@ -558,13 +572,17 @@ func (h *TraceHook) OnRequestReceived(_ context.Context, hc *pluginsdk.HookConte
 			hdrs[k] = strings.Join(vs, ", ")
 		}
 	}
+	reqPath := strings.TrimSpace(hc.Envelope.RequestPath)
+	if reqPath == "" {
+		reqPath = "/v1"
+	}
 	id := h.Store.AddRequest(TraceRequest{
 		RequestID:      hc.RequestID,
 		Source:         hc.Envelope.Source,
 		UserAgent:      hc.Envelope.Headers.Get("User-Agent"),
 		ClientIP:       hc.Envelope.RemoteAddr,
 		ProtocolType:   string(hc.Envelope.ClientProtocol),
-		RequestPath:    "/v1",
+		RequestPath:    reqPath,
 		RequestModel:   hc.Envelope.Model,
 		RequestBody:    string(hc.Envelope.RawBody),
 		RequestHeaders: hdrs,
@@ -582,7 +600,25 @@ func (h *TraceHook) BeforeUpstreamSend(_ context.Context, hc *pluginsdk.HookCont
 		siteName, _ := req.Values["targetSiteName"].(string)
 		modelName, _ := req.Values["attemptedModel"].(string)
 		upProto, _ := req.Values["upstreamProtocol"].(string)
+		fwdMode, _ := req.Values["forwardingMode"].(string)
+		flatHdrs := map[string]string{}
+		for k, vs := range req.Header {
+			if len(vs) > 0 {
+				flatHdrs[k] = strings.Join(vs, ", ")
+			}
+		}
 		h.Store.RecordPrepared(id, siteID, siteName, modelName, upProto, string(req.Body), req.Header)
+		attID := h.Store.BeginAttempt(id, TraceAttempt{
+			TargetSiteID:           siteID,
+			TargetSiteName:         siteName,
+			AttemptedModel:         modelName,
+			ForwardingMode:         fwdMode,
+			UpstreamProtocolType:   upProto,
+			Status:                 "pending",
+			PreparedRequestBody:    string(req.Body),
+			PreparedRequestHeaders: flatHdrs,
+		})
+		hc.Values[hookKeyAttemptID] = attID
 	}
 	return pluginsdk.DecisionContinue, nil
 }
@@ -617,7 +653,10 @@ func (h *TraceHook) OnUpstreamResponseHead(_ context.Context, hc *pluginsdk.Hook
 		}
 		bVal := func(k string) bool { v, _ := raw[k].(bool); return v }
 		hdrs, _ := raw["preparedRequestHeaders"].(map[string]string)
-		h.Store.RecordAttempt(id, TraceAttempt{
+		attID, _ := hc.Values[hookKeyAttemptID].(string)
+		delete(hc.Values, hookKeyAttemptID)
+		h.Store.CompleteAttempt(id, attID, TraceAttempt{
+			AttemptID:              attID,
 			TargetSiteID:           str("targetSiteId"),
 			TargetSiteName:         str("targetSiteName"),
 			AttemptedModel:         str("attemptedModel"),
