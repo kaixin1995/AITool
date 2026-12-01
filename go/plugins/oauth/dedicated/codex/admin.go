@@ -1068,8 +1068,13 @@ func (a *AdminAPI) resetQuota(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	writeBare(w, http.StatusOK, resetQuotaBody(result))
+}
+
+// resetQuotaBody 重置结果的响应体（对齐 ResetQuota 的两种匿名对象）。
+func resetQuotaBody(result QuotaResetResult) any {
 	if !result.Completed {
-		writeBare(w, http.StatusOK, struct {
+		return struct {
 			Message         string `json:"message"`
 			Completed       bool   `json:"completed"`
 			CoolingCleared  bool   `json:"coolingCleared"`
@@ -1079,13 +1084,12 @@ func (a *AdminAPI) resetQuota(w http.ResponseWriter, r *http.Request) {
 			Completed:       false,
 			CoolingCleared:  result.CoolingCleared,
 			UnconfirmedStep: result.UnconfirmedStep,
-		})
-		return
+		}
 	}
-	writeBare(w, http.StatusOK, struct {
+	return struct {
 		Message   string `json:"message"`
 		Completed bool   `json:"completed"`
-	}{"已重置", true})
+	}{"已重置", true}
 }
 
 // ---- reset credits ----
