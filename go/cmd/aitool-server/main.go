@@ -11,6 +11,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"log/slog"
 	"net/http"
 	_ "net/http/pprof"
 	"os"
@@ -92,11 +93,19 @@ func main() {
 	idleCancel := config.StartIdleReleaser(context.Background(), cfg, gauge, logger)
 	defer idleCancel()
 
-	localAuth := crypto.NewLocalAuthSettings("")
+	resolvedDB := resolvePath(*dbPath)
+	authPath := resolvePath(".aitool-auth.json")
+	if dbDir := filepath.Dir(resolvedDB); dbDir != "" && dbDir != "." {
+		authPath = filepath.Join(dbDir, ".aitool-auth.json")
+	}
+	localAuth := crypto.NewLocalAuthSettings(authPath)
 	signingKey, err := localAuth.ResolveSigningKey(cfg.Jwt.SigningKey)
 	if err != nil {
 		logger.Error("宿主: 解析签名密钥失败", "error", err)
 		os.Exit(1)
+	}
+	if err := ensureBootstrapTokenOnStartup(localAuth, logger); err != nil {
+		logger.Warn("宿主: 生成部署初始化令牌告警", "error", err)
 	}
 	authPlugin := &auth.Plugin{Auth: localAuth, Limiter: crypto.NewLoginRateLimitService()}
 
@@ -122,7 +131,6 @@ func main() {
 		logger.Warn("宿主: 未找到 wwwroot/index.html，仅提供 API", "wwwroot", srv.WWWRoot)
 	}
 
-	resolvedDB := resolvePath(*dbPath)
 	backend, err := sqlite.Open(resolvedDB, logger)
 	if err != nil {
 		logger.Error("宿主: 打开数据库失败", "error", err, "path", *dbPath)
@@ -205,6 +213,28 @@ func main() {
 		os.Exit(1)
 	}
 	logger.Info("宿主: 已优雅退出")
+}
+
+// ensureBootstrapTokenOnStartup 对齐 .NET Program.cs：首次启动尚未配置后台密码时，
+// 立即在本地认证文件 (.aitool-auth.json) 预生成部署初始化令牌（BootstrapToken）。
+func ensureBootstrapTokenOnStartup(localAuth *crypto.LocalAuthSettings, logger *slog.Logger) error {
+	if localAuth == nil {
+		return nil
+	}
+	hash, err := localAuth.GetPasswordHash()
+	if err != nil {
+		return err
+	}
+	if hash != "" {
+		return nil
+	}
+	if _, err := localAuth.GetBootstrapToken(); err != nil {
+		return err
+	}
+	if logger != nil {
+		logger.Info("宿主: 首次启动未设密码，已在本地认证文件生成部署初始化令牌 (.aitool-auth.json)")
+	}
+	return nil
 }
 
 func timeNowMillis() int64 { return time.Now().UnixMilli() }

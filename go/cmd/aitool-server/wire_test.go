@@ -571,3 +571,47 @@ func TestGatewayWiringPhase9FullStackAndHooks(t *testing.T) {
 		t.Fatalf("plugins reload failed: %d %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestEnsureBootstrapTokenOnStartup(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	authPath := filepath.Join(t.TempDir(), ".aitool-auth.json")
+	la := crypto.NewLocalAuthSettings(authPath)
+	if _, err := la.ResolveSigningKey(""); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureBootstrapTokenOnStartup(la, logger); err != nil {
+		t.Fatalf("startup bootstrap gen failed: %v", err)
+	}
+	raw, err := os.ReadFile(authPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parsed struct {
+		SigningKey     string `json:"SigningKey"`
+		PasswordHash   string `json:"PasswordHash"`
+		BootstrapToken string `json:"BootstrapToken"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		t.Fatal(err)
+	}
+	if parsed.SigningKey == "" || parsed.PasswordHash != "" || len(parsed.BootstrapToken) != 64 || !la.IsBootstrapTokenValid(parsed.BootstrapToken) {
+		t.Fatalf("unexpected .aitool-auth.json after startup: %+v", parsed)
+	}
+	// 设置密码后，BootstrapToken 清空且再次启动不会再生
+	ok, err := la.TrySetInitialPassword("secret-pass-6")
+	if err != nil || !ok {
+		t.Fatalf("TrySetInitialPassword failed: ok=%v err=%v", ok, err)
+	}
+	if err := ensureBootstrapTokenOnStartup(la, logger); err != nil {
+		t.Fatalf("post-setup call failed: %v", err)
+	}
+	raw2, _ := os.ReadFile(authPath)
+	var parsed2 struct {
+		PasswordHash   string `json:"PasswordHash"`
+		BootstrapToken string `json:"BootstrapToken"`
+	}
+	_ = json.Unmarshal(raw2, &parsed2)
+	if parsed2.PasswordHash == "" || parsed2.BootstrapToken != "" {
+		t.Fatalf("expected cleared BootstrapToken when password configured, got %+v", parsed2)
+	}
+}
