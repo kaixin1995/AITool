@@ -445,7 +445,15 @@ func (p *pipeline) runSingleAttempt(
 	)
 
 	isAntigravity := protocore.IsAntigravityTarget(cand.BaseUrl) || strings.EqualFold(cand.ManagedSource, "google_oauth")
-	headers, _ := resolveCandidateHeaders(cand, actualProto, isAntigravity, req.IncomingHeaders, p.d.HeaderProfiles)
+	headers, herr := resolveCandidateHeaders(cand, actualProto, isAntigravity, req.IncomingHeaders, p.d.HeaderProfiles)
+	if herr != nil {
+		failRes := &proxycore.ForwardResult{
+			StatusCode:   http.StatusBadRequest,
+			ErrorMessage: "candidate header invalid: " + herr.Error(),
+		}
+		p.recordUsage(ak, req, cand, actualProto, reqID, attemptIdx, hasMoreAfter, bridgeMode, failRes)
+		return failRes, true, nil, "", "", 0
+	}
 
 	// 会话隔离重映射
 	if p.d.SessionGuard != nil && capturedSession != nil {
@@ -461,13 +469,16 @@ func (p *pipeline) runSingleAttempt(
 		}
 	}
 
+	reqTimeoutSec := resolveRequestTimeoutSeconds(rt)
+	idleTimeoutSec := resolveStreamIdleTimeoutSeconds(rt)
+
 	if hc != nil && len(enteredHooks) > 0 {
 		upReq := &pluginsdk.UpstreamSendRequest{
 			Method:  http.MethodPost,
 			URL:     strings.TrimRight(cand.BaseUrl, "/") + "/" + strings.TrimLeft(targetPath, "/"),
 			Header:  headers.Clone(),
 			Body:    preparedBody,
-			Timeout: time.Duration(maxInt(rt.ProxyRequestTimeoutSeconds, 120)) * time.Second,
+			Timeout: time.Duration(reqTimeoutSec) * time.Second,
 			Values: map[string]any{
 				"targetSiteId":     cand.SiteId,
 				"targetSiteName":   cand.SiteName,
@@ -507,13 +518,13 @@ func (p *pipeline) runSingleAttempt(
 		RequestBody:              req.RawBody,
 		PreparedRequestBody:      preparedBody,
 		EnableStreaming:          upstreamStream,
-		RequestTimeoutSeconds:    maxInt(rt.ProxyRequestTimeoutSeconds, 120),
+		RequestTimeoutSeconds:    reqTimeoutSec,
 		RetryCount:               maxInt(rt.ProxyRetryCount, 0),
 		RateLimitRetryCount:      maxInt(rt.RateLimitRetryCount, 0),
 		ForwardHeaders:           headers,
 		ManagedSource:            cand.ManagedSource,
 		IsGoogleAccount:          isAntigravity,
-		StreamIdleTimeoutSeconds: maxInt(rt.ProxyStreamIdleTimeoutSeconds, 90),
+		StreamIdleTimeoutSeconds: idleTimeoutSec,
 		Client:                   egressClient,
 	}
 	if oauthLease != nil {
@@ -716,7 +727,7 @@ func (p *pipeline) executeStreamingAttempt(
 	}
 	defer resp.Body.Close()
 
-	idleTimeout := time.Duration(maxInt(rt.ProxyStreamIdleTimeoutSeconds, 90)) * time.Second
+	idleTimeout := time.Duration(resolveStreamIdleTimeoutSeconds(rt)) * time.Second
 	out := bridgeSSEStream(
 		ctx, w, req.EmitWSFrame, resp, started,
 		req.ClientProtocol, actualProto, cand.SiteModelName, req.RawBody,
@@ -901,10 +912,10 @@ func (p *pipeline) loadRuntimeSettings(ctx context.Context) *domain.SystemRuntim
 		}
 	}
 	return &domain.SystemRuntimeSettings{
-		ProxyRequestTimeoutSeconds:     120,
+		ProxyRequestTimeoutSeconds:     60,
 		ProxyRetryCount:                1,
 		RateLimitRetryCount:            1,
-		ProxyStreamIdleTimeoutSeconds:  90,
+		ProxyStreamIdleTimeoutSeconds:  0,
 		ConcurrencyQueueTimeoutSeconds: 15,
 		RouteQuotaOrderingEnabled:      true,
 		SessionAffinityEnabled:         true,
@@ -912,6 +923,20 @@ func (p *pipeline) loadRuntimeSettings(ctx context.Context) *domain.SystemRuntim
 		StreamHeadBufferEnabled:        true,
 		ResponsesUnknownItemPolicy:     strPtr("warn"),
 	}
+}
+
+func resolveRequestTimeoutSeconds(rt *domain.SystemRuntimeSettings) int {
+	if rt != nil && rt.ProxyRequestTimeoutSeconds > 0 {
+		return rt.ProxyRequestTimeoutSeconds
+	}
+	return 60
+}
+
+func resolveStreamIdleTimeoutSeconds(rt *domain.SystemRuntimeSettings) int {
+	if rt != nil && rt.ProxyStreamIdleTimeoutSeconds > 0 {
+		return rt.ProxyStreamIdleTimeoutSeconds
+	}
+	return resolveRequestTimeoutSeconds(rt)
 }
 
 // HasNativeResponsesRoute 判断是否存在支持 Responses 原生透传的路由。

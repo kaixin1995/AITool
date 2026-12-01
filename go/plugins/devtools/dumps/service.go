@@ -289,10 +289,13 @@ func (s *Service) writeDump(now time.Time, category, subDir, dumpType string, li
 	maxBytes := s.MaxBodyLengthBytes()
 	safeHeaders := make(map[string]string, len(in.ClientHeaders))
 	for k, v := range in.ClientHeaders {
-		if strings.EqualFold(k, "authorization") || strings.EqualFold(k, "x-api-key") || strings.EqualFold(k, "x-goog-api-key") || strings.EqualFold(k, "cookie") {
-			safeHeaders[k] = "[REDACTED]"
-		} else {
+		if strings.TrimSpace(k) == "" {
+			continue
+		}
+		if isDumpAllowedHeader(k) {
 			safeHeaders[k] = v
+		} else {
+			safeHeaders[k] = "[REDACTED]"
 		}
 	}
 
@@ -795,6 +798,13 @@ func NewPlugin(d Deps) *Plugin {
 		hook:  &DumpHook{Svc: svc},
 		admin: &AdminAPI{svc: svc, meta: d.Metadata},
 	}
+}
+
+func isDumpAllowedHeader(name string) bool {
+	return strings.EqualFold(name, "User-Agent") ||
+		strings.EqualFold(name, "Content-Type") ||
+		strings.EqualFold(name, "Accept") ||
+		strings.EqualFold(name, "anthropic-version")
 }
 
 func (p *Plugin) Service() *Service { return p.svc }

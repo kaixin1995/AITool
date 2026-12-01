@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -136,53 +137,81 @@ func (a *DiagnosticsExecutorAdapter) Forward(ctx context.Context, clientProto, a
 	return res.Forward.Success, res.Forward.StatusCode, body, res.Forward.TotalDurationMs, res.Forward.ErrorMessage
 }
 
-// NewHeadersAiCompleter 返回调用系统已启用 AI 模型完成轻量文本补全的函数。
+// NewHeadersAiCompleter 返回调用「设置 -> AI 助手」配置的默认 AI 站点/模型完成单轮文本补全的函数（对齐 .NET AiAssistantService）。
 func NewHeadersAiCompleter(cache *metadata.Cache, inPlugin *inbound.Plugin) headers.AiCompleter {
 	return func(ctx context.Context, prompt string) (string, error) {
+		if strings.TrimSpace(prompt) == "" {
+			return "", errors.New("提示词为空")
+		}
 		if cache == nil || inPlugin == nil {
-			return "", errors.New("ai assistant unavailable")
+			return "", errors.New("AI 助手服务不可用")
+		}
+		rt, err := cache.GetRuntimeSettings(ctx)
+		if err != nil || rt == nil || rt.DefaultAiTargetMappingId == nil {
+			return "", errors.New("尚未配置默认 AI 站点/模型，请先到「设置 → AI 助手」选择")
+		}
+		mappingID := strings.TrimSpace(*rt.DefaultAiTargetMappingId)
+		if mappingID == "" || strings.Trim(mappingID, "0-") == "" {
+			return "", errors.New("尚未配置默认 AI 站点/模型，请先到「设置 → AI 助手」选择")
 		}
 		targets, err := cache.GetChatTargets(ctx, "")
-		if err != nil || len(targets) == 0 {
-			return "", errors.New("no enabled chat model configured")
+		if err != nil {
+			return "", errors.New("读取 AI 助手目标失败: " + err.Error())
 		}
-		var lastErr string
+		var target *metadata.RouteTarget
 		for _, opt := range targets {
-			if opt.Target == nil {
-				continue
+			if strings.EqualFold(opt.MappingID, mappingID) && opt.Target != nil {
+				target = opt.Target
+				break
 			}
-			reqJSON, _ := json.Marshal(map[string]any{
-				"model":       opt.Target.SiteModelName,
-				"stream":      false,
-				"temperature": 0,
-				"messages": []map[string]any{
-					{"role": "user", "content": prompt},
-				},
-			})
+		}
+		if target == nil {
+			return "", errors.New("配置的默认 AI 站点/模型已不存在或被禁用，请到「设置 → AI 助手」重新选择")
+		}
+
+		timeoutSec := rt.ProxyRequestTimeoutSeconds
+		if timeoutSec < 120 {
+			timeoutSec = 120
+		}
+		reqJSON, _ := json.Marshal(map[string]any{
+			"model":      target.SiteModelName,
+			"stream":     false,
+			"max_tokens": 8192,
+			"messages": []map[string]any{
+				{"role": "user", "content": prompt},
+			},
+		})
+
+		const maxAttempts = 2
+		for attempt := 1; attempt <= maxAttempts; attempt++ {
 			res := inPlugin.ForwardTarget(ctx, inbound.TargetExecInput{
 				ClientProtocol: "OpenAI",
-				ActualProtocol: opt.Target.ProtocolType,
-				Candidate:      opt.Target,
+				ActualProtocol: target.ProtocolType,
+				Candidate:      target,
 				RawBody:        reqJSON,
-				TimeoutSeconds: 45,
+				TimeoutSeconds: timeoutSec,
 				EgressPurpose:  "proxy",
 			})
-			if res.Forward != nil && res.Forward.Success {
-				if txt := extractAssistantText(res.AdaptedBody); txt != "" {
-					return txt, nil
-				}
-				if txt := extractAssistantText(res.Forward.Body); txt != "" {
-					return txt, nil
-				}
+			if res.Forward == nil {
+				return "", errors.New("AI 调用失败：无转发响应")
 			}
-			if res.Forward != nil && res.Forward.ErrorMessage != "" {
-				lastErr = res.Forward.ErrorMessage
+			if !res.Forward.Success {
+				return "", fmt.Errorf("AI 调用失败 (HTTP %d): %s", res.Forward.StatusCode, res.Forward.ErrorMessage)
+			}
+			if txt := extractAssistantText(res.AdaptedBody); strings.TrimSpace(txt) != "" {
+				return txt, nil
+			}
+			if txt := extractAssistantText(res.Forward.Body); strings.TrimSpace(txt) != "" {
+				return txt, nil
+			}
+			if attempt >= maxAttempts {
+				if hasReasoningWithoutText(res.AdaptedBody) || hasReasoningWithoutText(res.Forward.Body) {
+					return "", fmt.Errorf("AI 返回了空内容（已自动重试 %d 次）（模型只返回了思考内容没有正文，多为思考型模型在输出上限内未完成推理——建议在「设置 → AI 助手」换用非思考模型）", maxAttempts-1)
+				}
+				return "", fmt.Errorf("AI 返回了空内容（已自动重试 %d 次）", maxAttempts-1)
 			}
 		}
-		if lastErr == "" {
-			lastErr = "ai completion failed"
-		}
-		return "", errors.New(lastErr)
+		return "", errors.New("AI completion failed")
 	}
 }
 
@@ -194,27 +223,101 @@ func extractAssistantText(raw []byte) string {
 	if choices, ok := obj["choices"].([]any); ok && len(choices) > 0 {
 		if c0, ok := choices[0].(map[string]any); ok {
 			if msg, ok := c0["message"].(map[string]any); ok {
-				if txt, ok := msg["content"].(string); ok {
-					return txt
+				switch c := msg["content"].(type) {
+				case string:
+					if c != "" {
+						return c
+					}
+				case []any:
+					var sb strings.Builder
+					for _, part := range c {
+						if pm, ok := part.(map[string]any); ok {
+							if pt, _ := pm["type"].(string); pt == "" || pt == "text" || pt == "output_text" {
+								if txt, _ := pm["text"].(string); txt != "" {
+									sb.WriteString(txt)
+								}
+							}
+						}
+					}
+					if sb.Len() > 0 {
+						return sb.String()
+					}
 				}
+			}
+			if txt, ok := c0["text"].(string); ok && txt != "" {
+				return txt
 			}
 		}
 	}
 	if txt, ok := obj["output_text"].(string); ok && txt != "" {
 		return txt
 	}
+	if output, ok := obj["output"].([]any); ok {
+		var sb strings.Builder
+		for _, item := range output {
+			if im, ok := item.(map[string]any); ok && im["type"] == "message" {
+				if content, ok := im["content"].([]any); ok {
+					for _, part := range content {
+						if pm, ok := part.(map[string]any); ok && pm["type"] == "output_text" {
+							if txt, _ := pm["text"].(string); txt != "" {
+								sb.WriteString(txt)
+							}
+						}
+					}
+				}
+			}
+		}
+		if sb.Len() > 0 {
+			return sb.String()
+		}
+	}
 	if content, ok := obj["content"].([]any); ok {
 		var sb strings.Builder
 		for _, it := range content {
 			if m, ok := it.(map[string]any); ok {
-				if txt, ok := m["text"].(string); ok {
-					sb.WriteString(txt)
+				if t, _ := m["type"].(string); t == "" || t == "text" {
+					if txt, ok := m["text"].(string); ok {
+						sb.WriteString(txt)
+					}
 				}
 			}
 		}
 		return sb.String()
 	}
 	return ""
+}
+
+func hasReasoningWithoutText(raw []byte) bool {
+	var obj map[string]any
+	if json.Unmarshal(raw, &obj) != nil || obj == nil {
+		return false
+	}
+	if choices, ok := obj["choices"].([]any); ok && len(choices) > 0 {
+		if c0, ok := choices[0].(map[string]any); ok {
+			if msg, ok := c0["message"].(map[string]any); ok {
+				for _, k := range []string{"reasoning_content", "reasoning", "thinking"} {
+					if s, ok := msg[k].(string); ok && strings.TrimSpace(s) != "" {
+						return true
+					}
+				}
+			}
+		}
+	}
+	if content, ok := obj["content"].([]any); ok {
+		for _, it := range content {
+			if m, ok := it.(map[string]any); ok && m["type"] == "thinking" {
+				return true
+			}
+		}
+	}
+	if output, ok := obj["output"].([]any); ok {
+		for _, it := range output {
+			if m, ok := it.(map[string]any); ok && m["type"] == "reasoning" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // NewHeadersResolver 返回合并内置预设、自定义请求头及声明式 TOML 预设的求值器。

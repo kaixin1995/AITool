@@ -195,3 +195,98 @@ func TestEndpointPathResolution(t *testing.T) {
 func jsonUnmarshalForTest(r io.Reader, dest any) error {
 	return json.NewDecoder(r).Decode(dest)
 }
+
+func TestForwardHeaderInjectionRejected(t *testing.T) {
+	called := atomic.Bool{}
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called.Store(true)
+		w.WriteHeader(200)
+	}))
+	defer ts.Close()
+	res := newForwarder().Forward(context.Background(), baseReq(ts.URL, func(r *ForwardRequest) {
+		r.ForwardHeaders = http.Header{"X-Test": []string{"ok\r\nX-Injected: bad"}}
+	}))
+	if res.Success || called.Load() {
+		t.Fatalf("expected CR/LF header injection rejected before upstream dial, got %+v called=%v", res, called.Load())
+	}
+}
+
+func TestForwardErrorBodyCapped8KB(t *testing.T) {
+	bigErr := strings.Repeat("E", 32*1024)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = io.WriteString(w, bigErr)
+	}))
+	defer ts.Close()
+	res := newForwarder().Forward(context.Background(), baseReq(ts.URL, nil))
+	if res.Success || res.StatusCode != 502 {
+		t.Fatalf("expected 502 failure, got %+v", res)
+	}
+	if len(res.Body) > maxErrorResponseBody {
+		t.Fatalf("expected error body capped to <=%d bytes, got %d", maxErrorResponseBody, len(res.Body))
+	}
+}
+
+func TestForwardStreamingEstablishVsIdleTimeout(t *testing.T) {
+	// 1. Slow header > 1s RequestTimeoutSeconds => 504 on both Forward and SendWithRetry.
+	slowHeaderSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(1200 * time.Millisecond)
+		w.WriteHeader(200)
+	}))
+	defer slowHeaderSrv.Close()
+
+	res := newForwarder().Forward(context.Background(), baseReq(slowHeaderSrv.URL, func(r *ForwardRequest) {
+		r.EnableStreaming = true
+		r.RequestTimeoutSeconds = 1
+		r.StreamIdleTimeoutSeconds = 2
+	}))
+	if res.Success || res.StatusCode != 504 {
+		t.Fatalf("expected 504 on slow establish header in Forward, got %+v", res)
+	}
+
+	resp, failRes, _ := newForwarder().SendWithRetry(context.Background(), baseReq(slowHeaderSrv.URL, func(r *ForwardRequest) {
+		r.EnableStreaming = true
+		r.RequestTimeoutSeconds = 1
+		r.StreamIdleTimeoutSeconds = 2
+	}))
+	if resp != nil || failRes == nil || failRes.StatusCode != 504 {
+		t.Fatalf("expected 504 on slow establish header in SendWithRetry, got resp=%v fail=%+v", resp, failRes)
+	}
+
+	// 2. Fast header + 1.4s total stream duration (>1s establish timeout, <2s idle timeout) succeeds!
+	longStreamSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		f := w.(http.Flusher)
+		for i := 0; i < 4; i++ {
+			fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":\"%d\"}}]}\n\n", i)
+			f.Flush()
+			time.Sleep(350 * time.Millisecond)
+		}
+		fmt.Fprint(w, "data: [DONE]\n\n")
+		f.Flush()
+	}))
+	defer longStreamSrv.Close()
+
+	res2 := newForwarder().Forward(context.Background(), baseReq(longStreamSrv.URL, func(r *ForwardRequest) {
+		r.EnableStreaming = true
+		r.RequestTimeoutSeconds = 1
+		r.StreamIdleTimeoutSeconds = 2
+	}))
+	if !res2.Success || res2.IsStreamInterrupted {
+		t.Fatalf("stream exceeding establish timeout but active within idle timeout should succeed: %+v", res2)
+	}
+
+	resp2, failRes2, _ := newForwarder().SendWithRetry(context.Background(), baseReq(longStreamSrv.URL, func(r *ForwardRequest) {
+		r.EnableStreaming = true
+		r.RequestTimeoutSeconds = 1
+		r.StreamIdleTimeoutSeconds = 2
+	}))
+	if resp2 == nil || failRes2 != nil {
+		t.Fatalf("SendWithRetry stream connect should succeed: resp=%v fail=%+v", resp2, failRes2)
+	}
+	bodyBytes, err := io.ReadAll(resp2.Body)
+	_ = resp2.Body.Close()
+	if err != nil || !strings.Contains(string(bodyBytes), "[DONE]") {
+		t.Fatalf("SendWithRetry stream body interrupted prematurely: err=%v body=%s", err, string(bodyBytes))
+	}
+}

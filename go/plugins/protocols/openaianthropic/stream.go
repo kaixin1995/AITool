@@ -6,6 +6,7 @@ package openaianthropic
 
 import (
 	"encoding/json"
+	"sort"
 	"strings"
 )
 
@@ -155,8 +156,8 @@ func (s *AnthropicStreamState) ConvertChunk(chunkJSON string) string {
 		if delta == nil {
 			continue
 		}
-		// reasoning_content → thinking 块
-		if rc, ok := delta["reasoning_content"].(string); ok && rc != "" {
+		// reasoning_content / reasoning / thinking → thinking 块
+		if rc := extractReasoningDelta(delta); rc != "" {
 			if !s.thinkingOpen {
 				ev := s.openBlock("thinking")
 				out.WriteString(ev)
@@ -268,7 +269,13 @@ func (s *AnthropicStreamState) Complete() string {
 		})))
 		s.textOpen = false
 	}
-	for _, st := range s.toolStates {
+	toolKeys := make([]int, 0, len(s.toolStates))
+	for k := range s.toolStates {
+		toolKeys = append(toolKeys, k)
+	}
+	sort.Ints(toolKeys)
+	for _, k := range toolKeys {
+		st := s.toolStates[k]
 		if st.started && !st.closed {
 			out.WriteString(sseEvent("content_block_stop", mustJSON(map[string]any{
 				"type": "content_block_stop", "index": st.index,
@@ -292,4 +299,13 @@ func (s *AnthropicStreamState) Complete() string {
 	})))
 	out.WriteString(sseEvent("message_stop", mustJSON(map[string]any{"type": "message_stop"})))
 	return out.String()
+}
+
+func extractReasoningDelta(delta map[string]any) string {
+	for _, k := range []string{"reasoning_content", "reasoning", "thinking"} {
+		if s, ok := delta[k].(string); ok && s != "" {
+			return s
+		}
+	}
+	return ""
 }

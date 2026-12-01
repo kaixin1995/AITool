@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
@@ -20,13 +21,13 @@ const (
 	PublishedPasswordHashHash = "4EA27369A05BE38CF475000B83A20671D39BA6AD0EC04AC86976FED748E6C554"
 )
 
-// matchesPublished 值是否命中泄露指纹（SHA256 大写 hex）。
+// matchesPublished 值是否命中泄露指纹（SHA256 hex，大小写无关）。
 func matchesPublished(value, fingerprint string) bool {
 	if value == "" {
 		return false
 	}
 	sum := sha256.Sum256([]byte(value))
-	return hex.EncodeToString(sum[:]) == fingerprint
+	return strings.EqualFold(hex.EncodeToString(sum[:]), fingerprint)
 }
 
 type authFile struct {
@@ -84,13 +85,13 @@ func (l *LocalAuthSettings) ResolveSigningKey(configured string) (string, error)
 	return data.SigningKey, nil
 }
 
-// HasConfiguredPassword 报告是否已设置密码哈希。
+// HasConfiguredPassword 报告是否已设置密码哈希（泄露默认哈希视作未配置，拒绝认证并阻止跳过密码）。
 func (l *LocalAuthSettings) HasConfiguredPassword() bool {
 	data, err := l.read()
 	if err != nil {
 		return false
 	}
-	return data.PasswordHash != ""
+	return data.PasswordHash != "" && !matchesPublished(data.PasswordHash, PublishedPasswordHashHash)
 }
 
 // GetPasswordHash 读取密码哈希；命中泄露指纹直接拒绝启动（不自动重置）。
@@ -185,16 +186,21 @@ func (l *LocalAuthSettings) TrySetInitialPassword(password string) (bool, error)
 	return true, l.save(data)
 }
 
-// lockFile 独占锁（.lock 文件，最多重试 ~2.5s）。
+// lockFile 独占锁（O_EXCL + 陈旧锁自动回收，最多重试 ~2.5s）。
 func (l *LocalAuthSettings) lockFile() (func(), error) {
 	if err := os.MkdirAll(filepath.Dir(l.path), 0o755); err != nil && !os.IsExist(err) {
 		return nil, err
 	}
 	lockPath := l.path + ".lock"
 	for attempt := 0; ; attempt++ {
-		f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+		f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
 		if err == nil {
 			return func() { _ = f.Close(); _ = os.Remove(lockPath) }, nil
+		}
+		if os.IsExist(err) {
+			if info, serr := os.Stat(lockPath); serr == nil && time.Since(info.ModTime()) > 30*time.Second {
+				_ = os.Remove(lockPath)
+			}
 		}
 		if attempt >= 100 {
 			return nil, fmt.Errorf("crypto: 本地认证文件锁获取失败: %w", err)

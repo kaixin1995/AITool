@@ -506,15 +506,11 @@ func (a *AdminAPI) aiLatestVersion(w http.ResponseWriter, r *http.Request) {
 }
 
 func validateHeadersJSON(raw *string) string {
-	if raw == nil || strings.TrimSpace(*raw) == "" {
+	if raw == nil {
 		return ""
 	}
-	var m map[string]string
-	if err := json.Unmarshal([]byte(*raw), &m); err != nil {
+	if err := clientemulation.ValidateHeadersJSON(*raw); err != nil {
 		return err.Error()
-	}
-	if m == nil {
-		return `必须是一个 JSON Object（如 {"key": "value"}）`
 	}
 	return ""
 }

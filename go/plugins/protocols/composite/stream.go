@@ -1,6 +1,8 @@
 package composite
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"strings"
 
@@ -46,8 +48,8 @@ func newStreamSession(clientProto, upstreamProto, model string, originalRequest 
 			state: gemini.NewGeminiToAnthropicStreamState(),
 		}
 	case strings.EqualFold(clientProto, "Responses") && strings.EqualFold(upstreamProto, "OpenAI"):
-		st := responses.NewChatToResponsesState()
-		st.Model = model
+		st := responses.NewChatToResponsesStateWithRequest(model, originalRequest)
+		st.DeferChatCompletion = true
 		return &openAIToRespSession{
 			state: st,
 		}
@@ -267,9 +269,11 @@ func (s *openAIToRespSession) Feed(_, payload string) string {
 func (s *openAIToRespSession) Complete() string {
 	return s.state.FlushChatResponsesCompletion()
 }
-func (s *openAIToRespSession) Usage() (int64, int64, int64) { return 0, 0, 0 }
-func (s *openAIToRespSession) ConversionFailed() bool       { return false }
-func (s *openAIToRespSession) Completed() bool              { return s.state.Completed }
+func (s *openAIToRespSession) Usage() (int64, int64, int64) {
+	return s.state.Usage()
+}
+func (s *openAIToRespSession) ConversionFailed() bool { return s.state.ConversionFailed }
+func (s *openAIToRespSession) Completed() bool        { return s.state.Completed }
 
 type anthToRespSession struct {
 	state *a2r.ChatToResponsesStreamState
@@ -400,5 +404,9 @@ func convertChatResponseToCompletions(chatRespBody []byte) []byte {
 }
 
 func randomID() string {
-	return "bridge"
+	var b [12]byte
+	if _, err := rand.Read(b[:]); err == nil {
+		return hex.EncodeToString(b[:])
+	}
+	return "bridge000000"
 }

@@ -17,13 +17,20 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
+
+	"github.com/kaixin1995/AITool/go/internal/clientemulation"
 )
 
 // 常量（对齐 .NET）。
 const (
-	RateLimitRetryDefaultDelay = 1500 * time.Millisecond
-	RateLimitRetryMaxDelay     = 10 * time.Second
+	RateLimitRetryDefaultDelay         = 1500 * time.Millisecond
+	RateLimitRetryMaxDelay             = 10 * time.Second
+	maxErrorResponseBody               = 8192
+	errorBodyReadTimeout               = time.Second
+	defaultForwardRequestTimeoutSecond = 60
 	// ForceStreamHeader 强制流式标记（网关增强 X-AITool-Force-Stream）。
 	ForceStreamHeader = "X-AITool-Force-Stream"
 	// AuthModeHeader Anthropic 鉴权形态标记（bearer → Authorization）。
@@ -138,22 +145,20 @@ func (f *Forwarder) Forward(ctx context.Context, req *ForwardRequest) *ForwardRe
 
 	attempt := 0
 	for attempt < maxAttempts {
-		attemptCtx, cancel := context.WithTimeout(ctx, time.Duration(maxInt(1, req.RequestTimeoutSeconds))*time.Second)
 		start := time.Now()
+		reqTimeoutSec := resolveRequestTimeoutSeconds(req)
 		result, consumeAttempt := func() (res *ForwardResult, consume bool) {
-			var resp *http.Response
-			var err error
-			resp, err = f.send(attemptCtx, req, body, currentAPIKey, isStreaming || forceUpstreamStream)
+			resp, cancelReq, establishTimedOut, err := f.sendWithEstablishTimeout(ctx, req, body, currentAPIKey, isStreaming || forceUpstreamStream)
 			if err != nil {
 				if ctx.Err() != nil {
 					return &ForwardResult{IsCanceled: true, IsStreaming: isStreaming,
 						TotalDurationMs: msSince(totalStart), ErrorMessage: err.Error()}, true
 				}
-				// 连接层失败（含单次超时）
-				if attemptCtx.Err() != nil && ctx.Err() == nil {
+				// 连接/建连阶段失败（含建连超时）
+				if establishTimedOut {
 					if attempt >= maxAttempts-1 {
 						return &ForwardResult{Success: false, StatusCode: 504, IsStreaming: isStreaming,
-							TotalDurationMs: msSince(totalStart), ErrorMessage: "上游请求超时（" + fmt.Sprintf("%ds", req.RequestTimeoutSeconds) + "）"}, true
+							TotalDurationMs: msSince(totalStart), ErrorMessage: "上游请求超时（" + fmt.Sprintf("%ds", reqTimeoutSec) + "）"}, true
 					}
 					return nil, true // 重试下一尝试
 				}
@@ -163,6 +168,7 @@ func (f *Forwarder) Forward(ctx context.Context, req *ForwardRequest) *ForwardRe
 				}
 				return nil, true
 			}
+			defer cancelReq()
 			defer resp.Body.Close()
 
 			if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -177,7 +183,7 @@ func (f *Forwarder) Forward(ctx context.Context, req *ForwardRequest) *ForwardRe
 			}
 
 			if isStreaming || forceUpstreamStream {
-				res := f.consumeStreaming(attemptCtx, resp, req, start, totalStart, forceUpstreamStream)
+				res := f.consumeStreaming(ctx, resp, req, start, totalStart, forceUpstreamStream)
 				res.RateLimitRetryCount = rateLimit429Retries
 				if res.Success || res.IsCanceled || res.HasStartedStreaming || attempt >= maxAttempts-1 {
 					return res, true
@@ -185,10 +191,31 @@ func (f *Forwarder) Forward(ctx context.Context, req *ForwardRequest) *ForwardRe
 				return res, true // 已开始流式不回退（红线 6）
 			}
 
+			rem := time.Duration(reqTimeoutSec)*time.Second - time.Since(start)
+			if rem <= 0 {
+				if attempt >= maxAttempts-1 {
+					return &ForwardResult{Success: false, StatusCode: 504,
+						TotalDurationMs: msSince(totalStart), ErrorMessage: "上游请求超时（" + fmt.Sprintf("%ds", reqTimeoutSec) + "）"}, true
+				}
+				return nil, true
+			}
+			var bodyTimedOut atomic.Bool
+			bodyTimer := time.AfterFunc(rem, func() {
+				bodyTimedOut.Store(true)
+				cancelReq()
+			})
 			raw, err := readBodyLimited(resp.Body, maxResponseBody)
-			if err != nil {
+			bodyTimer.Stop()
+			if err != nil || bodyTimedOut.Load() {
 				if ctx.Err() != nil {
 					return &ForwardResult{IsCanceled: true, TotalDurationMs: msSince(totalStart)}, true
+				}
+				if bodyTimedOut.Load() {
+					if attempt >= maxAttempts-1 {
+						return &ForwardResult{Success: false, StatusCode: 504,
+							TotalDurationMs: msSince(totalStart), ErrorMessage: "上游请求超时（" + fmt.Sprintf("%ds", reqTimeoutSec) + "）"}, true
+					}
+					return nil, true
 				}
 				return &ForwardResult{Success: false, StatusCode: 502, TotalDurationMs: msSince(totalStart),
 					ErrorMessage: upstreamError(err)}, true
@@ -211,7 +238,6 @@ func (f *Forwarder) Forward(ctx context.Context, req *ForwardRequest) *ForwardRe
 			}
 			return nil, true // 不可用响应 → 重试
 		}()
-		cancel()
 		if result != nil {
 			return result
 		}
@@ -240,7 +266,7 @@ func (f *Forwarder) handleUpstreamError(ctx context.Context, resp *http.Response
 	if resp.StatusCode == http.StatusUnauthorized && req.InvalidateCredential != nil {
 		req.InvalidateCredential(currentAPIKey)
 	}
-	errorBody, _ := readBodyLimited(resp.Body, maxResponseBody)
+	errorBody := readErrorBodyLimited(resp.Body, maxErrorResponseBody, errorBodyReadTimeout)
 	if resp.StatusCode == http.StatusForbidden && req.DisableCredential != nil {
 		req.DisableCredential()
 		return &ForwardResult{Success: false, StatusCode: resp.StatusCode, Body: errorBody,
@@ -272,16 +298,29 @@ func (f *Forwarder) handleUpstreamError(ctx context.Context, resp *http.Response
 		RateLimitRetryCount: *rlRetries, RetryAfterSeconds: retryAfterSeconds(resp)}, true, currentAPIKey
 }
 
-// consumeStreaming 流式消费（SSE 行缓冲扩容红线；首块时间/中断/取消语义）。
+// consumeStreaming 流式消费（SSE 行缓冲扩容红线；块间空闲超时/首块时间/中断/取消语义）。
 func (f *Forwarder) consumeStreaming(ctx context.Context, resp *http.Response, req *ForwardRequest,
 	start, totalStart time.Time, forceStream bool) *ForwardResult {
 	res := &ForwardResult{IsStreaming: true, StatusCode: resp.StatusCode}
+	idle := resolveStreamIdleTimeout(req)
+	var idleTimedOut atomic.Bool
+	var idleTimer *time.Timer
+	if idle > 0 {
+		idleTimer = time.AfterFunc(idle, func() {
+			idleTimedOut.Store(true)
+			_ = resp.Body.Close()
+		})
+		defer idleTimer.Stop()
+	}
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 64*1024), 8*1024*1024) // SSE 行缓冲红线：64KB 起步 8MB 封顶
 	firstAt := int64(-1)
 	var sawDone bool
 	var sseBuf bytes.Buffer
 	for scanner.Scan() {
+		if idleTimer != nil {
+			idleTimer.Reset(idle)
+		}
 		if ctx.Err() != nil {
 			res.IsCanceled = true
 			break
@@ -317,7 +356,12 @@ func (f *Forwarder) consumeStreaming(ctx context.Context, resp *http.Response, r
 			}
 		}
 	}
-	if scanner.Err() != nil {
+	if ctx.Err() != nil {
+		res.IsCanceled = true
+	} else if idleTimedOut.Load() {
+		res.IsStreamInterrupted = true
+		res.ErrorMessage = "upstream stream idle timeout"
+	} else if scanner.Err() != nil {
 		res.IsStreamInterrupted = !res.IsCanceled
 		if res.ErrorMessage == "" && !res.IsCanceled {
 			res.ErrorMessage = upstreamError(scanner.Err())
@@ -374,8 +418,8 @@ func (f *Forwarder) Send(ctx context.Context, req *ForwardRequest) (*http.Respon
 	return f.send(ctx, req, body, req.TargetAPIKey, req.EnableStreaming)
 }
 
-// SendWithRetry 流式转发前建连阶段支持 401 刷新/吊销、403 禁用、429 退避与连接级重试。
-// 成功返回 2xx *http.Response + resolvedKey；非 2xx/网络失败返回 nil resp + *ForwardResult（可直接记录遥测与熔断）。
+// SendWithRetry 流式转发前建连阶段支持建连超时、401 刷新/吊销、403 禁用、429 退避与连接级重试。
+// 成功返回 2xx *http.Response + resolvedKey（响应体 Close 时自动清理建连上下文，不再受建连超时限制）。
 func (f *Forwarder) SendWithRetry(ctx context.Context, req *ForwardRequest) (*http.Response, *ForwardResult, string) {
 	attempts := maxInt(0, req.RetryCount) + 1
 	maxAttempts := attempts
@@ -388,15 +432,22 @@ func (f *Forwarder) SendWithRetry(ctx context.Context, req *ForwardRequest) (*ht
 	body, _ := prepareRequestBody(req)
 	body = f.applyChannelRewrite(req, body)
 	totalStart := time.Now()
+	reqTimeoutSec := resolveRequestTimeoutSeconds(req)
 
 	for attempt := 0; attempt < maxAttempts; {
-		resp, err := f.send(ctx, req, body, currentAPIKey, req.EnableStreaming)
+		resp, cancelReq, establishTimedOut, err := f.sendWithEstablishTimeout(ctx, req, body, currentAPIKey, req.EnableStreaming)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, &ForwardResult{IsCanceled: true, IsStreaming: req.EnableStreaming,
 					TotalDurationMs: msSince(totalStart), ErrorMessage: err.Error()}, currentAPIKey
 			}
 			if attempt >= maxAttempts-1 {
+				if establishTimedOut {
+					return nil, &ForwardResult{Success: false, StatusCode: 504, IsStreaming: req.EnableStreaming,
+						TotalDurationMs:     msSince(totalStart),
+						ErrorMessage:        "上游请求超时（" + fmt.Sprintf("%ds", reqTimeoutSec) + "）",
+						RateLimitRetryCount: rateLimit429Retries}, currentAPIKey
+				}
 				return nil, &ForwardResult{Success: false, StatusCode: 502, IsStreaming: req.EnableStreaming,
 					TotalDurationMs: msSince(totalStart), ErrorMessage: upstreamError(err), RateLimitRetryCount: rateLimit429Retries}, currentAPIKey
 			}
@@ -404,11 +455,13 @@ func (f *Forwarder) SendWithRetry(ctx context.Context, req *ForwardRequest) (*ht
 			continue
 		}
 		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			resp.Body = &closeHookReadCloser{ReadCloser: resp.Body, onClose: cancelReq}
 			return resp, nil, currentAPIKey
 		}
 		res, advance, nextKey := f.handleUpstreamError(ctx, resp, req, currentAPIKey, &tokenRefreshAttempted,
 			&rateLimit429Count, &rateLimit429Retries, req.EnableStreaming, totalStart)
 		_ = resp.Body.Close()
+		cancelReq()
 		currentAPIKey = nextKey
 		if res != nil {
 			return nil, res, currentAPIKey
@@ -419,6 +472,71 @@ func (f *Forwarder) SendWithRetry(ctx context.Context, req *ForwardRequest) (*ht
 	}
 	return nil, &ForwardResult{Success: false, StatusCode: 502, IsStreaming: req.EnableStreaming,
 		TotalDurationMs: msSince(totalStart), ErrorMessage: "转发尝试耗尽", RateLimitRetryCount: rateLimit429Retries}, currentAPIKey
+}
+
+func (f *Forwarder) sendWithEstablishTimeout(ctx context.Context, req *ForwardRequest, body []byte, apiKey string, streaming bool) (*http.Response, context.CancelFunc, bool, error) {
+	timeoutSec := resolveRequestTimeoutSeconds(req)
+	reqCtx, cancelReq := context.WithCancel(ctx)
+	var timedOut atomic.Bool
+	timer := time.AfterFunc(time.Duration(timeoutSec)*time.Second, func() {
+		timedOut.Store(true)
+		cancelReq()
+	})
+	resp, err := f.send(reqCtx, req, body, apiKey, streaming)
+	timer.Stop()
+	if err != nil || timedOut.Load() {
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+		cancelReq()
+		if err == nil {
+			err = context.DeadlineExceeded
+		}
+		return nil, nil, timedOut.Load(), err
+	}
+	return resp, cancelReq, false, nil
+}
+
+type closeHookReadCloser struct {
+	io.ReadCloser
+	once    sync.Once
+	onClose func()
+}
+
+func (c *closeHookReadCloser) Close() error {
+	err := c.ReadCloser.Close()
+	c.once.Do(func() {
+		if c.onClose != nil {
+			c.onClose()
+		}
+	})
+	return err
+}
+
+func resolveRequestTimeoutSeconds(req *ForwardRequest) int {
+	if req != nil && req.RequestTimeoutSeconds > 0 {
+		return req.RequestTimeoutSeconds
+	}
+	return defaultForwardRequestTimeoutSecond
+}
+
+func resolveStreamIdleTimeout(req *ForwardRequest) time.Duration {
+	if req != nil && req.StreamIdleTimeoutSeconds > 0 {
+		return time.Duration(req.StreamIdleTimeoutSeconds) * time.Second
+	}
+	return time.Duration(resolveRequestTimeoutSeconds(req)) * time.Second
+}
+
+func readErrorBodyLimited(body io.ReadCloser, maxBytes int64, timeout time.Duration) []byte {
+	if body == nil {
+		return nil
+	}
+	if timeout > 0 {
+		timer := time.AfterFunc(timeout, func() { _ = body.Close() })
+		defer timer.Stop()
+	}
+	data, _ := readBodyLimited(body, maxBytes)
+	return data
 }
 
 // applyChannelRewrite 渠道内容改写（WorkBuddy 11128 等）。
@@ -472,6 +590,11 @@ func (f *Forwarder) send(ctx context.Context, req *ForwardRequest, body []byte, 
 		httpReq.Header.Set("Authorization", "Bearer "+apiKey)
 	}
 	for k, vs := range req.ForwardHeaders {
+		for _, v := range vs {
+			if err := clientemulation.ValidateHeaderPair(k, v); err != nil {
+				return nil, fmt.Errorf("proxy: 请求头非法: %w", err)
+			}
+		}
 		lk := strings.ToLower(k)
 		switch lk {
 		case "authorization", "x-api-key", "x-goog-api-key", "anthropic-version", "host", "content-length",

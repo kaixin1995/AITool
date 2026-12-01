@@ -16,12 +16,17 @@ func BuildOpenAIResponseFromAnthropic(body []byte, model string, inputTokens, ca
 	}
 	toolCalls := []any{}
 	textParts := []string{}
+	thinkingParts := []string{}
 	for _, b := range arr(root["content"]) {
 		bi := obj(b)
 		if bi == nil {
 			continue
 		}
 		switch str(bi["type"]) {
+		case "thinking":
+			if t, ok := bi["thinking"].(string); ok && t != "" {
+				thinkingParts = append(thinkingParts, t)
+			}
 		case "text":
 			if t, ok := bi["text"].(string); ok {
 				textParts = append(textParts, t)
@@ -38,6 +43,9 @@ func BuildOpenAIResponseFromAnthropic(body []byte, model string, inputTokens, ca
 		}
 	}
 	message := map[string]any{"role": "assistant", "content": strings.Join(textParts, "\n")}
+	if len(thinkingParts) > 0 {
+		message["reasoning_content"] = strings.Join(thinkingParts, "")
+	}
 	if len(toolCalls) > 0 {
 		message["tool_calls"] = toolCalls
 	}
@@ -101,7 +109,7 @@ func BuildAnthropicResponseFromOpenAI(body []byte, model string, inputTokens, ca
 		message = map[string]any{"role": "assistant", "content": ""}
 	}
 	contentBlocks := []any{}
-	if reasoning, ok := message["reasoning_content"].(string); ok && strings.TrimSpace(reasoning) != "" {
+	if reasoning := extractOpenAIReasoning(message); reasoning != "" {
 		contentBlocks = append(contentBlocks, map[string]any{"type": "thinking", "thinking": reasoning})
 	}
 	switch c := message["content"].(type) {
@@ -167,15 +175,34 @@ func BuildAnthropicResponseFromOpenAI(body []byte, model string, inputTokens, ca
 	finish := str(obj(arr(root["choices"])[0])["finish_reason"])
 	stopReason := mapFinishReason(finish)
 	usage := mapOf(root["usage"])
-	prompt := num(usage["prompt_tokens"])
-	completion := num(usage["completion_tokens"])
-	// .NET 语义：参数值（不含缓存的新输入/缓存/输出）优先于 body usage
-	_ = prompt
-	_ = completion
-	prompt = float64(inputTokens)
-	completion = float64(outputTokens)
+	upstreamInput := int64(num(usage["prompt_tokens"]))
+	upstreamOutput := int64(num(usage["completion_tokens"]))
+	cacheRead := cachedTokens
+	cacheCreation := int64(0)
+	if details := mapOf(usage["prompt_tokens_details"]); details != nil {
+		if cr := int64(num(details["cached_tokens"])); cr > 0 {
+			cacheRead = cr
+		}
+		if cw := int64(num(details["cached_creation_tokens"])); cw > 0 {
+			cacheCreation = cw
+		} else if cw2 := int64(num(details["cache_write_tokens"])); cw2 > 0 {
+			cacheCreation = cw2
+		}
+	}
+	effectiveInput := upstreamInput
+	if effectiveInput <= 0 {
+		effectiveInput = inputTokens
+	}
+	effectiveOutput := upstreamOutput
+	if effectiveOutput <= 0 {
+		effectiveOutput = outputTokens
+	}
+	netInput := effectiveInput - cacheRead - cacheCreation
+	if netInput < 0 {
+		netInput = 0
+	}
 	out := map[string]any{
-		"id":            orDefault(str(root["id"]), "msg_anthropic"),
+		"id":            orDefault(str(root["id"]), "msg_"+randHex12()),
 		"type":          "message",
 		"role":          "assistant",
 		"model":         model,
@@ -183,13 +210,22 @@ func BuildAnthropicResponseFromOpenAI(body []byte, model string, inputTokens, ca
 		"stop_reason":   stopReason,
 		"stop_sequence": nil,
 		"usage": map[string]any{
-			"input_tokens":                prompt,
-			"cache_creation_input_tokens": int64(0),
-			"cache_read_input_tokens":     cachedTokens,
-			"output_tokens":               completion,
+			"input_tokens":                netInput,
+			"cache_creation_input_tokens": cacheCreation,
+			"cache_read_input_tokens":     cacheRead,
+			"output_tokens":               effectiveOutput,
 		},
 	}
 	return json.Marshal(out)
+}
+
+func extractOpenAIReasoning(message map[string]any) string {
+	for _, k := range []string{"reasoning_content", "reasoning", "thinking"} {
+		if s, ok := message[k].(string); ok && strings.TrimSpace(s) != "" {
+			return s
+		}
+	}
+	return ""
 }
 
 func mapFinishReason(fr string) string {

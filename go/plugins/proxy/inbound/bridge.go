@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/kaixin1995/AITool/go/internal/clientemulation"
 	"github.com/kaixin1995/AITool/go/internal/metadata"
 	protocore "github.com/kaixin1995/AITool/go/plugins/protocols/core"
 	proxycore "github.com/kaixin1995/AITool/go/plugins/proxy/core"
@@ -128,6 +129,9 @@ func resolveCandidateHeaders(
 			for k, v := range tpl {
 				evaluated := proxycore.EvaluatePlaceholders(v, cand.SiteModelName, cand.GoogleProjectId)
 				if evaluated != "" {
+					if err := clientemulation.ValidateHeaderPair(k, evaluated); err != nil {
+						return nil, err
+					}
 					base.Set(k, evaluated)
 				}
 			}
@@ -137,7 +141,7 @@ func resolveCandidateHeaders(
 		var err error
 		base, err = proxycore.ResolveHeaders(preset, nil, cand.SiteModelName, cand.GoogleProjectId, isAntigravity)
 		if err != nil {
-			base = make(http.Header)
+			return nil, err
 		}
 	}
 
@@ -145,6 +149,9 @@ func resolveCandidateHeaders(
 	if strings.EqualFold(actualProtocol, "Anthropic") && incomingHeaders != nil {
 		for _, h := range []string{"anthropic-version", "anthropic-beta"} {
 			if val := strings.TrimSpace(incomingHeaders.Get(h)); val != "" && base.Get(h) == "" {
+				if err := clientemulation.ValidateHeaderPair(h, val); err != nil {
+					return nil, err
+				}
 				base.Set(h, val)
 			}
 		}
@@ -152,7 +159,11 @@ func resolveCandidateHeaders(
 
 	for k, v := range extraMap {
 		if strings.TrimSpace(k) != "" && v != "" {
-			base.Set(k, proxycore.EvaluatePlaceholders(v, cand.SiteModelName, cand.GoogleProjectId))
+			val := proxycore.EvaluatePlaceholders(v, cand.SiteModelName, cand.GoogleProjectId)
+			if err := clientemulation.ValidateHeaderPair(k, val); err != nil {
+				return nil, err
+			}
+			base.Set(k, val)
 		}
 	}
 	return base, nil

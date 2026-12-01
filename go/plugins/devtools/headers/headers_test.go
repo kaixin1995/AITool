@@ -40,7 +40,14 @@ func TestHeaderProfilesCRUDPreviewAndAiLatestVersion(t *testing.T) {
 		t.Fatalf("expected bare JSON array list, got %d %s", w.Code, w.Body.String())
 	}
 
-	// 2. Create custom profile
+	// 2. Create custom profile (reject CR/LF header injection first)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, AdminPrefix+"/", strings.NewReader(`{"key":"Bad","name":"Bad","headersJson":"{\"X-Test\":\"ok\\r\\nX-Injected: 1\"}"}`)))
+	if w.Code != 400 {
+		t.Fatalf("expected CR/LF header injection rejected with 400, got %d %s", w.Code, w.Body.String())
+	}
+
+	// 2b. Create custom profile
 	createBody := `{"key":"MyCustom","name":"Custom Client","headersJson":"{\"User-Agent\":\"MyClient/1.0.0\"}","isEnabled":true,"sortOrder":99}`
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, AdminPrefix+"/", strings.NewReader(createBody)))

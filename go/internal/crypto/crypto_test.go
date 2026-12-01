@@ -2,12 +2,15 @@ package crypto
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -210,6 +213,47 @@ func TestLocalAuthSettingsLifecycle(t *testing.T) {
 	}
 	if ok3, _ := l2.TrySetInitialPassword("third-pass"); ok3 {
 		t.Fatal("已设置密码后再次 setup 未被拒绝")
+	}
+	// 泄露默认值哈希拦截（含大小写无关及 HasConfiguredPassword / ResolveSigningKey / GetPasswordHash）
+	sampleSum := sha256.Sum256([]byte("sample-leaked-value"))
+	upperFP := strings.ToUpper(hex.EncodeToString(sampleSum[:]))
+	lowerFP := strings.ToLower(hex.EncodeToString(sampleSum[:]))
+	if !matchesPublished("sample-leaked-value", upperFP) || !matchesPublished("sample-leaked-value", lowerFP) {
+		t.Fatal("matchesPublished 应对大小写 hex 均匹配")
+	}
+	if matchesPublished("anything", PublishedSigningKeyHash) || matchesPublished("", PublishedPasswordHashHash) {
+		t.Fatal("非泄露值或空值不应命中")
+	}
+	// O_EXCL 锁文件 + 陈旧锁（>30s）自动回收 + 并发排他初始化
+	staleAuth := NewLocalAuthSettings(dir + "/stale-lock.json")
+	staleLockPath := dir + "/stale-lock.json.lock"
+	if err := os.WriteFile(staleLockPath, []byte("stale"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	staleTime := time.Now().Add(-time.Minute)
+	if err := os.Chtimes(staleLockPath, staleTime, staleTime); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := staleAuth.TrySetInitialPassword("recovered-secret"); err != nil || !ok {
+		t.Fatalf("陈旧锁应自动回收并允许设置初始密码: ok=%v err=%v", ok, err)
+	}
+	concurrentAuth := NewLocalAuthSettings(dir + "/concurrent.json")
+	var wg sync.WaitGroup
+	var wins sync.Map
+	for i := 0; i < 6; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			if ok, err := concurrentAuth.TrySetInitialPassword("secret-pass"); err == nil && ok {
+				wins.Store(idx, true)
+			}
+		}(i)
+	}
+	wg.Wait()
+	winCount := 0
+	wins.Range(func(_, _ any) bool { winCount++; return true })
+	if winCount != 1 {
+		t.Fatalf("并发首次设密应仅有 1 个成功者, 实际=%d", winCount)
 	}
 	// 损坏文件 fail-closed
 	if err := os.WriteFile(dir+"/broken.json", []byte("{not-json"), 0o600); err != nil {

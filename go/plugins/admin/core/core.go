@@ -16,6 +16,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/kaixin1995/AITool/go/internal/clientemulation"
 	"github.com/kaixin1995/AITool/go/internal/domain"
 	"github.com/kaixin1995/AITool/go/internal/metadata"
 	"github.com/kaixin1995/AITool/go/internal/pricing"
@@ -41,6 +42,10 @@ type Deps struct {
 	OnOAuthFeatureToggle func(enabled bool)
 	// Pricing 模型价格服务（nil = 以工作目录 + 内嵌模板懒创建）。
 	Pricing *pricing.Service
+	// PriceSource 公开模型价格源服务（nil = 默认懒创建）。
+	PriceSource *pricing.SourceService
+	// AiComplete AI 助手单轮补全回调（供 /api/admin/models/pricing/ai-query 使用）。
+	AiComplete func(ctx context.Context, prompt string) (string, error)
 	// VendorCatalog 模型厂商目录服务（nil = 以工作目录 + 内嵌模板懒创建）。
 	VendorCatalog *vendorcatalog.Service
 	// CatalogHTTP 站点目录抓取出站客户端解析器（nil = 使用 http.DefaultClient 并对配置了代理 URL 的站点 Fail-Closed）。
@@ -59,13 +64,15 @@ type busIface interface {
 
 // Plugin 管理核心插件。
 type Plugin struct {
-	d            Deps
-	pricingOnce  sync.Once
-	pricingLazy  *pricing.Service
-	vendorOnce   sync.Once
-	vendorLazy   *vendorcatalog.Service
-	catalogOnce  sync.Once
-	catalogStore *siteCatalogStore
+	d               Deps
+	pricingOnce     sync.Once
+	pricingLazy     *pricing.Service
+	priceSourceOnce sync.Once
+	priceSourceLazy *pricing.SourceService
+	vendorOnce      sync.Once
+	vendorLazy      *vendorcatalog.Service
+	catalogOnce     sync.Once
+	catalogStore    *siteCatalogStore
 }
 
 func New(d Deps) *Plugin { return &Plugin{d: d} }
@@ -267,6 +274,10 @@ func (p *Plugin) createSite(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "站点名称与 BaseUrl 必填", domain.ErrValidation)
 		return
 	}
+	if err := clientemulation.ValidateHeadersJSON(in.ExtraHeadersJson); err != nil {
+		fail(w, 400, "extraHeadersJson 非法: "+err.Error(), domain.ErrValidation)
+		return
+	}
 	s := normalizeSitePayload(&in)
 	s.Id = newGUID()
 	s.CreatedAt = domain.NowDbTime()
@@ -342,6 +353,10 @@ func (p *Plugin) updateSite(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	var in sitePayload
 	if !readBody(w, r, &in) {
+		return
+	}
+	if err := clientemulation.ValidateHeadersJSON(in.ExtraHeadersJson); err != nil {
+		fail(w, 400, "extraHeadersJson 非法: "+err.Error(), domain.ErrValidation)
 		return
 	}
 	var s domain.Site
@@ -535,7 +550,7 @@ func (p *Plugin) importSites(w http.ResponseWriter, r *http.Request) {
 	}
 	imported := 0
 	for _, in := range items {
-		if in.Name == "" || in.BaseUrl == "" {
+		if in.Name == "" || in.BaseUrl == "" || clientemulation.ValidateHeadersJSON(in.ExtraHeadersJson) != nil {
 			continue
 		}
 		s := normalizeSitePayload(&in)

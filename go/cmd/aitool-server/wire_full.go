@@ -456,9 +456,21 @@ func setupFullOrMinimalStack(
 	}))
 	gw.buildInspection(codexPlugin, googlePlugin, kimiPlugin, xaiPlugin)
 
+	inDeps := gw.wireInboundDeps(inbound.Deps{
+		Cache: metaCache, Circuits: circuits, Concurrency: limiter, Forwarder: forwarder, Telemetry: telemetry,
+	}, codexPlugin, googlePlugin, kimiPlugin, xaiPlugin)
+	inDeps.PipelineHooks = func() []pluginsdk.ProxyLifecycleHook {
+		if s := k.Pipeline(); s != nil {
+			return s.Hooks
+		}
+		return nil
+	}
+	inPlugin := inbound.New(inDeps)
+	aiCompleter := proxywiring.NewHeadersAiCompleter(metaCache, inPlugin)
+
 	adminCore := admincore.New(gw.wireAdminDeps(admincore.Deps{
 		Reader: backend.Reader(), Writer: backend.Writer(), Cache: metaCache,
-		Pricing: pricingSvc, VendorCatalog: vendorSvc,
+		Pricing: pricingSvc, PriceSource: pricing.NewSourceService(nil), AiComplete: aiCompleter, VendorCatalog: vendorSvc,
 		OnOAuthFeatureToggle: func(enabled bool) {
 			tctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
@@ -472,17 +484,6 @@ func setupFullOrMinimalStack(
 			logger.Info("开关同步: OAuth 总开关", "enabled", enabled)
 		},
 	}))
-
-	inDeps := gw.wireInboundDeps(inbound.Deps{
-		Cache: metaCache, Circuits: circuits, Concurrency: limiter, Forwarder: forwarder, Telemetry: telemetry,
-	}, codexPlugin, googlePlugin, kimiPlugin, xaiPlugin)
-	inDeps.PipelineHooks = func() []pluginsdk.ProxyLifecycleHook {
-		if s := k.Pipeline(); s != nil {
-			return s.Hooks
-		}
-		return nil
-	}
-	inPlugin := inbound.New(inDeps)
 
 	for _, p := range []pluginsdk.Plugin{inPlugin, adminCore, codexPlugin, googlePlugin, kimiPlugin, xaiPlugin} {
 		if err := k.Register(p); err != nil {

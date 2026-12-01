@@ -35,6 +35,7 @@ func (p *ResponsesPlugin) handleResponsesWebSocket(w http.ResponseWriter, r *htt
 	if err != nil {
 		return
 	}
+	conn.SetReadLimit(maxInboundBodyBytes)
 	defer conn.CloseNow()
 
 	ctx := r.Context()

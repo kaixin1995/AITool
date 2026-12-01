@@ -25,7 +25,7 @@ func adaptResponseEntry(client, upstream string, body []byte, streaming bool, mo
 		return ConvertChatResponseToResponses(body, originalRequest)
 	}
 	if strings.EqualFold(client, "OpenAI") && strings.EqualFold(upstream, "Responses") {
-		return ConvertResponsesResponseToChat(body, model, in, cached, out)
+		return ConvertResponsesResponseToChatWithTools(body, model, in, cached, out, BuildChatReverseToolNames(originalRequest))
 	}
 	return nil, fmt.Errorf("responses: 不支持的方向 client=%s upstream=%s", client, upstream)
 }

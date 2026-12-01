@@ -43,7 +43,7 @@ func TestDumpsRecordListReadPruneAndSampling(t *testing.T) {
 		StatusCode:     502,
 		Success:        false,
 		ErrorMessage:   "upstream down",
-		ClientHeaders:  map[string]string{"Authorization": "Bearer sk-secret", "User-Agent": "ua"},
+		ClientHeaders:  map[string]string{"Authorization": "Bearer sk-secret", "Proxy-Authorization": "Basic secret", "X-Custom-Secret": "top-secret", "User-Agent": "ua"},
 	})
 	p.Service().Record(DiagnosticRecordInput{
 		RequestID:      "ok-2222",
@@ -92,6 +92,14 @@ func TestDumpsRecordListReadPruneAndSampling(t *testing.T) {
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, AdminPrefix+"/diagnostic-dumps/"+listEnv.Data[0].FileName, nil))
 	if w.Code != 200 {
 		t.Fatalf("read dump failed: %d", w.Code)
+	}
+	for _, it := range listEnv.Data {
+		if it.Category == "failure" {
+			raw, ok := p.Service().ReadDumpContent(it.FileName)
+			if !ok || strings.Contains(raw, "sk-secret") || strings.Contains(raw, "Basic secret") || strings.Contains(raw, "top-secret") || !strings.Contains(raw, `"User-Agent": "ua"`) {
+				t.Fatalf("fail dump headers redaction mismatch: ok=%v body=%s", ok, raw)
+			}
+		}
 	}
 	if _, ok := p.Service().ReadDumpContent("..\\..\\etc\\passwd"); ok {
 		t.Fatalf("path traversal must be rejected")

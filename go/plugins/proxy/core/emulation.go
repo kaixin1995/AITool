@@ -47,21 +47,12 @@ func ResolveHeaders(preset string, extraHeaders map[string]string, modelName, pr
 	out := http.Header{}
 	for k, v := range result {
 		value := EvaluatePlaceholders(v, modelName, projectID)
-		if hasControlRune(k) || strings.ContainsAny(value, "\r\n\x00") {
-			return nil, fmt.Errorf("emulation: 配置头含禁用控制字符: %s", k)
+		if err := clientemulation.ValidateHeaderPair(k, value); err != nil {
+			return nil, fmt.Errorf("emulation: %w", err)
 		}
 		out.Set(k, value)
 	}
 	return out, nil
-}
-
-func hasControlRune(s string) bool {
-	for _, c := range s {
-		if c < 0x20 || c == 0x7f {
-			return true
-		}
-	}
-	return false
 }
 
 // PresetHeaderTemplates 预设模板（未求值形态；控制面/调试展示用）。

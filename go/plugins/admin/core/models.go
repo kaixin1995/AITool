@@ -363,20 +363,6 @@ func (p *Plugin) deleteModelMapping(w http.ResponseWriter, r *http.Request) {
 	ok(w, nil, "已删除")
 }
 
-// ---- 价格源/AI 查价（Phase 9 接入 AiAssistantService/ModelPriceSourceService） ----
-
-func (p *Plugin) pricingSourceFetch(w http.ResponseWriter, r *http.Request) {
-	fail(w, http.StatusNotImplemented, "公开价格源查询将在 Phase 9 提供", "not_implemented")
-}
-
-func (p *Plugin) pricingAiPlan(w http.ResponseWriter, r *http.Request) {
-	fail(w, http.StatusNotImplemented, "AI 查价将在 Phase 9 提供", "not_implemented")
-}
-
-func (p *Plugin) pricingAiQuery(w http.ResponseWriter, r *http.Request) {
-	fail(w, http.StatusNotImplemented, "AI 查价将在 Phase 9 提供", "not_implemented")
-}
-
 // ---- 小工具 ----
 
 func orDefault(v, def string) string {
