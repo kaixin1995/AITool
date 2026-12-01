@@ -14,6 +14,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	oauthcore "github.com/kaixin1995/AITool/go/plugins/oauth/core"
 	"math"
 	"path/filepath"
 	"strings"
@@ -828,41 +829,8 @@ func normalizePlanType(raw string) string {
 	return strings.TrimSpace(raw)
 }
 
-// FormatResetLabel 对齐 QuotaResetLabelFormatter.Format：剩余时间 → 「2天3小时后重置」。
-func FormatResetLabel(remaining time.Duration) string {
-	if remaining <= 0 {
-		return "已重置"
-	}
-	// 对齐 .NET：floor(总分钟) 后至少 1。
-	totalMinutes := remaining.Nanoseconds() / int64(time.Minute)
-	if totalMinutes < 1 {
-		totalMinutes = 1
-	}
-	months := totalMinutes / (30 * 24 * 60)
-	totalMinutes %= 30 * 24 * 60
-	weeks := totalMinutes / (7 * 24 * 60)
-	totalMinutes %= 7 * 24 * 60
-	days := totalMinutes / (24 * 60)
-	totalMinutes %= 24 * 60
-	hours := totalMinutes / 60
-	minutes := totalMinutes % 60
-
-	var parts []string
-	add := func(n int64, unit string) {
-		if n > 0 {
-			parts = append(parts, fmt.Sprintf("%d%s", n, unit))
-		}
-	}
-	add(months, "个月")
-	add(weeks, "周")
-	add(days, "天")
-	add(hours, "小时")
-	add(minutes, "分")
-	if len(parts) == 0 {
-		return "<1分钟后重置"
-	}
-	return strings.Join(parts, "") + "后重置"
-}
+// FormatResetLabel 对齐 QuotaResetLabelFormatter.Format：剩余时间 → 「2天3小时后重置」（共享实现见 oauthcore）。
+func FormatResetLabel(remaining time.Duration) string { return oauthcore.FormatResetLabel(remaining) }
 
 // newGUIDN 32 位无连字符随机 GUID（.NET Guid.NewGuid().ToString("N")）。
 func newGUIDN() string {

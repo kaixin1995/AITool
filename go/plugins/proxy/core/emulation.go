@@ -6,14 +6,11 @@ package proxycore
 // + 未知键启发式回退）+ 控制字符拦截 + 显式头覆盖。
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"fmt"
 	"net/http"
-	"regexp"
 	"strings"
-	"time"
 
+	"github.com/kaixin1995/AITool/go/internal/clientemulation"
 	"github.com/kaixin1995/AITool/go/internal/domain"
 )
 
@@ -37,10 +34,7 @@ const (
 const (
 	ClaudeDesktopUA = "claude-cli/2.1.326 (external, local-agent, agent-sdk/0.3.326)"
 	KimiUA          = "kimi-cli/1.5.3 (external, cli, agent-sdk/0.3.53)"
-	nanoIDAlphabet  = "_-0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
 )
-
-var placeholderRe = regexp.MustCompile(`\$\{([a-zA-Z0-9_\-:]+)\}`)
 
 // ResolveHeaders 预设求值 + 显式覆盖（extraHeaders 后到先得）。
 func ResolveHeaders(preset string, extraHeaders map[string]string, modelName, projectID string, isAntigravity bool) (http.Header, error) {
@@ -221,124 +215,7 @@ func ResolveEffectivePreset(emulation, protocolType, managedSource string) strin
 	return domain.EmulationNone
 }
 
-// EvaluatePlaceholders 动态占位符求值（对齐 .NET EvaluatePlaceholders 全键族+启发式回退）。
+// EvaluatePlaceholders 动态占位符求值（共享实现见 internal/clientemulation；对齐 .NET EvaluatePlaceholders）。
 func EvaluatePlaceholders(template, modelName, projectID string) string {
-	if template == "" || !strings.Contains(template, "${") {
-		return template
-	}
-	return placeholderRe.ReplaceAllStringFunc(template, func(m string) string {
-		key := strings.TrimSpace(placeholderRe.FindStringSubmatch(m)[1])
-		lower := strings.ToLower(key)
-		switch {
-		case lower == "guid" || lower == "uuid":
-			return newGUIDD()
-		case lower == "guid:n" || lower == "uuid:n":
-			return newGuidN()
-		case lower == "timestamp":
-			return fmt.Sprint(time.Now().Unix())
-		case lower == "timestamp_ms":
-			return fmt.Sprint(time.Now().UnixMilli())
-		case lower == "model":
-			if strings.TrimSpace(modelName) != "" {
-				return modelName
-			}
-			return "model-" + generateNanoID(8)
-		case lower == "project_id" || lower == "projectid":
-			if strings.TrimSpace(projectID) != "" {
-				return projectID
-			}
-			return "proj-" + generateNanoID(10)
-		case strings.HasPrefix(lower, "nanoid"):
-			length := 12
-			if parts := strings.Split(key, ":"); len(parts) > 1 {
-				if n := atoiClamp(parts[1], 1, 64); n > 0 {
-					length = n
-				}
-			}
-			return generateNanoID(length)
-		case strings.HasPrefix(lower, "random_hex") || strings.HasPrefix(lower, "hex"):
-			length := 16
-			if parts := strings.Split(key, ":"); len(parts) > 1 {
-				if n := atoiClamp(parts[1], 1, 128); n > 0 {
-					length = n
-				}
-			}
-			return generateRandomHex(length)
-		}
-		// 启发式回退（对齐 .NET 未知键策略）
-		switch {
-		case strings.Contains(lower, "guid:n") || strings.Contains(lower, "uuid:n"):
-			return newGuidN()
-		case strings.Contains(lower, "guid") || strings.Contains(lower, "uuid") || strings.HasSuffix(lower, "id"):
-			return newGUIDD()
-		case strings.Contains(lower, "time") || strings.Contains(lower, "date"):
-			return fmt.Sprint(time.Now().UnixMilli())
-		case strings.Contains(lower, "hex"):
-			return generateRandomHex(16)
-		}
-		return generateNanoID(16)
-	})
-}
-
-// newGUIDD .NET Guid.ToString("D") 小写连字符形态（v4 随机）。
-func newGUIDD() string {
-	var b [16]byte
-	_, _ = rand.Read(b[:])
-	b[6] = (b[6] & 0x0f) | 0x40
-	b[8] = (b[8] & 0x3f) | 0x80
-	const hexd = "0123456789abcdef"
-	out := make([]byte, 0, 36)
-	seg := func(bs ...byte) {
-		for _, x := range bs {
-			out = append(out, hexd[x>>4], hexd[x&0x0f])
-		}
-	}
-	seg(b[3], b[2], b[1], b[0])
-	out = append(out, '-')
-	seg(b[5], b[4])
-	out = append(out, '-')
-	seg(b[7], b[6])
-	out = append(out, '-')
-	seg(b[8], b[9])
-	out = append(out, '-')
-	seg(b[10], b[11], b[12], b[13], b[14], b[15])
-	return string(out)
-}
-
-func generateNanoID(n int) string {
-	out := make([]byte, n)
-	buf := make([]byte, n)
-	_, _ = rand.Read(buf)
-	for i := range out {
-		out[i] = nanoIDAlphabet[int(buf[i])%len(nanoIDAlphabet)]
-	}
-	return string(out)
-}
-
-func generateRandomHex(n int) string {
-	buf := make([]byte, (n+1)/2)
-	_, _ = rand.Read(buf)
-	return hex.EncodeToString(buf)[:n]
-}
-
-func atoiClamp(s string, lo, hi int) int {
-	n := 0
-	for _, c := range s {
-		if c < '0' || c > '9' {
-			return -1
-		}
-		n = n*10 + int(c-'0')
-		if n > hi*10 {
-			return -1
-		}
-	}
-	if n < lo || n > hi {
-		return -1
-	}
-	return n
-}
-
-// newGuidN N 格式 Guid（jti 用；对齐 .NET Guid.ToString("N")）。
-func newGuidN() string {
-	return strings.ReplaceAll(newGUIDD(), "-", "")
+	return clientemulation.EvaluatePlaceholders(template, modelName, projectID)
 }
