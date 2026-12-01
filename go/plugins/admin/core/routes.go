@@ -531,8 +531,8 @@ func (p *Plugin) listCompatProfiles(w http.ResponseWriter, r *http.Request) {
 		items = append(items, map[string]any{
 			"id": pf.Id, "name": pf.Name, "description": pf.Description,
 			"isEnabled": pf.IsEnabled, "ruleCount": countRules(pf.RulesJson),
-			"createdAt": pf.CreatedAt.Time.Format("2006-01-02T15:04:05.ffffffZ07:00"),
-			"updatedAt": pf.UpdatedAt.Time.Format("2006-01-02T15:04:05.ffffffZ07:00"),
+			"createdAt": domain.FormatDbTimeJSON(pf.CreatedAt.Time),
+			"updatedAt": domain.FormatDbTimeJSON(pf.UpdatedAt.Time),
 		})
 	}
 	ok(w, items, "")

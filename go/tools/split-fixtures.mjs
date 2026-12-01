@@ -39,7 +39,7 @@ const byNamePrefix = [
 ];
 // 按 kind 前缀（与名称无关的纯函数向量）。
 const byKindPrefix = [
-  [/^decr_/, 'dotnet-decimal-random.json'], [/^dec_/, 'dotnet-decimal.json'], [/^pricing_/, 'dotnet-pricing.json'], [/^vendor_/, 'dotnet-vendor.json'],
+  [/^decr_/, 'dotnet-decimal-random.json'], [/^dec_/, 'dotnet-decimal.json'], [/^pricing_/, 'dotnet-pricing.json'], [/^vendor_/, 'dotnet-vendor.json'], [/^dbtime_/, 'dotnet-dbtime.json'],
 ];
 
 // 样本 → 目标文件列表（历史布局：9 条 core 样本同时进 proto-core 与 proto-resp）。

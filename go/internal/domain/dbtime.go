@@ -129,12 +129,36 @@ func (t *DbTime) Scan(src any) error {
 	}
 }
 
-// MarshalJSON RFC3339 带本地偏移（对齐 .NET DateTimeOffset 序列化形态）。
+// FormatDbTimeJSON System.Text.Json 对 DateTimeOffset 的文本形态（金样本 test/fixtures/dotnet-dbtime.json）：
+// ISO 8601 往返格式——小数秒按 100ns 刻度最多 7 位且去尾零（整秒不带小数）；偏移恒写 ±hh:mm（UTC 为 +00:00，不写 Z）。
+func FormatDbTimeJSON(t time.Time) string {
+	base := t.Format("2006-01-02T15:04:05")
+	if frac := ticksFraction(t.Nanosecond()); frac != "" {
+		base += "." + frac
+	}
+	return base + t.Format("-07:00")
+}
+
+// FormatDbTimeO .NET 的 "o" 往返格式：固定 7 位小数 + ±hh:mm 偏移（导出凭证等逐字节对齐处使用）。
+func FormatDbTimeO(t time.Time) string {
+	return t.Format("2006-01-02T15:04:05.0000000-07:00")
+}
+
+// ticksFraction 纳秒 → 100ns 刻度的小数部分（7 位去尾零；为 0 返回空串）。
+func ticksFraction(nsec int) string {
+	ticks := int64(nsec) / 100
+	if ticks == 0 {
+		return ""
+	}
+	return strings.TrimRight(fmt.Sprintf("%07d", ticks), "0")
+}
+
+// MarshalJSON 对齐 System.Text.Json 的 DateTimeOffset 序列化（见 FormatDbTimeJSON）；零值输出 null。
 func (t DbTime) MarshalJSON() ([]byte, error) {
 	if t.IsZero() {
 		return []byte(`null`), nil
 	}
-	return []byte(strconv.Quote(t.Format("2006-01-02T15:04:05.ffffffZ07:00"))), nil
+	return []byte(strconv.Quote(FormatDbTimeJSON(t.Time))), nil
 }
 
 // UnmarshalJSON 兼容 RFC3339。

@@ -228,7 +228,7 @@ func (p *Plugin) listSites(w http.ResponseWriter, r *http.Request) {
 			"supportsResponses": s.SupportsResponses, "protocolType": s.ProtocolType,
 			"clientEmulation":  s.ClientEmulation,
 			"extraHeadersJson": deref(s.ExtraHeadersJson), "egressProxyUrl": deref(s.EgressProxyUrl),
-			"isEnabled": s.IsEnabled, "createdAt": s.CreatedAt.Time.Format("2006-01-02T15:04:05.ffffffZ07:00"),
+			"isEnabled": s.IsEnabled, "createdAt": domain.FormatDbTimeJSON(s.CreatedAt.Time),
 		})
 	}
 	ok(w, items, "")
@@ -300,7 +300,7 @@ func (p *Plugin) getSite(w http.ResponseWriter, r *http.Request) {
 		keyItems = append(keyItems, map[string]any{
 			"id": k.Id, "keyValueMasked": maskKey(k.KeyValue),
 			"remark": deref(k.Remark), "priority": k.Priority,
-			"isEnabled": k.IsEnabled, "createdAt": k.CreatedAt.Time.Format("2006-01-02T15:04:05.ffffffZ07:00"),
+			"isEnabled": k.IsEnabled, "createdAt": domain.FormatDbTimeJSON(k.CreatedAt.Time),
 		})
 	}
 	ok(w, map[string]any{
@@ -309,7 +309,7 @@ func (p *Plugin) getSite(w http.ResponseWriter, r *http.Request) {
 		"supportsResponses": s.SupportsResponses, "protocolType": s.ProtocolType,
 		"clientEmulation": s.ClientEmulation, "extraHeadersJson": deref(s.ExtraHeadersJson),
 		"egressProxyUrl": deref(s.EgressProxyUrl), "isEnabled": s.IsEnabled,
-		"createdAt": s.CreatedAt.Time.Format("2006-01-02T15:04:05.ffffffZ07:00"),
+		"createdAt": domain.FormatDbTimeJSON(s.CreatedAt.Time),
 		"keys":      keyItems,
 	}, "")
 }
@@ -546,7 +546,7 @@ func (p *Plugin) listSiteKeys(w http.ResponseWriter, r *http.Request) {
 		items = append(items, map[string]any{
 			"id": k.Id, "keyValueMasked": maskKey(k.KeyValue), "remark": deref(k.Remark),
 			"priority": k.Priority, "isEnabled": k.IsEnabled,
-			"createdAt": k.CreatedAt.Time.Format("2006-01-02T15:04:05.ffffffZ07:00"),
+			"createdAt": domain.FormatDbTimeJSON(k.CreatedAt.Time),
 		})
 	}
 	ok(w, items, "")

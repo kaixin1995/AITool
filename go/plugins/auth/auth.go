@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -155,8 +156,9 @@ func toPayload(t crypto.TokenPair) tokenPayload {
 	}
 }
 
-func isoLocal(t interface{ Format(string) string }) string {
-	return t.Format("2006-01-02T15:04:05.ffffffZ07:00")
+// isoLocal 对齐 System.Text.Json 的 DateTimeOffset 文本形态（小数秒最多 7 位去尾零 + ±hh:mm）。
+func isoLocal(t time.Time) string {
+	return domain.FormatDbTimeJSON(t)
 }
 
 func (p *Plugin) handleLogin(w http.ResponseWriter, r *http.Request) {
