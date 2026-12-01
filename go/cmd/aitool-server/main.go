@@ -124,6 +124,9 @@ func main() {
 		logger.Error("宿主: 数据库初始化失败", "error", err)
 		os.Exit(1)
 	}
+	if err := k.AttachStateStore(context.Background(), kernel.NewSQLitePluginStateStore(backend.Writer(), backend.Reader())); err != nil {
+		logger.Warn("宿主: 加载插件持久化状态告警", "error", err)
+	}
 	jwtSvc, err = crypto.NewJWTService(crypto.JWTOptions{
 		Issuer: cfg.Jwt.Issuer, Audience: cfg.Jwt.Audience, SigningKey: signingKey,
 		AccessTokenMinutes: cfg.Jwt.AccessTokenMinutes, RefreshTokenDays: cfg.Jwt.RefreshTokenDays,
@@ -216,6 +219,12 @@ func main() {
 	inboundDeps := gwWiring.wireInboundDeps(inbound.Deps{Cache: metaCache, Circuits: circuits,
 		Concurrency: limiter, Forwarder: forwarder, Telemetry: telemetry},
 		codexPlugin, googlePlugin, kimiPlugin, xaiPlugin)
+	inboundDeps.PipelineHooks = func() []pluginsdk.ProxyLifecycleHook {
+		if s := k.Pipeline(); s != nil {
+			return s.Hooks
+		}
+		return nil
+	}
 	inboundPlugin := inbound.New(inboundDeps)
 	if err := k.Register(inboundPlugin); err != nil {
 		logger.Error("宿主: 注册入站插件失败", "error", err)
@@ -227,6 +236,10 @@ func main() {
 	}
 	if err := gwWiring.registerObservabilityPlugins(k, pricingSvc, metaCache, inboundPlugin, circuits, telemetry); err != nil {
 		logger.Error("宿主: 注册管理可观测性插件失败", "error", err)
+		os.Exit(1)
+	}
+	if err := gwWiring.registerPhase9Plugins(k, inboundPlugin, limiter, localAuth, authPlugin.Limiter, pricingSvc, resolvePath(cfg.Logging.Dir), resolvePath("plugins"), resolvePath("sql-migrations")); err != nil {
+		logger.Error("宿主: 注册网关增强/开发者工具插件失败", "error", err)
 		os.Exit(1)
 	}
 	if err := k.Register(adminCore); err != nil {
@@ -256,6 +269,13 @@ func main() {
 	if err := k.ActivateAll(context.Background()); err != nil {
 		logger.Error("宿主: 插件激活失败", "error", err)
 		os.Exit(1)
+	}
+	if gwWiring.declarativeEngine != nil {
+		if snap, derr := gwWiring.declarativeEngine.Reload(context.Background()); derr != nil {
+			logger.Warn("宿主: 声明式扩展插件加载告警", "error", derr)
+		} else if len(snap.Errors) > 0 {
+			logger.Warn("宿主: 部分声明式扩展加载失败", "errors", snap.Errors)
+		}
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)

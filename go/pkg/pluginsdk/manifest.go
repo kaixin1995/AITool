@@ -43,6 +43,7 @@ type PluginManifest struct {
 	Name           string          `json:"name"`
 	Version        string          `json:"version"`
 	Category       string          `json:"category"`
+	Source         string          `json:"source,omitempty"` // builtin / declarative / sidecar / wasm
 	Dependencies   []PluginDep     `json:"dependencies,omitempty"`
 	Capabilities   []Capability    `json:"capabilities,omitempty"`
 	DefaultEnabled bool            `json:"defaultEnabled"`

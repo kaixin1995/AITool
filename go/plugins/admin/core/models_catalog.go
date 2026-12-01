@@ -149,6 +149,11 @@ func (p *Plugin) listModels(w http.ResponseWriter, r *http.Request) {
 			fail(w, http.StatusInternalServerError, err.Error(), domain.ErrInternal)
 			return
 		}
+		if v.VendorName == vendorcatalog.UncategorizedVendorName && p.d.ExtraVendorResolver != nil {
+			if ov, ok := p.d.ExtraVendorResolver(m.ModelName); ok && ov.VendorName != "" {
+				v = ov
+			}
+		}
 		item := modelListItem{
 			Id: m.Id, ModelName: m.ModelName, DisplayName: m.DisplayName, IsEnabled: m.IsEnabled,
 			OverrideReasoningEffort: m.OverrideReasoningEffort, CompatibilityProfileId: m.CompatibilityProfileId,

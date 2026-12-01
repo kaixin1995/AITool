@@ -35,9 +35,11 @@ type Deps struct {
 	Egress         EgressResolver
 	SessionGuard   SessionGuard
 	RefGuard       ReferenceGuard
-	OAuth          OAuthCoordinator
-	HeaderProfiles HeaderProfileSource
-	TraceHook      UsageTraceHook
+	OAuth             OAuthCoordinator
+	HeaderProfiles    HeaderProfileSource
+	TraceHook         UsageTraceHook
+	PipelineHooks     func() []pluginsdk.ProxyLifecycleHook
+	DeclarativeCompat func(model string) []protocore.CompatibilityRule
 }
 
 // Plugin 入站协议插件（扩展点 2）。

@@ -49,6 +49,8 @@ type Deps struct {
 	CatalogTaskLimit int
 	// SiteQuota 站点额度服务适配器（nil = /quota/overview 返回空、/quota/refresh 返回 501）。
 	SiteQuota SiteQuotaHandler
+	// ExtraVendorResolver 可选声明式模型厂商扩展回退（主目录未匹配归类时尝试）。
+	ExtraVendorResolver func(modelName string) (vendorcatalog.Definition, bool)
 }
 
 type busIface interface {

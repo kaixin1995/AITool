@@ -1,0 +1,618 @@
+package headers
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/kaixin1995/AITool/go/internal/clientemulation"
+	"github.com/kaixin1995/AITool/go/internal/clientversion"
+	"github.com/kaixin1995/AITool/go/internal/domain"
+	"github.com/kaixin1995/AITool/go/internal/headerprofile"
+	"github.com/kaixin1995/AITool/go/internal/metadata"
+	"github.com/kaixin1995/AITool/go/internal/mvcbind"
+	"github.com/kaixin1995/AITool/go/pkg/pluginsdk"
+)
+
+const (
+	AdminPrefix = "/api/admin/developer/header-profiles"
+	PluginID    = "aitool.devtools.headers"
+)
+
+// AiCompleter 解耦 AI 助手一次性文本补全端口（由 proxywiring 基于默认 AI 目标实现）。
+type AiCompleter func(ctx context.Context, prompt string) (content string, err error)
+
+// HeaderResolver 求值请求头预设与变量占位符（由 proxywiring 适配 proxycore.ResolveHeaders）。
+type HeaderResolver func(preset string, extra map[string]string, modelName, projectID string, isAntigravity bool) map[string]string
+
+// Deps 请求头模板子插件依赖。
+type Deps struct {
+	Catalog        *headerprofile.Catalog
+	Metadata       *metadata.Cache
+	ReleaseFeed    *ReleaseFeedService
+	AiComplete     AiCompleter
+	ResolveHeaders HeaderResolver
+}
+
+// HeaderProfilePayload 创建与更新入参（对齐 .NET HeaderProfilePayload）。
+type HeaderProfilePayload struct {
+	Key         string  `json:"key"`
+	Name        string  `json:"name"`
+	Description *string `json:"description"`
+	HeadersJson *string `json:"headersJson"`
+	IsEnabled   *bool   `json:"isEnabled"`
+	SortOrder   int     `json:"sortOrder"`
+}
+
+// PreviewHeadersRequest 模板求值预览入参。
+type PreviewHeadersRequest struct {
+	EmulationPreset string  `json:"emulationPreset"`
+	HeadersJson     *string `json:"headersJson"`
+	ModelName       *string `json:"modelName"`
+	ProjectID       *string `json:"projectId"`
+	IsAntigravity   bool    `json:"isAntigravity"`
+}
+
+type AdminAPI struct {
+	d Deps
+}
+
+func (a *AdminAPI) Mount(r chi.Router) {
+	r.Get("/", a.list)
+	r.Get("/{id}", a.get)
+	r.Post("/", a.create)
+	r.Put("/{id}", a.update)
+	r.Delete("/{id}", a.remove)
+	r.Post("/reset-builtins", a.resetBuiltIns)
+	r.Post("/preview", a.preview)
+	r.Post("/{id}/ai-latest-version", a.aiLatestVersion)
+}
+
+func (a *AdminAPI) invalidateMetadata() {
+	if a.d.Metadata != nil {
+		a.d.Metadata.Invalidate()
+	}
+}
+
+func (a *AdminAPI) list(w http.ResponseWriter, r *http.Request) {
+	list, err := a.d.Catalog.GetAll()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, domain.Failure(err.Error(), domain.ErrInternal))
+		return
+	}
+	views := make([]map[string]any, 0, len(list))
+	for _, p := range list {
+		views = append(views, toProfileView(p))
+	}
+	// 与 .NET HeaderProfilesApiController.List 一致返回裸数组。
+	writeJSON(w, http.StatusOK, views)
+}
+
+func (a *AdminAPI) get(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	if !mvcbind.IsValidGuid(id) {
+		writeJSON(w, http.StatusNotFound, domain.Failure("请求头方案不存在", "profile_not_found"))
+		return
+	}
+	p, err := a.d.Catalog.GetById(id)
+	if err != nil || p == nil {
+		writeJSON(w, http.StatusNotFound, domain.Failure("请求头方案不存在", "profile_not_found"))
+		return
+	}
+	writeJSON(w, http.StatusOK, domain.OK[any](toProfileView(*p)))
+}
+
+func (a *AdminAPI) create(w http.ResponseWriter, r *http.Request) {
+	var in HeaderProfilePayload
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&in); err != nil {
+		writeJSON(w, http.StatusBadRequest, domain.Failure("请求体格式错误", domain.ErrInvalidBody))
+		return
+	}
+	key := strings.TrimSpace(in.Key)
+	name := strings.TrimSpace(in.Name)
+	if key == "" || name == "" {
+		writeJSON(w, http.StatusBadRequest, domain.Failure("方案标识 Key 和名称不能为空", "invalid_input"))
+		return
+	}
+	if existing, _ := a.d.Catalog.GetByKey(key); existing != nil {
+		writeJSON(w, http.StatusConflict, domain.Failure(fmt.Sprintf("标识 Key '%s' 已存在，请更换", key), "duplicate_key"))
+		return
+	}
+	if errMsg := validateHeadersJSON(in.HeadersJson); errMsg != "" {
+		writeJSON(w, http.StatusBadRequest, domain.Failure("Headers JSON 格式错误: "+errMsg, "invalid_headers_json"))
+		return
+	}
+	enabled := true
+	if in.IsEnabled != nil {
+		enabled = *in.IsEnabled
+	}
+	var desc, hdrs *string
+	if in.Description != nil {
+		s := strings.TrimSpace(*in.Description)
+		desc = &s
+	}
+	if in.HeadersJson != nil && strings.TrimSpace(*in.HeadersJson) != "" {
+		s := strings.TrimSpace(*in.HeadersJson)
+		hdrs = &s
+	}
+	created, err := a.d.Catalog.Create(headerprofile.Profile{
+		Key:         key,
+		Name:        name,
+		Description: desc,
+		HeadersJson: hdrs,
+		IsBuiltIn:   false,
+		IsEnabled:   enabled,
+		SortOrder:   in.SortOrder,
+	})
+	if err != nil {
+		var dup *headerprofile.ErrDuplicateKey
+		if errors.As(err, &dup) {
+			writeJSON(w, http.StatusConflict, domain.Failure(err.Error(), "duplicate_key"))
+			return
+		}
+		writeJSON(w, http.StatusBadRequest, domain.Failure(err.Error(), "invalid_input"))
+		return
+	}
+	a.invalidateMetadata()
+	writeJSON(w, http.StatusOK, domain.OK[any](map[string]string{"id": created.Id, "key": created.Key}, "请求头方案已创建"))
+}
+
+func (a *AdminAPI) update(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	if !mvcbind.IsValidGuid(id) {
+		writeJSON(w, http.StatusNotFound, domain.Failure("请求头方案不存在", "profile_not_found"))
+		return
+	}
+	var in HeaderProfilePayload
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&in); err != nil {
+		writeJSON(w, http.StatusBadRequest, domain.Failure("请求体格式错误", domain.ErrInvalidBody))
+		return
+	}
+	if strings.TrimSpace(in.Name) == "" {
+		writeJSON(w, http.StatusBadRequest, domain.Failure("方案名称不能为空", "invalid_input"))
+		return
+	}
+	prof, err := a.d.Catalog.GetById(id)
+	if err != nil || prof == nil {
+		writeJSON(w, http.StatusNotFound, domain.Failure("请求头方案不存在", "profile_not_found"))
+		return
+	}
+	if errMsg := validateHeadersJSON(in.HeadersJson); errMsg != "" {
+		writeJSON(w, http.StatusBadRequest, domain.Failure("Headers JSON 格式错误: "+errMsg, "invalid_headers_json"))
+		return
+	}
+
+	var newKey string
+	if !prof.IsBuiltIn && strings.TrimSpace(in.Key) != "" {
+		candKey := strings.TrimSpace(in.Key)
+		if !strings.EqualFold(candKey, prof.Key) {
+			if dup, _ := a.d.Catalog.GetByKey(candKey); dup != nil && !strings.EqualFold(dup.Id, id) {
+				writeJSON(w, http.StatusConflict, domain.Failure(fmt.Sprintf("标识 Key '%s' 已存在", candKey), "duplicate_key"))
+				return
+			}
+			newKey = candKey
+		}
+	}
+
+	_, err = a.d.Catalog.Update(id, func(target *headerprofile.Profile) {
+		if newKey != "" {
+			target.Key = newKey
+		}
+		target.Name = strings.TrimSpace(in.Name)
+		if in.Description != nil {
+			s := strings.TrimSpace(*in.Description)
+			target.Description = &s
+		} else {
+			target.Description = nil
+		}
+		if in.HeadersJson != nil && strings.TrimSpace(*in.HeadersJson) != "" {
+			s := strings.TrimSpace(*in.HeadersJson)
+			target.HeadersJson = &s
+		} else {
+			target.HeadersJson = nil
+		}
+		if in.IsEnabled != nil {
+			target.IsEnabled = *in.IsEnabled
+		}
+		target.SortOrder = in.SortOrder
+	})
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, domain.Failure(err.Error(), "update_failed"))
+		return
+	}
+	a.invalidateMetadata()
+	writeJSON(w, http.StatusOK, domain.OK[any](nil, "请求头方案已更新"))
+}
+
+func (a *AdminAPI) remove(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	if !mvcbind.IsValidGuid(id) {
+		writeJSON(w, http.StatusNotFound, domain.Failure("请求头方案不存在", "profile_not_found"))
+		return
+	}
+	prof, err := a.d.Catalog.GetById(id)
+	if err != nil || prof == nil {
+		writeJSON(w, http.StatusNotFound, domain.Failure("请求头方案不存在", "profile_not_found"))
+		return
+	}
+	if prof.IsBuiltIn {
+		writeJSON(w, http.StatusBadRequest, domain.Failure("系统内置预设方案禁止删除，您可以禁用或克隆它", "builtin_cannot_delete"))
+		return
+	}
+	_, err = a.d.Catalog.Delete(id)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, domain.Failure(err.Error(), "builtin_cannot_delete"))
+		return
+	}
+	a.invalidateMetadata()
+	writeJSON(w, http.StatusOK, domain.OK[any](nil, "请求头方案已删除"))
+}
+
+func (a *AdminAPI) resetBuiltIns(w http.ResponseWriter, _ *http.Request) {
+	list, err := a.d.Catalog.ResetBuiltIns()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, domain.Failure(err.Error(), domain.ErrInternal))
+		return
+	}
+	a.invalidateMetadata()
+	views := make([]map[string]any, 0, len(list))
+	for _, p := range list {
+		views = append(views, toProfileView(p))
+	}
+	writeJSON(w, http.StatusOK, domain.OK[any](views, "系统内置预设已重置为官方默认值"))
+}
+
+func (a *AdminAPI) preview(w http.ResponseWriter, r *http.Request) {
+	var in PreviewHeadersRequest
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&in); err != nil {
+		writeJSON(w, http.StatusBadRequest, domain.Failure("请求体格式错误", domain.ErrInvalidBody))
+		return
+	}
+	inputMap := map[string]string{}
+	if in.HeadersJson != nil && strings.TrimSpace(*in.HeadersJson) != "" {
+		if err := json.Unmarshal([]byte(*in.HeadersJson), &inputMap); err != nil {
+			writeJSON(w, http.StatusBadRequest, domain.Failure("Headers JSON 解析失败: "+err.Error(), "json_parse_error"))
+			return
+		}
+	}
+	var tplOverrides map[string]string
+	if in.EmulationPreset != "" && a.d.Catalog != nil {
+		if prof, _ := a.d.Catalog.GetByKey(in.EmulationPreset); prof != nil && prof.IsEnabled && prof.HeadersJson != nil {
+			_ = json.Unmarshal([]byte(*prof.HeadersJson), &tplOverrides)
+		}
+	}
+	mergedExtra := map[string]string{}
+	for k, v := range tplOverrides {
+		mergedExtra[k] = v
+	}
+	for k, v := range inputMap {
+		mergedExtra[k] = v
+	}
+
+	modelName := ""
+	if in.ModelName != nil {
+		modelName = *in.ModelName
+	}
+	projectID := ""
+	if in.ProjectID != nil {
+		projectID = *in.ProjectID
+	}
+	var resolved map[string]string
+	if a.d.ResolveHeaders != nil {
+		resolved = a.d.ResolveHeaders(in.EmulationPreset, mergedExtra, modelName, projectID, in.IsAntigravity)
+	} else {
+		resolved = make(map[string]string, len(mergedExtra))
+		for k, v := range mergedExtra {
+			ev := clientemulation.EvaluatePlaceholders(v, modelName, projectID)
+			if ev != "" {
+				resolved[k] = ev
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, domain.OK[any](map[string]any{
+		"previewHeaders": resolved,
+		"evaluatedCount": len(resolved),
+	}))
+}
+
+var (
+	reClaudeCLIUA = regexp.MustCompile(`(?i)^claude-cli/\d+\.\d+\.\d+(?:\s|$)`)
+	reStrictVer   = regexp.MustCompile(`^\d+\.\d+\.\d+$`)
+)
+
+func (a *AdminAPI) aiLatestVersion(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	prof, err := a.d.Catalog.GetById(id)
+	if err != nil || prof == nil {
+		writeJSON(w, http.StatusNotFound, domain.Failure("请求头方案不存在", "profile_not_found"))
+		return
+	}
+	if a.d.AiComplete == nil {
+		writeJSON(w, http.StatusOK, domain.OK[any](map[string]any{"success": false, "error": "AI 助手服务不可用"}))
+		return
+	}
+	if prof.HeadersJson == nil || strings.TrimSpace(*prof.HeadersJson) == "" {
+		writeJSON(w, http.StatusOK, domain.OK[any](map[string]any{"success": false, "error": "该方案没有配置任何请求头，无法识别版本"}))
+		return
+	}
+	hdrs, err := prof.HeaderMap()
+	if err != nil || len(hdrs) == 0 {
+		writeJSON(w, http.StatusOK, domain.OK[any](map[string]any{"success": false, "error": "该方案没有配置任何请求头，无法识别版本"}))
+		return
+	}
+
+	userAgent := findHeaderCI(hdrs, "User-Agent")
+	if strings.TrimSpace(userAgent) == "" {
+		writeJSON(w, http.StatusOK, domain.OK[any](map[string]any{"success": false, "error": "该方案未配置 User-Agent 请求头，无法识别版本"}))
+		return
+	}
+	curVer := clientversion.ExtractVersion(userAgent)
+	if curVer == "" {
+		writeJSON(w, http.StatusOK, domain.OK[any](map[string]any{"success": false, "error": "无法从 User-Agent 中识别版本号：" + userAgent}))
+		return
+	}
+
+	if strings.EqualFold(prof.Key, headerprofile.KeyClaudeCodeDesktop) {
+		if !reClaudeCLIUA.MatchString(userAgent) {
+			writeJSON(w, http.StatusOK, domain.OK[any](map[string]any{"success": false, "error": "该方案的 User-Agent 未包含可识别的 claude-cli 版本"}))
+			return
+		}
+		if a.d.ReleaseFeed == nil {
+			writeJSON(w, http.StatusOK, domain.OK[any](map[string]any{"success": false, "error": "版本来源查询不可用"}))
+			return
+		}
+		sources := a.d.ReleaseFeed.LookupClaudeDesktop(r.Context())
+		var cli, npm, desk *string
+		for _, s := range sources {
+			switch s.Key {
+			case "cli":
+				cli = s.Version
+			case "npm":
+				npm = s.Version
+			case "desktop":
+				desk = s.Version
+			}
+		}
+		conflict := cli != nil && npm != nil && *cli != *npm
+		var curDesk *string
+		if d := strings.TrimSpace(findHeaderCI(hdrs, "Anthropic-Client-Version")); reStrictVer.MatchString(d) {
+			curDesk = &d
+		}
+		var latestCLI *string
+		if !conflict {
+			if cli != nil {
+				latestCLI = cli
+			} else {
+				latestCLI = npm
+			}
+		}
+		var sumPtr *string
+		if content, err := a.d.AiComplete(r.Context(), fmt.Sprintf("请简要归纳 Claude Desktop 最新版本差异，当前 CLI %s，npm=%v，desktop=%v。", curVer, ptrStr(npm), ptrStr(desk))); err == nil && content != "" {
+			sumPtr = &content
+		}
+		writeJSON(w, http.StatusOK, domain.OK[any](map[string]any{
+			"success":               true,
+			"currentVersion":        curVer,
+			"currentDesktopVersion": curDesk,
+			"latestVersion":         latestCLI,
+			"latestDesktopVersion":  desk,
+			"cliConflict":           conflict,
+			"sources":               sources,
+			"summary":               sumPtr,
+			"checkedAt":             time.Now().UTC(),
+			"currentHeadersJson":    prof.HeadersJson,
+			"note":                  "Desktop 来源为第三方，Windows 版本未核实；SDK、Node、Stainless 和 beta 不自动推算。",
+		}))
+		return
+	}
+
+	var feed ReleaseFeedResult
+	if a.d.ReleaseFeed != nil {
+		feed = a.d.ReleaseFeed.Lookup(r.Context(), prof.Key)
+	}
+	if !feed.Success && (strings.EqualFold(prof.Key, headerprofile.KeyAntigravityDesktop) || strings.EqualFold(prof.Key, headerprofile.KeyAntigravity)) {
+		writeJSON(w, http.StatusOK, domain.OK[any](map[string]any{"success": false, "error": "未能从 Antigravity 官方更新日志识别对应产品板块，请手动核实；不会使用 AI 记忆推算版本。"}))
+		return
+	}
+
+	prompt := fmt.Sprintf("客户端 %s (%s) 当前 User-Agent: %s (版本 %s)。发布页摘要：%s。请仅输出 JSON {\"version\":\"x.y.z\",\"known\":true,\"note\":\"说明\"}。",
+		prof.Name, prof.Key, userAgent, curVer, feed.Facts)
+	aiText, aerr := a.d.AiComplete(r.Context(), prompt)
+	if aerr != nil {
+		writeJSON(w, http.StatusOK, domain.OK[any](map[string]any{"success": false, "error": aerr.Error()}))
+		return
+	}
+
+	parsed := extractJSONBlock(aiText)
+	var verInfo struct {
+		Version string `json:"version"`
+		Known   any    `json:"known"`
+		Note    string `json:"note"`
+	}
+	if json.Unmarshal([]byte(parsed), &verInfo) != nil {
+		writeJSON(w, http.StatusOK, domain.OK[any](map[string]any{"success": false, "error": "AI 返回内容无法解析为版本信息，请重试或手动更新"}))
+		return
+	}
+	known := parseBoolAny(verInfo.Known)
+	latest := strings.TrimLeft(strings.TrimSpace(verInfo.Version), "vV")
+	useVer := false
+	if latest != "" {
+		if feed.Success {
+			useVer = strings.EqualFold(latest, curVer) || strings.Contains(feed.Facts, latest)
+		} else {
+			useVer = known
+		}
+	}
+	var sourceNote *string
+	if feed.Success {
+		s := "数据来源：" + feed.SourceLabels
+		sourceNote = &s
+	}
+	if !useVer || latest == "" {
+		note := verInfo.Note
+		if note == "" {
+			note = "AI 表示无法确定该客户端的最新版本，请手动核实"
+		}
+		writeJSON(w, http.StatusOK, domain.OK[any](map[string]any{
+			"success":             true,
+			"upToDate":            true,
+			"changed":             false,
+			"currentVersion":      curVer,
+			"latestVersion":       nil,
+			"note":                note,
+			"sourceNote":          sourceNote,
+			"currentHeadersJson":  prof.HeadersJson,
+			"proposedHeadersJson": prof.HeadersJson,
+		}))
+		return
+	}
+
+	upToDate := clientversion.CompareVersions(latest, curVer) <= 0
+	proposedJSON := *prof.HeadersJson
+	if !upToDate {
+		updated := make(map[string]string, len(hdrs))
+		for k, v := range hdrs {
+			if strings.EqualFold(k, "User-Agent") {
+				updated[k] = clientversion.ReplaceProductVersions(userAgent, curVer, latest)
+			} else if strings.EqualFold(strings.TrimSpace(v), curVer) {
+				updated[k] = latest
+			} else {
+				updated[k] = v
+			}
+		}
+		if b, merr := json.Marshal(updated); merr == nil {
+			proposedJSON = string(b)
+		}
+	}
+	writeJSON(w, http.StatusOK, domain.OK[any](map[string]any{
+		"success":             true,
+		"upToDate":            upToDate,
+		"changed":             !upToDate,
+		"currentVersion":      curVer,
+		"latestVersion":       latest,
+		"note":                verInfo.Note,
+		"sourceNote":          sourceNote,
+		"currentHeadersJson":  prof.HeadersJson,
+		"proposedHeadersJson": proposedJSON,
+	}))
+}
+
+func validateHeadersJSON(raw *string) string {
+	if raw == nil || strings.TrimSpace(*raw) == "" {
+		return ""
+	}
+	var m map[string]string
+	if err := json.Unmarshal([]byte(*raw), &m); err != nil {
+		return err.Error()
+	}
+	if m == nil {
+		return `必须是一个 JSON Object（如 {"key": "value"}）`
+	}
+	return ""
+}
+
+func toProfileView(p headerprofile.Profile) map[string]any {
+	return map[string]any{
+		"id":          p.Id,
+		"key":         p.Key,
+		"name":        p.Name,
+		"description": p.Description,
+		"headersJson": p.HeadersJson,
+		"isBuiltIn":   p.IsBuiltIn,
+		"isEnabled":   p.IsEnabled,
+		"sortOrder":   p.SortOrder,
+		"createdAt":   p.CreatedAt,
+		"updatedAt":   p.UpdatedAt,
+	}
+}
+
+func findHeaderCI(hdrs map[string]string, target string) string {
+	for k, v := range hdrs {
+		if strings.EqualFold(k, target) {
+			return v
+		}
+	}
+	return ""
+}
+
+func parseBoolAny(v any) bool {
+	switch x := v.(type) {
+	case bool:
+		return x
+	case string:
+		return strings.EqualFold(strings.TrimSpace(x), "true")
+	default:
+		return false
+	}
+}
+
+func ptrStr(p *string) string {
+	if p == nil {
+		return "不可用"
+	}
+	return *p
+}
+
+func extractJSONBlock(raw string) string {
+	start := strings.IndexByte(raw, '{')
+	end := strings.LastIndexByte(raw, '}')
+	if start >= 0 && end > start {
+		return raw[start : end+1]
+	}
+	return raw
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+// Plugin 请求头模板子插件。
+type Plugin struct {
+	d     Deps
+	admin *AdminAPI
+}
+
+func NewPlugin(d Deps) *Plugin {
+	if d.ReleaseFeed == nil {
+		d.ReleaseFeed = NewReleaseFeedService(nil)
+	}
+	return &Plugin{d: d, admin: &AdminAPI{d: d}}
+}
+
+func (p *Plugin) Admin() *AdminAPI { return p.admin }
+
+func (p *Plugin) Manifest() pluginsdk.PluginManifest {
+	return pluginsdk.PluginManifest{
+		ID:       PluginID,
+		Name:     "客户端请求头模板档案",
+		Version:  "1.0.0",
+		Category: pluginsdk.CategoryDevTools,
+		Capabilities: []pluginsdk.Capability{
+			pluginsdk.CapAdminRoutes,
+			pluginsdk.CapNetworkOutbound,
+		},
+		DefaultEnabled: true,
+		Description:    "内置与自定义客户端指纹库、模板占位符求值预览及发布源版本探测。",
+	}
+}
+
+func (p *Plugin) Register(reg pluginsdk.Registrar) error {
+	reg.MountAdmin(pluginsdk.RouteMount{Pattern: AdminPrefix, Mount: p.admin.Mount})
+	return nil
+}
+
+func (p *Plugin) Start(context.Context, pluginsdk.Runtime) error { return nil }
+func (p *Plugin) Reload(context.Context, json.RawMessage) error  { return nil }
+func (p *Plugin) Stop(context.Context) error                     { return nil }
+
+var _ pluginsdk.Plugin = (*Plugin)(nil)

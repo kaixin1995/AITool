@@ -126,9 +126,18 @@ func (p *Plugin) prepareTargetForward(
 		}
 	}
 
+	var extraCompat []protocore.CompatibilityRule
+	if p.d.DeclarativeCompat != nil && cand != nil {
+		if cand.SiteModelName != "" {
+			extraCompat = append(extraCompat, p.d.DeclarativeCompat(cand.SiteModelName)...)
+		}
+		if len(extraCompat) == 0 && cand.ExternalModelName != "" {
+			extraCompat = append(extraCompat, p.d.DeclarativeCompat(cand.ExternalModelName)...)
+		}
+	}
 	prepBody, targetPath, upstreamStream, _ := prepareCandidateRequest(
 		in.ClientProtocol, actualProto, in.RawBody, cand,
-		in.EnableStreaming, in.ReasoningEffort, false, false, false, false, false, p.d.Converters,
+		in.EnableStreaming, in.ReasoningEffort, false, false, false, false, false, p.d.Converters, extraCompat...,
 	)
 	isAntigravity := protocore.IsAntigravityTarget(cand.BaseUrl) || strings.EqualFold(cand.ManagedSource, "google_oauth")
 	headers, _ := resolveCandidateHeaders(cand, actualProto, isAntigravity, nil, p.d.HeaderProfiles)

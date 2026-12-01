@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/kaixin1995/AITool/go/internal/bridge/declarative"
 	"github.com/kaixin1995/AITool/go/internal/crypto"
 	"github.com/kaixin1995/AITool/go/internal/headerprofile"
 	"github.com/kaixin1995/AITool/go/internal/metadata"
@@ -310,23 +311,30 @@ func (v *VaultAdapter) Decrypt(_ context.Context, purpose string, ciphertext []b
 
 // HeaderProfilesAdapter 请求头模板档案适配器。
 type HeaderProfilesAdapter struct {
-	Catalog *headerprofile.Catalog
+	Catalog     *headerprofile.Catalog
+	Declarative *declarative.Engine
 }
 
 func (a *HeaderProfilesAdapter) GetActiveHeaders(key string) (map[string]string, bool) {
-	if a == nil || a.Catalog == nil || strings.TrimSpace(key) == "" {
+	if a == nil || strings.TrimSpace(key) == "" {
 		return nil, false
 	}
-	dict, err := a.Catalog.GetActiveProfilesDictionary()
-	if err != nil {
-		return nil, false
-	}
-	for k, raw := range dict {
-		if strings.EqualFold(k, key) {
-			var parsed map[string]string
-			if json.Unmarshal([]byte(raw), &parsed) == nil && len(parsed) > 0 {
-				return parsed, true
+	if a.Catalog != nil {
+		dict, err := a.Catalog.GetActiveProfilesDictionary()
+		if err == nil {
+			for k, raw := range dict {
+				if strings.EqualFold(k, key) {
+					var parsed map[string]string
+					if json.Unmarshal([]byte(raw), &parsed) == nil && len(parsed) > 0 {
+						return parsed, true
+					}
+				}
 			}
+		}
+	}
+	if a.Declarative != nil {
+		if hdrs, ok := a.Declarative.RawHeaderPreset(key); ok && len(hdrs) > 0 {
+			return hdrs, true
 		}
 	}
 	return nil, false

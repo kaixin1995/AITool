@@ -109,6 +109,18 @@ func (r *Registry) setState(id string, st pluginsdk.PluginState, lastErr string)
 	}
 }
 
+func (r *Registry) setStateAndConfig(id string, st pluginsdk.PluginState, lastErr string, cfg []byte) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if e, ok := r.entries[id]; ok {
+		e.state = st
+		e.lastError = lastErr
+		if cfg != nil {
+			e.config = append([]byte(nil), cfg...)
+		}
+	}
+}
+
 // list 按 order 返回全部条目快照（锁内拷贝指针，条目字段读由调用方持锁与否自行斟酌——
 // 为简化并发模型，条目元数据只在 add/setState 时写入，读侧无竞争字段仅 state 需原子可见，
 // 这里统一走 mu 保证）。
@@ -136,4 +148,17 @@ func (r *Registry) setStateInPlace(id string, st pluginsdk.PluginState, lastErr 
 		e.state = st
 		e.lastError = lastErr
 	}
+}
+
+func (r *Registry) remove(id string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.entries, id)
+	kept := r.order[:0]
+	for _, x := range r.order {
+		if x != id {
+			kept = append(kept, x)
+		}
+	}
+	r.order = kept
 }

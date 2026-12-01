@@ -2,22 +2,27 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/kaixin1995/AITool/go/internal/crypto"
 	"github.com/kaixin1995/AITool/go/internal/domain"
 	"github.com/kaixin1995/AITool/go/internal/kernel"
 	"github.com/kaixin1995/AITool/go/internal/metadata"
 	"github.com/kaixin1995/AITool/go/internal/pricing"
 	"github.com/kaixin1995/AITool/go/internal/storage"
+	"github.com/kaixin1995/AITool/go/pkg/pluginsdk"
 	admincore "github.com/kaixin1995/AITool/go/plugins/admin/core"
 	"github.com/kaixin1995/AITool/go/plugins/oauth/dedicated/codex"
 	"github.com/kaixin1995/AITool/go/plugins/oauth/dedicated/google"
@@ -354,5 +359,210 @@ func TestGatewayWiringPhase8EndToEndFlow(t *testing.T) {
 	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/admin/model-health", nil))
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"success":true`) {
 		t.Fatalf("model-health failed: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestGatewayWiringPhase9FullStackAndHooks(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	dbPath := filepath.Join(tmp, "aitool.db")
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/v1/chat/completions" {
+			_, _ = fmt.Fprint(w, `{"id":"chatcmpl-p9","choices":[{"message":{"role":"assistant","content":"{\"version\":\"2.5.0\"}"}}],"usage":{"prompt_tokens":10,"completion_tokens":5}}`)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer up.Close()
+
+	backend, err := sqlite.Open(dbPath, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer backend.Close()
+	if err := backend.InitializeDatabase(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := backend.Writer().ExecContext(ctx,
+		`UPDATE SystemRuntimeSettings SET DeveloperFeaturesEnabled=1, DeveloperTraceEnabled=1, DeveloperFailureDumpEnabled=1, DeveloperProtocolDiagnosticsEnabled=1, DeveloperSqlMigrationsEnabled=1 WHERE Id=1`); err != nil {
+		t.Fatal(err)
+	}
+
+	now := domain.NewDbTime(time.Now().Local())
+	siteID := "11111111-1111-1111-1111-111111111119"
+	modelID := "22222222-2222-2222-2222-222222222229"
+	mapID := "33333333-3333-3333-3333-333333333339"
+	keyID := "55555555-5555-5555-5555-555555555559"
+	rawAccessKey := "sk-p9-live-key"
+	sum := sha256.Sum256([]byte(rawAccessKey))
+	hash := strings.ToUpper(hex.EncodeToString(sum[:]))
+
+	if err := storage.Insert(ctx, backend.Writer(), &domain.Site{
+		Id: siteID, Name: "P9Site", BaseUrl: up.URL, EndpointPathMode: "standard-root",
+		ApiKey: "sk-up-p9", ProtocolType: "OpenAI", SupportsOpenAi: true, IsEnabled: true,
+		ClientEmulation: "default", CreatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := storage.Insert(ctx, backend.Writer(), &domain.ModelLibraryItem{
+		Id: modelID, ModelName: "test", DisplayName: "test", ModelType: "chat", IsEnabled: true, CreatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := storage.Insert(ctx, backend.Writer(), &domain.SiteModelMapping{
+		Id: mapID, SiteId: siteID, ModelLibraryItemId: modelID, RemoteModelName: "test", IsEnabled: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := storage.Insert(ctx, backend.Writer(), &domain.ProxyRouteRule{
+		Id: "66666666-6666-6666-6666-666666666669", ExternalModelName: "test", UpstreamModelName: "test",
+		TargetKind: "Site", SiteId: siteID, SiteModelName: "test", Priority: 1, IsEnabled: true, AvailabilityMode: "always", TimeRangesJson: "[]",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := storage.Insert(ctx, backend.Writer(), &domain.ProxyAccessKey{
+		Id: keyID, KeyName: "P9Key", AccessKeyHash: hash, MaskedValue: "sk-p9...key", IsEnabled: true, AllowedRouteNames: "[]",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Prepare declarative plugin.toml and sql migration script in temp workspace
+	pluginsDir := filepath.Join(tmp, "plugins")
+	_ = os.MkdirAll(filepath.Join(pluginsDir, "demo-pack"), 0o755)
+	_ = os.WriteFile(filepath.Join(pluginsDir, "demo-pack", "plugin.toml"), []byte("id = \"ext.p9.demo\"\nname = \"Demo P9 Pack\"\nversion = \"1.0.0\"\n[[tools]]\nname = \"demo_lookup\"\ndescription = \"Demo tool\"\nurl = \"http://127.0.0.1:9/ok\"\nmethod = \"GET\"\n"), 0o644)
+
+	sqlDir := filepath.Join(tmp, "sql-migrations")
+	_ = os.MkdirAll(sqlDir, 0o755)
+	_ = os.WriteFile(filepath.Join(sqlDir, "001_demo.sql"), []byte("SELECT 1;\n"), 0o644)
+
+	localAuth := crypto.NewLocalAuthSettings(filepath.Join(tmp, ".aitool-auth.json"))
+	_, _ = localAuth.TrySetInitialPassword("StrongP9Pass!")
+
+	k := kernel.New(kernel.Options{Logger: logger, Guard: func(next http.Handler) http.Handler { return next }})
+	defer k.Shutdown(ctx)
+	if err := k.AttachStateStore(ctx, kernel.NewSQLitePluginStateStore(backend.Writer(), backend.Reader())); err != nil {
+		t.Fatal(err)
+	}
+
+	metaCache := metadata.NewCache(backend.Reader(), logger)
+	circuits := coreproxy.NewCircuitStore(0, 0)
+	limiter := coreproxy.NewConcurrencyLimiter()
+	forwarder := coreproxy.NewForwarder()
+	telemetry := coreproxy.NewUsageLogWriter(backend.Writer(), logger)
+	defer telemetry.Close()
+
+	gw, err := newGatewayWiring(ctx, dbPath, filepath.Join(tmp, "profiles.json"), tmp, backend, metaCache, circuits, forwarder, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	codexP := codex.NewPlugin(gw.wireCodexDeps(codex.PluginDeps{Writer: backend.Writer(), Reader: backend.Reader(), Logger: logger}))
+	googleP := google.NewPlugin(gw.wireGoogleDeps(google.PluginDeps{Writer: backend.Writer(), Reader: backend.Reader(), Logger: logger}))
+	kimiP := kimi.NewPlugin(gw.wireKimiDeps(kimi.PluginDeps{Writer: backend.Writer(), Reader: backend.Reader(), Logger: logger}))
+	xaiP := xai.NewPlugin(gw.wireXaiDeps(xai.PluginDeps{Writer: backend.Writer(), Reader: backend.Reader(), Logger: logger}))
+	gw.buildInspection(codexP, googleP, kimiP, xaiP)
+
+	inDeps := gw.wireInboundDeps(inbound.Deps{Cache: metaCache, Circuits: circuits, Concurrency: limiter, Forwarder: forwarder, Telemetry: telemetry}, codexP, googleP, kimiP, xaiP)
+	inDeps.PipelineHooks = func() []pluginsdk.ProxyLifecycleHook {
+		if s := k.Pipeline(); s != nil {
+			return s.Hooks
+		}
+		return nil
+	}
+	inPlugin := inbound.New(inDeps)
+	pricingSvc := pricing.NewDefault(tmp, logger)
+	pricingSvc.SetEmbeddedTemplate(pricing.DefaultTemplate)
+	adminCore := admincore.New(gw.wireAdminDeps(admincore.Deps{Reader: backend.Reader(), Writer: backend.Writer(), Cache: metaCache, Pricing: pricingSvc}))
+
+	for _, p := range []pluginsdk.Plugin{sqlite.NewStoragePlugin(backend), codexP, googleP, kimiP, xaiP, inPlugin, adminCore} {
+		if err := k.Register(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := gw.registerExtendedPlugins(k, inDeps); err != nil {
+		t.Fatal(err)
+	}
+	if err := gw.registerObservabilityPlugins(k, pricingSvc, metaCache, inPlugin, circuits, telemetry); err != nil {
+		t.Fatal(err)
+	}
+	if err := gw.registerPhase9Plugins(k, inPlugin, limiter, localAuth, crypto.NewLoginRateLimitService(), pricingSvc, filepath.Join(tmp, "logs"), pluginsDir, sqlDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := k.ActivateAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gw.declarativeEngine.Reload(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	router := k.Router()
+
+	// 1. Live /v1/chat/completions triggers PipelineHooks (enhancements budget metric + devtools trace + dumps)
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"test","messages":[{"role":"user","content":"hi"}]}`))
+	req.Header.Set("Authorization", "Bearer "+rawAccessKey)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("/v1/chat/completions expected 200, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 2. Trace endpoints captured the live call & attempt
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/admin/developer/invocations/list", nil))
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"requestModel":"test"`) {
+		t.Fatalf("trace list failed: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/admin/developer/invocations/init", nil))
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"models"`) || !strings.Contains(rec.Body.String(), `"totalCount":1`) {
+		t.Fatalf("trace init failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 3. Gateway enhancements POST + status + MCP lists both builtin & plugin.toml dynamic tool!
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/admin/gateway-enhancements", strings.NewReader(`{"keepAliveSeconds":15,"metricsRetentionDays":30,"searchEndpoint":"http://127.0.0.1:9/search","toolAllowedKeyIds":["`+keyID+`"],"budgets":[],"mcpServers":[]}`)))
+	if rec.Code != 200 {
+		t.Fatalf("enhancements post failed: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/admin/gateway-enhancements/status", nil))
+	if rec.Code != 200 {
+		t.Fatalf("enhancements status failed: %d %s", rec.Code, rec.Body.String())
+	}
+	mcpReq := httptest.NewRequest(http.MethodPost, "/mcp/aitool", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+	mcpReq.Header.Set("Authorization", "Bearer "+rawAccessKey)
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, mcpReq)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), pluginsdk.ToolWebSearch) || !strings.Contains(rec.Body.String(), "demo_lookup") {
+		t.Fatalf("mcp tools/list failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 4. Devtools diagnostics, dumps, headers, sql-migrations, plugins reload
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/admin/developer/invocations/protocol-diagnostics", strings.NewReader(`{"direction":"request","sourceProtocol":"OpenAI","targetProtocol":"Anthropic","payload":"{\"model\":\"test\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}"}`)))
+	if rec.Code != 200 {
+		t.Fatalf("protocol-diagnostics failed: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/admin/developer/invocations/diagnostic-config", nil))
+	if rec.Code != 200 {
+		t.Fatalf("diagnostic-config failed: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/admin/developer/header-profiles/preview", strings.NewReader(`{"headersJson":"{\"X-M\":\"${model}\"}","modelName":"test"}`)))
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"X-M":"test"`) {
+		t.Fatalf("header-profiles preview failed: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/admin/sql-migrations/001_demo.sql/execute", strings.NewReader(`{"password":"StrongP9Pass!","dryRun":true}`)))
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"dryRun":true`) {
+		t.Fatalf("sql-migrations execute failed: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/admin/plugins/reload", nil))
+	if rec.Code != 200 {
+		t.Fatalf("plugins reload failed: %d %s", rec.Code, rec.Body.String())
 	}
 }

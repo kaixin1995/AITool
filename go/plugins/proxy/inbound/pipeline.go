@@ -11,10 +11,12 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/kaixin1995/AITool/go/internal/domain"
 	"github.com/kaixin1995/AITool/go/internal/metadata"
+	"github.com/kaixin1995/AITool/go/pkg/pluginsdk"
 	protocore "github.com/kaixin1995/AITool/go/plugins/protocols/core"
 	proxycore "github.com/kaixin1995/AITool/go/plugins/proxy/core"
 )
@@ -101,10 +103,87 @@ func (p *pipeline) checkAllowedRouteModel(w http.ResponseWriter, ak *domain.Prox
 
 // execute 统一路由展开、候选排序、故障转移、流/非流协议转换与遥测落库。
 func (p *pipeline) execute(ctx context.Context, w http.ResponseWriter, r *http.Request, ak *domain.ProxyAccessKey, req *inboundRequest) (bool, *proxycore.ForwardResult, *ReferenceGuardError) {
+	started := time.Now()
+	reqID := newUUIDv7String()
+	var hc *pluginsdk.HookContext
+	var enteredHooks []pluginsdk.ProxyLifecycleHook
+	outcome := &pluginsdk.RequestOutcome{}
+
+	if p.d.PipelineHooks != nil {
+		if hooks := p.d.PipelineHooks(); len(hooks) > 0 {
+			hc = &pluginsdk.HookContext{
+				RequestID: reqID,
+				StartedAt: started.UTC(),
+				Values:    make(map[string]any, 6),
+				ValuesMu:  &sync.Mutex{},
+				AccessKey: &pluginsdk.AccessKeyInfo{
+					ID:                ak.Id,
+					Name:              ak.KeyName,
+					AllowedRouteNames: parseAllowedSlice(ak.AllowedRouteNames),
+				},
+				Envelope: &pluginsdk.ProxyRequestEnvelope{
+					RequestID:       reqID,
+					AccessKeyID:     ak.Id,
+					AccessKeyName:   ak.KeyName,
+					ClientProtocol:  pluginsdk.ProtocolKind(req.ClientProtocol),
+					Model:           req.ModelName,
+					Stream:          req.EnableStreaming,
+					ReasoningEffort: req.ReasoningEffort,
+					Source:          proxycore.SanitizeSource(req.Source),
+					RawBody:         req.RawBody,
+					Headers:         r.Header,
+					RemoteAddr:      r.RemoteAddr,
+					IsWebSocket:     req.EmitWSFrame != nil,
+					SessionSeed:     req.SessionSeed,
+				},
+			}
+			for _, h := range hooks {
+				dec, gwErr := h.OnRequestReceived(ctx, hc)
+				if dec == pluginsdk.DecisionAbort {
+					status := http.StatusBadRequest
+					code, msg := "hook_aborted", "request aborted"
+					if gwErr != nil {
+						if gwErr.StatusCode > 0 {
+							status = gwErr.StatusCode
+						}
+						if gwErr.Code != "" {
+							code = gwErr.Code
+						}
+						if gwErr.Message != "" {
+							msg = gwErr.Message
+						}
+					}
+					outcome.StatusCode = status
+					outcome.ErrorMessage = msg
+					outcome.DurationMs = time.Since(started).Milliseconds()
+					for _, prev := range enteredHooks {
+						prev.OnRequestFinished(ctx, hc, outcome)
+					}
+					p.writeReqError(w, r, req, status, code, msg, &code)
+					return false, &proxycore.ForwardResult{StatusCode: status, ErrorMessage: msg}, nil
+				}
+				enteredHooks = append(enteredHooks, h)
+			}
+			if wrapFn, ok := hc.Values["http_writer_wrap"].(func(http.ResponseWriter) (http.ResponseWriter, func())); ok && wrapFn != nil && w != nil && req.EmitWSFrame == nil {
+				wrappedW, stopWrap := wrapFn(w)
+				w = wrappedW
+				defer stopWrap()
+			}
+			defer func() {
+				outcome.DurationMs = time.Since(started).Milliseconds()
+				for _, h := range enteredHooks {
+					h.OnRequestFinished(ctx, hc, outcome)
+				}
+			}()
+		}
+	}
+
 	rt := p.loadRuntimeSettings(ctx)
 	routes, err := p.d.Cache.GetRouteTargets(ctx, req.ModelName)
 	if err != nil {
-		p.writeReqError(w, r, req, http.StatusInternalServerError, "server_error", "Failed to resolve routes: "+err.Error(), nil)
+		outcome.StatusCode = http.StatusInternalServerError
+		outcome.ErrorMessage = "Failed to resolve routes: " + err.Error()
+		p.writeReqError(w, r, req, http.StatusInternalServerError, "server_error", outcome.ErrorMessage, nil)
 		return false, nil, nil
 	}
 
@@ -112,6 +191,8 @@ func (p *pipeline) execute(ctx context.Context, w http.ResponseWriter, r *http.R
 	available := filterAvailableRoutes(routes, now)
 	if len(available) == 0 {
 		msg := fmt.Sprintf("No available route found for model %q.", req.ModelName)
+		outcome.StatusCode = http.StatusBadRequest
+		outcome.ErrorMessage = msg
 		p.writeReqError(w, r, req, http.StatusBadRequest, "invalid_request_error", msg, nil)
 		return false, nil, nil
 	}
@@ -140,7 +221,6 @@ func (p *pipeline) execute(ctx context.Context, w http.ResponseWriter, r *http.R
 		capturedSession = p.d.SessionGuard.Capture(ak.Id, r.Header, req.RawBody, req.SessionSeed)
 	}
 
-	reqID := newUUIDv7String()
 	attemptIdx := 0
 	var lastRes *proxycore.ForwardResult
 	var lastRefFault *ReferenceGuardError
@@ -181,13 +261,19 @@ func (p *pipeline) execute(ctx context.Context, w http.ResponseWriter, r *http.R
 
 		res, canFallback, refFault, completedID, completedOut, bytesWritten := p.runSingleAttempt(
 			ctx, w, r, ak, req, rt, cand, actualProto, reqID, attemptIdx, hasMoreAfter,
-			capturedSession, ownerProvider, ownerAccount, ownerKeyGen, convKey,
+			capturedSession, ownerProvider, ownerAccount, ownerKeyGen, convKey, hc, enteredHooks,
 		)
+		applyAttemptToOutcome(outcome, attemptIdx, res)
 
 		if res != nil && res.IsCanceled {
+			outcome.Canceled = true
 			return false, res, nil
 		}
 		if res != nil && res.Success {
+			outcome.Success = true
+			if outcome.StatusCode == 0 {
+				outcome.StatusCode = http.StatusOK
+			}
 			if req.OnTurnSuccess != nil {
 				var lastOwner *ReferenceRestriction
 				if p.d.RefGuard != nil && ownerProvider != "" && ownerAccount != "" {
@@ -211,6 +297,9 @@ func (p *pipeline) execute(ctx context.Context, w http.ResponseWriter, r *http.R
 		// 若已写首字节、发生客户端错误阻断或引用守卫故障且无权回退，立刻终止。
 		strictBlocked := res != nil && proxycore.ClientErrorBlocksFallback(rt.StrictClientErrorFallbackEnabled, res.StatusCode, firstNonEmptyStr(string(res.Body), res.ErrorMessage))
 		if bytesWritten > 0 || !canFallback || strictBlocked {
+			if lastRefFault != nil && outcome.ErrorMessage == "" {
+				outcome.ErrorMessage = lastRefFault.Error()
+			}
 			if bytesWritten > 0 && w != nil && req.EmitWSFrame == nil {
 				return false, lastRes, lastRefFault
 			}
@@ -219,6 +308,12 @@ func (p *pipeline) execute(ctx context.Context, w http.ResponseWriter, r *http.R
 		}
 	}
 
+	if lastRefFault != nil && outcome.ErrorMessage == "" {
+		outcome.ErrorMessage = lastRefFault.Error()
+	}
+	if outcome.StatusCode == 0 {
+		outcome.StatusCode = http.StatusBadGateway
+	}
 	p.writeAttemptFailure(w, r, req, lastRes, lastRefFault)
 	return false, lastRes, lastRefFault
 }
@@ -239,6 +334,8 @@ func (p *pipeline) runSingleAttempt(
 	ownerProvider, ownerAccount string,
 	ownerKeyGen *string,
 	convKey string,
+	hc *pluginsdk.HookContext,
+	enteredHooks []pluginsdk.ProxyLifecycleHook,
 ) (res *proxycore.ForwardResult, canFallback bool, refFault *ReferenceGuardError, completedID string, completedOut string, bytesWritten int64) {
 	// 并发限流控制
 	if p.d.Concurrency != nil && cand.MaxConcurrency > 0 {
@@ -301,11 +398,12 @@ func (p *pipeline) runSingleAttempt(
 	summarizeCompact := (req.IsCompact || req.HasCompactTrig) && !isPassthrough
 	compactAsStream := req.EnableStreaming && summarizeCompact && !req.IsCompact && req.EmitWSFrame == nil
 
+	extraCompat := p.declarativeCompatFor(cand, req.ModelName)
 	preparedBody, targetPath, upstreamStream, bridgeMode := prepareCandidateRequest(
 		req.ClientProtocol, actualProto, req.RawBody, cand,
 		req.EnableStreaming && !summarizeCompact && !(req.IsCompact && isPassthrough),
 		req.ReasoningEffort, req.IsEmbeddings, req.IsCompletions,
-		req.IsCompact, summarizeCompact, false, p.d.Converters,
+		req.IsCompact, summarizeCompact, false, p.d.Converters, extraCompat...,
 	)
 
 	isAntigravity := protocore.IsAntigravityTarget(cand.BaseUrl) || strings.EqualFold(cand.ManagedSource, "google_oauth")
@@ -322,6 +420,42 @@ func (p *pipeline) runSingleAttempt(
 			}
 			p.recordUsage(ak, req, cand, actualProto, reqID, attemptIdx, hasMoreAfter, bridgeMode, failRes)
 			return failRes, true, nil, "", "", 0
+		}
+	}
+
+	if hc != nil && len(enteredHooks) > 0 {
+		upReq := &pluginsdk.UpstreamSendRequest{
+			Method:  http.MethodPost,
+			URL:     strings.TrimRight(cand.BaseUrl, "/") + "/" + strings.TrimLeft(targetPath, "/"),
+			Header:  headers.Clone(),
+			Body:    preparedBody,
+			Timeout: time.Duration(maxInt(rt.ProxyRequestTimeoutSeconds, 120)) * time.Second,
+			Values: map[string]any{
+				"targetSiteId":     cand.SiteId,
+				"targetSiteName":   cand.SiteName,
+				"attemptedModel":   cand.UpstreamModelName,
+				"targetBaseUrl":    cand.BaseUrl,
+				"upstreamProtocol": actualProto,
+			},
+		}
+		for _, h := range enteredHooks {
+			if dec, gwErr := h.BeforeUpstreamSend(ctx, hc, upReq); dec == pluginsdk.DecisionAbort {
+				msg := "upstream send aborted by hook"
+				code := http.StatusBadRequest
+				if gwErr != nil {
+					if gwErr.StatusCode > 0 {
+						code = gwErr.StatusCode
+					}
+					if gwErr.Message != "" {
+						msg = gwErr.Message
+					}
+				}
+				return &proxycore.ForwardResult{StatusCode: code, ErrorMessage: msg}, true, nil, "", "", 0
+			}
+		}
+		preparedBody = upReq.Body
+		if upReq.Header != nil {
+			headers = upReq.Header
 		}
 	}
 
@@ -377,10 +511,12 @@ func (p *pipeline) runSingleAttempt(
 
 	// 流式客户端路径（当 client要求 stream=true 且并非仅输出单条 compact JSON）
 	if req.EnableStreaming && !req.IsCompact && !summarizeCompact {
-		return p.executeStreamingAttempt(
+		sRes, sFB, sRef, sID, sOut, sBytes := p.executeStreamingAttempt(
 			ctx, w, r, ak, req, rt, cand, actualProto, reqID, attemptIdx, hasMoreAfter,
 			fwdReq, bridgeMode, commitCtx, convKey,
 		)
+		p.notifyAttemptHooks(ctx, hc, enteredHooks, cand, actualProto, bridgeMode, true, preparedBody, headers, "", "text/event-stream", sRes)
+		return sRes, sFB, sRef, sID, sOut, sBytes
 	}
 
 	// 非流式（含 Compact 摘要重试与本地兜底）
@@ -402,7 +538,7 @@ func (p *pipeline) runSingleAttempt(
 		summarizeCompact = true
 		plainPrep, plainPath, _, _ := prepareCandidateRequest(
 			req.ClientProtocol, actualProto, req.RawBody, cand,
-			false, req.ReasoningEffort, false, false, true, true, true, p.d.Converters,
+			false, req.ReasoningEffort, false, false, true, true, true, p.d.Converters, extraCompat...,
 		)
 		if p.d.SessionGuard != nil && capturedSession != nil {
 			if isoBody, isoHdrs, serr := p.d.SessionGuard.Apply(ctx, capturedSession, cand, actualProto, isAntigravity, plainPrep, headers); serr == nil {
@@ -454,6 +590,11 @@ func (p *pipeline) runSingleAttempt(
 	strictBlocked := !fwdRes.Success && proxycore.ClientErrorBlocksFallback(rt.StrictClientErrorFallbackEnabled, fwdRes.StatusCode, firstNonEmptyStr(string(fwdRes.Body), fwdRes.ErrorMessage))
 	canFB := !fwdRes.Success && hasMoreAfter && !strictBlocked
 	p.recordUsage(ak, req, cand, actualProto, reqID, attemptIdx, canFB, bridgeMode, fwdRes)
+	respSnap := string(adaptedBody)
+	if !fwdRes.Success && len(fwdRes.Body) > 0 {
+		respSnap = string(fwdRes.Body)
+	}
+	p.notifyAttemptHooks(ctx, hc, enteredHooks, cand, actualProto, bridgeMode, false, fwdReq.PreparedRequestBody, headers, respSnap, "application/json", fwdRes)
 
 	if fwdRes.Success {
 		if p.d.Circuits != nil {
@@ -921,6 +1062,118 @@ func writeAnthropicError(w http.ResponseWriter, status int, errType, message str
 			"message": message,
 		},
 	})
+}
+
+func parseAllowedSlice(raw string) []string {
+	m := parseAllowed(raw)
+	if len(m) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	return out
+}
+
+func (p *pipeline) declarativeCompatFor(cand *metadata.RouteTarget, reqModel string) []protocore.CompatibilityRule {
+	if p.d.DeclarativeCompat == nil || cand == nil {
+		return nil
+	}
+	if cand.SiteModelName != "" {
+		if r := p.d.DeclarativeCompat(cand.SiteModelName); len(r) > 0 {
+			return r
+		}
+	}
+	if cand.ExternalModelName != "" {
+		if r := p.d.DeclarativeCompat(cand.ExternalModelName); len(r) > 0 {
+			return r
+		}
+	}
+	if reqModel != "" {
+		return p.d.DeclarativeCompat(reqModel)
+	}
+	return nil
+}
+
+func applyAttemptToOutcome(out *pluginsdk.RequestOutcome, attemptIdx int, res *proxycore.ForwardResult) {
+	if out == nil || res == nil {
+		return
+	}
+	out.AttemptCount = attemptIdx
+	if res.StatusCode > 0 {
+		out.StatusCode = res.StatusCode
+	}
+	if res.ErrorMessage != "" {
+		out.ErrorMessage = res.ErrorMessage
+	}
+	out.InputTokens += res.InputTokens
+	out.CachedTokens += res.CachedTokens
+	out.OutputTokens += res.OutputTokens
+	out.TotalTokens = out.InputTokens + out.CachedTokens + out.OutputTokens
+	if res.FirstTokenMs > 0 && out.FirstTokenMs == 0 {
+		out.FirstTokenMs = res.FirstTokenMs
+	}
+}
+
+func (p *pipeline) notifyAttemptHooks(
+	ctx context.Context,
+	hc *pluginsdk.HookContext,
+	hooks []pluginsdk.ProxyLifecycleHook,
+	cand *metadata.RouteTarget,
+	actualProto string,
+	bridgeMode bool,
+	isStreaming bool,
+	prepBody []byte,
+	headers http.Header,
+	respBody string,
+	contentType string,
+	res *proxycore.ForwardResult,
+) {
+	if hc == nil || len(hooks) == 0 || res == nil {
+		return
+	}
+	fwdMode := "direct"
+	if bridgeMode {
+		fwdMode = "bridge"
+	}
+	status := "failed"
+	if res.IsCanceled {
+		status = "canceled"
+	} else if res.Success {
+		status = "success"
+	}
+	flatHdrs := make(map[string]string, len(headers))
+	for k, vs := range headers {
+		if len(vs) > 0 {
+			flatHdrs[k] = strings.Join(vs, ", ")
+		}
+	}
+	hc.Values["devtools.final_response_body"] = respBody
+	hc.Values["devtools.content_type"] = contentType
+	hc.Values["devtools.is_streaming"] = isStreaming
+	hc.Values["devtools.trace.attempt"] = map[string]any{
+		"targetSiteId":           cand.SiteId,
+		"targetSiteName":         cand.SiteName,
+		"attemptedModel":         cand.UpstreamModelName,
+		"forwardingMode":         fwdMode,
+		"upstreamProtocolType":   actualProto,
+		"status":                 status,
+		"statusCode":             res.StatusCode,
+		"errorMessage":           errorMessageForLog(res),
+		"preparedRequestBody":    string(prepBody),
+		"preparedRequestHeaders": flatHdrs,
+		"responseBody":           respBody,
+		"responseContentType":    contentType,
+		"isStreaming":            isStreaming,
+		"inputTokens":            res.InputTokens,
+		"cachedTokens":           res.CachedTokens,
+		"outputTokens":           res.OutputTokens,
+		"totalDurationMs":        res.TotalDurationMs,
+	}
+	for _, h := range hooks {
+		_, _ = h.OnUpstreamResponseHead(ctx, hc, res.StatusCode, nil)
+	}
 }
 
 func init() { _ = errors.Is }

@@ -1,0 +1,25 @@
+# Tier 2 Declarative Example 1: Custom Header Preset & HTTP/MCP Tool Pack
+id = "ext.example.headers_and_tools"
+name = "Acme Header & Lookup Tools"
+version = "1.0.0"
+description = "Adds custom client emulation header preset and an HTTP/MCP lookup tool without recompiling."
+enabled = true
+
+[[header_profiles]]
+key = "AcmeDesktop"
+name = "Acme Desktop Client"
+description = "Emulates Acme Desktop fingerprint"
+headers = { "User-Agent" = "AcmeDesktop/2.1.0", "X-Target-Model" = "${model}" }
+
+[[compat_rules]]
+model_pattern = "^acme-legacy-"
+rules = [
+  { op = "strip", target = "stream_options", scope = "all" }
+]
+
+[[tools]]
+name = "acme_status_lookup"
+description = "Lookup service status via HTTP JSON endpoint"
+url = "http://127.0.0.1:18080/status?service={query}"
+method = "GET"
+input_schema = '{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}'

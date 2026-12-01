@@ -548,3 +548,152 @@ func TestDefaultStubGuardBlocksAdminNamespace(t *testing.T) {
 		t.Fatalf("/health 应 200, got %d", rec.Code)
 	}
 }
+
+type memStateStore struct {
+	mu    sync.Mutex
+	items map[string]PersistedPluginState
+}
+
+func (m *memStateStore) LoadAll(context.Context) (map[string]PersistedPluginState, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make(map[string]PersistedPluginState, len(m.items))
+	for k, v := range m.items {
+		out[k] = v
+	}
+	return out, nil
+}
+
+func (m *memStateStore) Save(_ context.Context, id string, enabled bool, cfg json.RawMessage) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.items == nil {
+		m.items = make(map[string]PersistedPluginState)
+	}
+	m.items[id] = PersistedPluginState{ID: id, Enabled: enabled, ConfigJSON: append([]byte(nil), cfg...)}
+	return nil
+}
+
+func TestKernelPersistenceReloadMetadataAndHotToggle(t *testing.T) {
+	ctx := context.Background()
+	store := &memStateStore{}
+	var reloadAllCalls atomic.Int32
+
+	makeKernel := func() (*Kernel, *testPlugin, *testPlugin) {
+		k := New(Options{
+			Logger:      discardLogger(),
+			Guard:       PassthroughGuard(),
+			StateStore:  store,
+			OnReloadAll: func(context.Context) error { reloadAllCalls.Add(1); return nil },
+		})
+		base := &testPlugin{
+			id:      "ext.base",
+			enabled: true,
+			onRegister: func(r pluginsdk.Registrar) {
+				r.AddHook(10, &flagHook{name: "base.hook"})
+				r.MountAdmin(pluginsdk.RouteMount{
+					Pattern: "/api/admin/ext-base",
+					Mount: func(ar chi.Router) {
+						ar.Get("/ping", func(w http.ResponseWriter, req *http.Request) {
+							_, _ = w.Write([]byte("pong"))
+						})
+					},
+				})
+			},
+		}
+		dep := &testPlugin{
+			id:      "ext.child",
+			enabled: true,
+			deps:    []pluginsdk.PluginDep{{ID: "ext.base"}},
+		}
+		if err := k.Register(base); err != nil {
+			t.Fatalf("Register base: %v", err)
+		}
+		if err := k.Register(dep); err != nil {
+			t.Fatalf("Register dep: %v", err)
+		}
+		if err := k.ActivateAll(ctx); err != nil {
+			t.Fatalf("ActivateAll: %v", err)
+		}
+		return k, base, dep
+	}
+
+	k1, base1, _ := makeKernel()
+	defer k1.Shutdown(ctx)
+
+	// Verify ExtensionPoints + Dependents + Source in GET /api/admin/plugins
+	rec := httptest.NewRecorder()
+	k1.Router().ServeHTTP(rec, httptest.NewRequest("GET", "/api/admin/plugins", nil))
+	if rec.Code != 200 {
+		t.Fatalf("GET /api/admin/plugins code=%d", rec.Code)
+	}
+	var listResp struct {
+		Success bool                   `json:"success"`
+		Data    []pluginsdk.PluginInfo `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &listResp); err != nil {
+		t.Fatalf("decode plugins list: %v", err)
+	}
+	var baseInfo *pluginsdk.PluginInfo
+	for i := range listResp.Data {
+		if listResp.Data[i].ID == "ext.base" {
+			baseInfo = &listResp.Data[i]
+		}
+	}
+	if baseInfo == nil || baseInfo.Source != "builtin" || len(baseInfo.Dependents) != 1 || baseInfo.Dependents[0] != "ext.child" {
+		t.Fatalf("unexpected baseInfo: %+v", baseInfo)
+	}
+	if len(baseInfo.ExtensionPoints) < 2 {
+		t.Fatalf("expected extensionPoints (hooks + adminRoutes), got %+v", baseInfo.ExtensionPoints)
+	}
+
+	// Verify mounted route 200 & hook present
+	rec = httptest.NewRecorder()
+	k1.Router().ServeHTTP(rec, httptest.NewRequest("GET", "/api/admin/ext-base/ping", nil))
+	if rec.Code != 200 {
+		t.Fatalf("expected 200 before disable, got %d", rec.Code)
+	}
+	if len(k1.Pipeline().Hooks) != 1 {
+		t.Fatalf("expected 1 hook before disable, got %d", len(k1.Pipeline().Hooks))
+	}
+
+	// Verify POST /api/admin/plugins/reload
+	rec = httptest.NewRecorder()
+	k1.Router().ServeHTTP(rec, httptest.NewRequest("POST", "/api/admin/plugins/reload", nil))
+	if rec.Code != 200 || reloadAllCalls.Load() != 1 || base1.reloaded.Load() != 1 {
+		t.Fatalf("reload all failed: code=%d allCalls=%d baseReload=%d", rec.Code, reloadAllCalls.Load(), base1.reloaded.Load())
+	}
+
+	// Persist config then hot-disable -> route 404 + empty hooks
+	rec = httptest.NewRecorder()
+	k1.Router().ServeHTTP(rec, httptest.NewRequest("PUT", "/api/admin/plugins/ext.base/config", newBytesReader([]byte(`{"mode":"strict"}`))))
+	if rec.Code != 200 {
+		t.Fatalf("PUT config code=%d", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	k1.Router().ServeHTTP(rec, httptest.NewRequest("POST", "/api/admin/plugins/ext.base/disable", nil))
+	if rec.Code != 200 {
+		t.Fatalf("disable code=%d", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	k1.Router().ServeHTTP(rec, httptest.NewRequest("GET", "/api/admin/ext-base/ping", nil))
+	if rec.Code != 404 {
+		t.Fatalf("expected 404 after disable, got %d", rec.Code)
+	}
+	if len(k1.Pipeline().Hooks) != 0 {
+		t.Fatalf("expected 0 hooks after disable, got %d", len(k1.Pipeline().Hooks))
+	}
+
+	// Simulate restart with same StateStore -> ext.base stays Disabled and config preserved!
+	k2, _, _ := makeKernel()
+	defer k2.Shutdown(ctx)
+	e2, ok := k2.registry.get("ext.base")
+	if !ok || e2.state != pluginsdk.StateDisabled || string(e2.config) != `{"mode":"strict"}` {
+		t.Fatalf("restart state not preserved: ok=%v state=%s cfg=%s", ok, e2.state, string(e2.config))
+	}
+	rec = httptest.NewRecorder()
+	k2.Router().ServeHTTP(rec, httptest.NewRequest("GET", "/api/admin/ext-base/ping", nil))
+	if rec.Code != 404 {
+		t.Fatalf("disabled route should stay 404 on restart, got %d", rec.Code)
+	}
+}

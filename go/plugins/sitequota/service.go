@@ -28,6 +28,7 @@ type Deps struct {
 	Reader        *sql.DB
 	Providers     []Provider
 	ResolveClient ClientResolver
+	BalanceLookup func(baseURL string) *BalanceConfig
 	DefaultHTTP   *http.Client
 	Now           func() time.Time
 	Logger        *slog.Logger
@@ -129,7 +130,7 @@ func (s *Service) RefreshSiteDTO(ctx context.Context, siteID string) (*SiteDTO, 
 	baseCtx := SiteContext{
 		SiteID:         site.Id,
 		BaseURL:        site.BaseUrl,
-		Balance:        ParseBalanceConfig(site.QuotaBalanceJson),
+		Balance:        s.effectiveBalance(site),
 		EgressProxyURL: derefPtr(site.EgressProxyUrl),
 		ResolveClient:  s.d.ResolveClient,
 		DefaultHTTP:    s.d.DefaultHTTP,
@@ -202,8 +203,18 @@ func (s *Service) persistKeyResult(ctx context.Context, k *domain.SiteKey, res Q
 	}
 }
 
+func (s *Service) effectiveBalance(site domain.Site) *BalanceConfig {
+	if bal := ParseBalanceConfig(site.QuotaBalanceJson); bal != nil {
+		return bal
+	}
+	if s.d.BalanceLookup != nil {
+		return s.d.BalanceLookup(site.BaseUrl)
+	}
+	return nil
+}
+
 func (s *Service) matchProvider(site domain.Site) Provider {
-	bal := ParseBalanceConfig(site.QuotaBalanceJson)
+	bal := s.effectiveBalance(site)
 	sc := SiteContext{SiteID: site.Id, BaseURL: site.BaseUrl, Balance: bal}
 	// 自定义余额显式配置优先于域名识别。
 	if bal != nil {

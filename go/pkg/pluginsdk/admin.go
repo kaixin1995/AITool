@@ -43,16 +43,19 @@ const (
 
 // PluginInfo 控制面返回的插件状态视图。
 type PluginInfo struct {
-	ID             string          `json:"id"`
-	Name           string          `json:"name"`
-	Version        string          `json:"version"`
-	Category       string          `json:"category"`
-	State          PluginState     `json:"state"`
-	Capabilities   []Capability    `json:"capabilities"`
-	Dependencies   []string        `json:"dependencies"`
-	DefaultEnabled bool            `json:"defaultEnabled"`
-	Config         json.RawMessage `json:"config,omitempty"`
-	Error          string          `json:"error,omitempty"`
+	ID              string          `json:"id"`
+	Name            string          `json:"name"`
+	Version         string          `json:"version"`
+	Category        string          `json:"category"`
+	Source          string          `json:"source,omitempty"`
+	State           PluginState     `json:"state"`
+	Capabilities    []Capability    `json:"capabilities"`
+	Dependencies    []string        `json:"dependencies"`
+	Dependents      []string        `json:"dependents,omitempty"`
+	ExtensionPoints []string        `json:"extensionPoints,omitempty"`
+	DefaultEnabled  bool            `json:"defaultEnabled"`
+	Config          json.RawMessage `json:"config,omitempty"`
+	Error           string          `json:"error,omitempty"`
 }
 
 // PluginControlPlane 插件中心控制面（由内核实现，宿主挂载 /api/admin/plugins）。

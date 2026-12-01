@@ -19,23 +19,29 @@ import (
 type Options struct {
 	Logger *slog.Logger
 	// Guard /api 守卫；nil 时用占位守卫（全 401 白名单外）。
-	Guard GuardFunc
+	Guard       GuardFunc
+	StateStore  PluginStateStore
+	OnReloadAll func(context.Context) error
 }
 
 // Kernel 微内核核心引擎。
 type Kernel struct {
-	opts        Options
-	logger      *slog.Logger
-	registry    *Registry
-	bus         *ServiceBus
-	events      *EventBus
-	scheduler   *JobScheduler
-	pipeline    PipelineHolder
-	pipelineGen atomic.Int64
-	router      DynamicRouter
-	guard       func(http.Handler) http.Handler
-	stopOnce    sync.Once
-	stopped     atomic.Bool
+	opts            Options
+	logger          *slog.Logger
+	registry        *Registry
+	bus             *ServiceBus
+	events          *EventBus
+	scheduler       *JobScheduler
+	pipeline        PipelineHolder
+	pipelineGen     atomic.Int64
+	router          DynamicRouter
+	guard           func(http.Handler) http.Handler
+	stateStore      PluginStateStore
+	persistedMu     sync.RWMutex
+	persistedStates map[string]PersistedPluginState
+	onReloadAll     func(context.Context) error
+	stopOnce        sync.Once
+	stopped         atomic.Bool
 }
 
 // New 构建内核并装配初始快照。
@@ -47,34 +53,109 @@ func New(opts Options) *Kernel {
 		opts.Guard = UnauthenticatedGuard(ApiAuthWhitelist())
 	}
 	k := &Kernel{
-		opts:      opts,
-		logger:    opts.Logger,
-		registry:  newRegistry(),
-		bus:       newServiceBus(),
-		events:    newEventBus(opts.Logger),
-		scheduler: newJobScheduler(opts.Logger),
-		guard:     opts.Guard,
+		opts:        opts,
+		logger:      opts.Logger,
+		registry:    newRegistry(),
+		bus:         newServiceBus(),
+		events:      newEventBus(opts.Logger),
+		scheduler:   newJobScheduler(opts.Logger),
+		guard:       opts.Guard,
+		stateStore:  opts.StateStore,
+		onReloadAll: opts.OnReloadAll,
+	}
+	if opts.StateStore != nil {
+		if loaded, err := opts.StateStore.LoadAll(context.Background()); err != nil {
+			k.logger.Warn("kernel: 加载插件持久化状态失败", "error", err)
+		} else if loaded != nil {
+			k.persistedStates = loaded
+		}
 	}
 	k.rebuildPipelineAndRouter()
 	k.scheduler.Start()
 	return k
 }
 
+// SetOnReloadAll 注册全局热重载回调（用于声明式/外部扩展插件重扫）。
+func (k *Kernel) SetOnReloadAll(fn func(context.Context) error) {
+	k.persistedMu.Lock()
+	defer k.persistedMu.Unlock()
+	k.onReloadAll = fn
+}
+
+// AttachStateStore 挂载插件状态持久化仓库，并对已注册未激活插件补应用持久化状态。
+func (k *Kernel) AttachStateStore(ctx context.Context, store PluginStateStore) error {
+	if store == nil {
+		return nil
+	}
+	loaded, err := store.LoadAll(ctx)
+	k.persistedMu.Lock()
+	k.stateStore = store
+	if loaded != nil {
+		k.persistedStates = loaded
+	}
+	k.persistedMu.Unlock()
+	if err != nil {
+		return err
+	}
+	for id, ps := range loaded {
+		e, ok := k.registry.get(id)
+		if !ok {
+			continue
+		}
+		k.registry.mu.Lock()
+		if len(ps.ConfigJSON) > 0 {
+			e.config = append([]byte(nil), ps.ConfigJSON...)
+		}
+		if e.state == pluginsdk.StateValidated || e.state == pluginsdk.StateDisabled || e.state == pluginsdk.StateDiscovered {
+			if ps.Enabled {
+				e.state = pluginsdk.StateValidated
+			} else {
+				e.state = pluginsdk.StateDisabled
+			}
+		}
+		k.registry.mu.Unlock()
+	}
+	return nil
+}
+
 // ---- 生命周期 ----
 
-// Register 发现并登记插件（默认启用状态取 manifest.DefaultEnabled；持久化状态 Phase 1 接入）。
+// Register 发现并登记插件（优先恢复 PluginStates 持久化启停与配置，否则取 manifest.DefaultEnabled）。
 func (k *Kernel) Register(p pluginsdk.Plugin) error {
 	m := p.Manifest()
 	if err := k.registry.add(p); err != nil {
 		return err
 	}
-	st := pluginsdk.StateDiscovered
+	st := pluginsdk.StateDisabled
 	if m.DefaultEnabled {
 		st = pluginsdk.StateValidated // 默认启用：等待 Activate
-	} else {
-		st = pluginsdk.StateDisabled
 	}
-	k.registry.setState(m.ID, st, "")
+	var cfg []byte
+	k.persistedMu.RLock()
+	ps, hasPersisted := k.persistedStates[m.ID]
+	k.persistedMu.RUnlock()
+	if hasPersisted {
+		if ps.Enabled {
+			st = pluginsdk.StateValidated
+		} else {
+			st = pluginsdk.StateDisabled
+		}
+		if len(ps.ConfigJSON) > 0 {
+			cfg = append([]byte(nil), ps.ConfigJSON...)
+		}
+	}
+	k.registry.setStateAndConfig(m.ID, st, "", cfg)
+	return nil
+}
+
+// Unregister 停用并从注册表移除插件（用于声明式/外部扩展插件热卸载）。
+func (k *Kernel) Unregister(id string) error {
+	if _, ok := k.registry.get(id); !ok {
+		return nil
+	}
+	_ = k.Deactivate(id)
+	k.registry.remove(id)
+	k.rebuildPipelineAndRouter()
 	return nil
 }
 
@@ -116,6 +197,17 @@ func (k *Kernel) Activate(ctx context.Context, id string) error {
 		k.registry.setState(id, pluginsdk.StateDisabled, err.Error())
 		k.rebuildPipelineAndRouter()
 		return fmt.Errorf("kernel: 插件 %s Start 失败: %w", id, err)
+	}
+	k.registry.mu.RLock()
+	cfgCopy := append([]byte(nil), e.config...)
+	k.registry.mu.RUnlock()
+	if len(cfgCopy) > 0 && string(cfgCopy) != "null" {
+		if reloadErr := e.plugin.Reload(ctx, cfgCopy); reloadErr != nil {
+			k.cleanupContributions(id, true)
+			k.registry.setState(id, pluginsdk.StateDisabled, reloadErr.Error())
+			k.rebuildPipelineAndRouter()
+			return fmt.Errorf("kernel: 插件 %s 应用持久化配置失败: %w", id, reloadErr)
+		}
 	}
 	k.registry.setState(id, pluginsdk.StateActive, "")
 	k.rebuildPipelineAndRouter()
@@ -246,6 +338,7 @@ func (k *Kernel) PublishEvent(topic string, payload any) { k.events.Publish(topi
 func (k *Kernel) controlPlaneRouter() http.Handler {
 	r := chi.NewRouter()
 	r.Get("/", k.handlePluginList)
+	r.Post("/reload", k.handleReloadAll)
 	r.Post("/{id}/enable", func(w http.ResponseWriter, req *http.Request) { k.handleAction(w, req, actEnable) })
 	r.Post("/{id}/disable", func(w http.ResponseWriter, req *http.Request) { k.handleAction(w, req, actDisable) })
 	r.Post("/{id}/reload", func(w http.ResponseWriter, req *http.Request) { k.handleAction(w, req, actReload) })
@@ -268,23 +361,155 @@ func writeJSON(w http.ResponseWriter, status int, body any) {
 	_ = json.NewEncoder(w).Encode(body)
 }
 
+func extractExtensionPoints(c *contributions) []string {
+	if c == nil {
+		return nil
+	}
+	var pts []string
+	if len(c.hooks) > 0 {
+		pts = append(pts, "hooks")
+	}
+	if len(c.filters) > 0 {
+		pts = append(pts, "routeFilters")
+	}
+	if len(c.scorers) > 0 {
+		pts = append(pts, "routeScorers")
+	}
+	if len(c.classifiers) > 0 {
+		pts = append(pts, "fallbackClassifiers")
+	}
+	if len(c.transformers) > 0 {
+		pts = append(pts, "protocolTransformers")
+	}
+	if len(c.rewriters) > 0 {
+		pts = append(pts, "requestRewriters")
+	}
+	if len(c.inboundMounts) > 0 {
+		pts = append(pts, "inboundRoutes")
+	}
+	if len(c.adminMounts) > 0 {
+		pts = append(pts, "adminRoutes")
+	}
+	if len(c.tools) > 0 {
+		pts = append(pts, "tools")
+	}
+	if len(c.telemetrySinks) > 0 {
+		pts = append(pts, "telemetrySinks")
+	}
+	if len(c.quotaProviders) > 0 {
+		pts = append(pts, "siteQuotaProviders")
+	}
+	if len(c.oauthProviders) > 0 {
+		pts = append(pts, "oauthProviders")
+	}
+	if c.storage != nil {
+		pts = append(pts, "storage")
+	}
+	if c.vault != nil {
+		pts = append(pts, "vault")
+	}
+	if len(c.services) > 0 {
+		pts = append(pts, "services")
+	}
+	if len(c.eventSubs) > 0 {
+		pts = append(pts, "eventSubscriptions")
+	}
+	if len(c.jobs) > 0 {
+		pts = append(pts, "scheduledJobs")
+	}
+	return pts
+}
+
+func (k *Kernel) persistState(ctx context.Context, id string, enabled bool) {
+	k.persistedMu.RLock()
+	store := k.stateStore
+	k.persistedMu.RUnlock()
+	var cfgCopy []byte
+	k.registry.mu.RLock()
+	if e, ok := k.registry.entries[id]; ok && len(e.config) > 0 {
+		cfgCopy = append([]byte(nil), e.config...)
+	}
+	k.registry.mu.RUnlock()
+
+	k.persistedMu.Lock()
+	if k.persistedStates == nil {
+		k.persistedStates = make(map[string]PersistedPluginState)
+	}
+	k.persistedStates[id] = PersistedPluginState{ID: id, Enabled: enabled, ConfigJSON: cfgCopy}
+	k.persistedMu.Unlock()
+
+	if store != nil {
+		if err := store.Save(ctx, id, enabled, json.RawMessage(cfgCopy)); err != nil {
+			k.logger.Warn("kernel: 持久化插件状态失败", "id", id, "error", err)
+		}
+	}
+}
+
 func (k *Kernel) handlePluginList(w http.ResponseWriter, r *http.Request) {
-	infos := make([]pluginsdk.PluginInfo, 0)
-	for _, e := range k.registry.list() {
+	entries := k.registry.list()
+	dependentsMap := make(map[string][]string)
+	for _, e := range entries {
+		for _, d := range e.manifest.Dependencies {
+			dependentsMap[d.ID] = append(dependentsMap[d.ID], e.manifest.ID)
+		}
+	}
+	infos := make([]pluginsdk.PluginInfo, 0, len(entries))
+	k.registry.mu.RLock()
+	for _, e := range entries {
 		deps := make([]string, 0, len(e.manifest.Dependencies))
 		for _, d := range e.manifest.Dependencies {
 			deps = append(deps, d.ID)
 		}
+		src := e.manifest.Source
+		if src == "" {
+			src = "builtin"
+		}
+		var cfgCopy json.RawMessage
+		if len(e.config) > 0 {
+			cfgCopy = append([]byte(nil), e.config...)
+		}
 		infos = append(infos, pluginsdk.PluginInfo{
 			ID: e.manifest.ID, Name: e.manifest.Name, Version: e.manifest.Version,
-			Category: e.manifest.Category, State: e.state,
+			Category: e.manifest.Category, Source: src, State: e.state,
 			Capabilities: e.manifest.Capabilities, Dependencies: deps,
-			DefaultEnabled: e.manifest.DefaultEnabled,
-			Config:         e.config,
-			Error:          e.lastError,
+			Dependents:      append([]string(nil), dependentsMap[e.manifest.ID]...),
+			ExtensionPoints: extractExtensionPoints(e.contributions),
+			DefaultEnabled:  e.manifest.DefaultEnabled,
+			Config:          cfgCopy,
+			Error:           e.lastError,
 		})
 	}
+	k.registry.mu.RUnlock()
 	writeJSON(w, http.StatusOK, apiResponse{Success: true, Data: infos, Message: "", ErrorCode: ""})
+}
+
+func (k *Kernel) handleReloadAll(w http.ResponseWriter, r *http.Request) {
+	var firstErr error
+	for _, e := range k.registry.list() {
+		k.registry.mu.RLock()
+		active := e.state == pluginsdk.StateActive
+		cfgCopy := append([]byte(nil), e.config...)
+		k.registry.mu.RUnlock()
+		if active {
+			if err := e.plugin.Reload(r.Context(), cfgCopy); err != nil && firstErr == nil {
+				firstErr = err
+			}
+		}
+	}
+	k.persistedMu.RLock()
+	cb := k.onReloadAll
+	k.persistedMu.RUnlock()
+	if cb != nil {
+		if err := cb(r.Context()); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	k.rebuildPipelineAndRouter()
+	if firstErr != nil {
+		writeJSON(w, http.StatusBadRequest, apiResponse{Success: false, Message: firstErr.Error(), ErrorCode: "plugin_reload_failed"})
+		return
+	}
+	writeJSON(w, http.StatusOK, apiResponse{Success: true, Message: "ok", ErrorCode: ""})
 }
 
 func (k *Kernel) handleAction(w http.ResponseWriter, r *http.Request, act cpAction) {
@@ -293,15 +518,28 @@ func (k *Kernel) handleAction(w http.ResponseWriter, r *http.Request, act cpActi
 	switch act {
 	case actEnable:
 		err = k.Activate(r.Context(), id)
+		if err == nil {
+			k.persistState(r.Context(), id, true)
+		}
 	case actDisable:
 		err = k.Deactivate(id)
+		if err == nil {
+			k.persistState(r.Context(), id, false)
+		}
 	case actReload:
 		e, ok := k.registry.get(id)
-		if !ok || e.state != pluginsdk.StateActive {
+		k.registry.mu.RLock()
+		active := ok && e.state == pluginsdk.StateActive
+		var cfgCopy []byte
+		if ok {
+			cfgCopy = append([]byte(nil), e.config...)
+		}
+		k.registry.mu.RUnlock()
+		if !active {
 			writeJSON(w, http.StatusNotFound, apiResponse{Success: false, Message: "插件不存在或未激活", ErrorCode: "plugin_not_active"})
 			return
 		}
-		err = e.plugin.Reload(r.Context(), e.config)
+		err = e.plugin.Reload(r.Context(), cfgCopy)
 	}
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, apiResponse{Success: false, Message: err.Error(), ErrorCode: "plugin_action_failed"})
@@ -317,10 +555,14 @@ func (k *Kernel) handleGetConfig(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, apiResponse{Success: false, Message: "插件不存在", ErrorCode: "plugin_not_found"})
 		return
 	}
-	var cfg json.RawMessage = e.config
-	if cfg == nil {
+	k.registry.mu.RLock()
+	var cfg json.RawMessage
+	if len(e.config) > 0 {
+		cfg = append([]byte(nil), e.config...)
+	} else {
 		cfg = json.RawMessage("null")
 	}
+	k.registry.mu.RUnlock()
 	writeJSON(w, http.StatusOK, apiResponse{Success: true, Data: cfg, Message: "", ErrorCode: ""})
 }
 
@@ -341,14 +583,16 @@ func (k *Kernel) handleSetConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	k.registry.mu.Lock()
-	e.config = body
+	e.config = append([]byte(nil), body...)
+	active := e.state == pluginsdk.StateActive
 	k.registry.mu.Unlock()
-	if e.state == pluginsdk.StateActive {
+	if active {
 		if err := e.plugin.Reload(r.Context(), body); err != nil {
 			writeJSON(w, http.StatusBadRequest, apiResponse{Success: false, Message: err.Error(), ErrorCode: "plugin_reload_failed"})
 			return
 		}
 	}
+	k.persistState(r.Context(), id, active)
 	writeJSON(w, http.StatusOK, apiResponse{Success: true, Message: "ok", ErrorCode: ""})
 }
 

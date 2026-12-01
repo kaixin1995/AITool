@@ -561,23 +561,23 @@ go/
 
 > **阶段目标**：补齐高级网关能力与开发者工具，并正式交付 **Tier 2 声明式热重载**、**Tier 3A Sidecar 桥** 与 **Tier 3B 纯 Go `wazero` Wasm 插件桥**。
 
-- [ ] **G9.1 网关增强钩子与统一工具/MCP 插件（`plugins/gateway/enhancements`）**
+- [x] **G9.1 网关增强钩子与统一工具/MCP 插件（`plugins/gateway/enhancements`）**
   - 对照：`GatewayEnhancementMiddleware.cs`、`GatewayBudgetGate.cs`、`GatewayToolsController.cs`、`GatewayMcpController.cs`、`GatewayEnhancementsApiController.cs`。
   - 预算门控/在飞计数/SSE 保活均作为 `ProxyLifecycleHook` 接入；搜索与识图实现为标准 `GatewayToolPlugin`，自动同时服务 `/v1/tools/*` 与 `/mcp/aitool`。
   - **DoD**：复刻 `GatewayEnhancementTests`、`GatewayConfigurationReferenceTests`。
-- [ ] **G9.2 开发者工具 5 独立子插件组（`plugins/devtools/{trace,dumps,diagnostics,headers,sqlmigrations}`）**
+- [x] **G9.2 开发者工具 5 独立子插件组（`plugins/devtools/{trace,dumps,diagnostics,headers,sqlmigrations}`）**
   - 对照：`DeveloperInvocationTraceStore.cs`、`ProxyDiagnosticService.cs`、`DeveloperInvocationsApiController.cs`（3,024 行）、`HeaderProfilesApiController.cs`、`SqlMigrationsApiController.cs`、`AiAssistantService.cs`、`ClientReleaseFeedService.cs`、`ModelPriceSourceService.cs`。
   - 5 个子开关直接映射 5 个可热启停子插件：禁用即从 `CompiledPipeline` 摘除零分配（Trace 128K 截断、Dump 1MB 落盘、价格源无状态零常驻、SQL 迁移二次密码校验）。
   - **DoD**：复刻全部 12 个开发者工具相关测试集。
-- [ ] **G9.3 Tier 2 声明式插件热加载引擎（`internal/bridge/declarative`）**
+- [x] **G9.3 Tier 2 声明式插件热加载引擎（`internal/bridge/declarative`）**
   - 扫描 `plugins/*/plugin.toml`，支持免编译热加载/热重载 5 类高频扩展：客户端请求头预设、兼容字段改写规则、站点余额查询规则、模型厂商正则目录、HTTP/MCP 自定义工具。
   - 提供 2 个官方模板放在 `go/external-plugins-examples/`。
   - **DoD**：运行时放入新 `.toml` 并调用 `POST /api/admin/plugins/reload`，无需重启即生效，移除即释放。
-- [ ] **G9.4 Tier 3A Sidecar 进程外插件桥 + Tier 3B 纯 Go `wazero` Wasm 桥（`internal/bridge/{sidecar,wasm}`）**
+- [x] **G9.4 Tier 3A Sidecar 进程外插件桥 + Tier 3B 纯 Go `wazero` Wasm 桥（`internal/bridge/{sidecar,wasm}`）**
   - Sidecar：轻量 JSON-RPC 2.0（Unix Socket / Windows Named Pipe / stdio），支持外部语言挂载工具、余额查询、路由评分、事件告警与生命周期钩子（含超时、崩溃自动退避拉起与隔离）。
   - Wasm（`-tags wasm_plugins`）：基于纯 Go 零 CGO `wazero` 实现沙箱纯计算插件（路由评分 / JSON 过滤器 / 额度解析），默认构建不编入、占 0 字节内存。
   - **DoD**：提供 1 个 Sidecar 示例与 1 个 Wasm 示例，验证热加载、超时拦截与外部进程崩溃零影响主网关。
-- [ ] **G9.5 插件中心完整控制面 API（`/api/admin/plugins/*`）**
+- [x] **G9.5 插件中心完整控制面 API（`/api/admin/plugins/*`）**
   - 列表查询（来源、版本、依赖图、扩展点、状态）、运行时启停、热重载、单插件配置读写。
   - **DoD**：集成测试验证热启停后 `CompiledPipeline` 原子生效、路由 200/404 切换、重启持久化。
 

@@ -24,6 +24,7 @@ func prepareCandidateRequest(
 	summarizeCompact bool,
 	plainSummary bool,
 	converters *protocore.ConverterRegistry,
+	extraCompat ...protocore.CompatibilityRule,
 ) (preparedBody []byte, targetPath string, upstreamStreaming bool, bridgeMode bool) {
 	isPassthrough := strings.EqualFold(clientProtocol, actualProtocol)
 	bodyForBridge := rawBody
@@ -72,7 +73,7 @@ func prepareCandidateRequest(
 		EnableStreaming:         upstreamStreaming,
 		OverrideReasoningEffort: firstNonEmptyStr(cand.OverrideReasoningEffort, reasoningEffort),
 		TargetBaseURL:           cand.BaseUrl,
-		CompatibilityRules:      protocore.RulesFromJSON(cand.CompatibilityRulesJson),
+		CompatibilityRules:      append(protocore.RulesFromJSON(cand.CompatibilityRulesJson), extraCompat...),
 		IsPassthrough:           isPassthrough,
 		IsCompact:               isCompact && isPassthrough && !summarizeCompact,
 		GeminiProjectID:         cand.GoogleProjectId,

@@ -1,0 +1,281 @@
+// Package headers 实现客户端请求头模板档案管理、模板预览及发布源版本探测插件（G9.2 devtools.headers）。
+package headers
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+)
+
+// DesktopVersionSource Claude Desktop 多源版本探查明细。
+type DesktopVersionSource struct {
+	Key     string  `json:"key"`
+	Label   string  `json:"label"`
+	Version *string `json:"version"`
+	Error   *string `json:"error"`
+}
+
+// ReleaseFeedResult 官方发布源查询汇总。
+type ReleaseFeedResult struct {
+	Success      bool
+	Facts        string
+	SourceLabels string
+}
+
+type releaseSource struct {
+	kind  string
+	label string
+	url   string
+}
+
+var knownSources = map[string][]releaseSource{
+	"opencode": {
+		{kind: "npm", label: "npm: opencode-ai", url: "https://registry.npmjs.org/opencode-ai/latest"},
+		{kind: "github", label: "GitHub Releases: sst/opencode", url: "https://api.github.com/repos/sst/opencode/releases?per_page=5"},
+	},
+	"claudecode": {
+		{kind: "npm", label: "npm: @anthropic-ai/claude-code", url: "https://registry.npmjs.org/@anthropic-ai/claude-code/latest"},
+	},
+	"codexcli": {
+		{kind: "npm", label: "npm: @openai/codex", url: "https://registry.npmjs.org/@openai/codex/latest"},
+		{kind: "github", label: "GitHub Releases: openai/codex", url: "https://api.github.com/repos/openai/codex/releases?per_page=5"},
+	},
+	"codexvscode": {
+		{kind: "npm", label: "npm: @openai/codex", url: "https://registry.npmjs.org/@openai/codex/latest"},
+		{kind: "github", label: "GitHub Releases: openai/codex", url: "https://api.github.com/repos/openai/codex/releases?per_page=5"},
+	},
+	"kimi": {
+		{kind: "github", label: "GitHub Releases: MoonshotAI/kimi-cli", url: "https://api.github.com/repos/MoonshotAI/kimi-cli/releases?per_page=5"},
+	},
+	"zcode": {
+		{kind: "changelog", label: "官方更新页: zcode.z.ai/changelog", url: "https://zcode.z.ai/en/changelog"},
+	},
+	"antigravity": {
+		{kind: "antigravity-cli", label: "Antigravity CLI 官方更新日志", url: "https://antigravity.google/docs/changelog?tab=cli"},
+	},
+	"antigravitydesktop": {
+		{kind: "antigravity-app", label: "Antigravity App/Desktop 官方更新日志", url: "https://antigravity.google/docs/changelog"},
+	},
+	"workbuddy": {
+		{kind: "changelog", label: "官方更新页: workbuddy.cn/docs/workbuddy/Changelog", url: "https://www.workbuddy.cn/docs/workbuddy/Changelog"},
+	},
+}
+
+// ReleaseFeedService 官方发布源探查服务（进程内 30 分钟缓存）。
+type ReleaseFeedService struct {
+	Client *http.Client
+	Now    func() time.Time
+	mu     sync.Mutex
+	cache  map[string]cachedFeed
+}
+
+type cachedFeed struct {
+	at  time.Time
+	res ReleaseFeedResult
+}
+
+func NewReleaseFeedService(client *http.Client) *ReleaseFeedService {
+	if client == nil {
+		client = &http.Client{Timeout: 15 * time.Second}
+	}
+	return &ReleaseFeedService{
+		Client: client,
+		cache:  make(map[string]cachedFeed),
+	}
+}
+
+func (s *ReleaseFeedService) nowUTC() time.Time {
+	if s.Now != nil {
+		return s.Now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func (s *ReleaseFeedService) Lookup(ctx context.Context, profileKey string) ReleaseFeedResult {
+	k := strings.ToLower(strings.TrimSpace(profileKey))
+	now := s.nowUTC()
+	s.mu.Lock()
+	if c, ok := s.cache[k]; ok && now.Sub(c.at) < 30*time.Minute {
+		s.mu.Unlock()
+		return c.res
+	}
+	s.mu.Unlock()
+
+	sources, ok := knownSources[k]
+	if !ok {
+		return ReleaseFeedResult{Success: false}
+	}
+	var facts, labels []string
+	for _, src := range sources {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, src.url, nil)
+		if err != nil {
+			continue
+		}
+		if src.kind == "github" {
+			req.Header.Set("User-Agent", "AI-Tool-Admin")
+			req.Header.Set("Accept", "application/vnd.github+json")
+		} else {
+			req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AI-Tool-Admin")
+		}
+		resp, err := s.Client.Do(req)
+		if err != nil {
+			continue
+		}
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
+		_ = resp.Body.Close()
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			continue
+		}
+		lines := parseFeedLines(src.kind, string(body))
+		if len(lines) > 0 {
+			facts = append(facts, lines...)
+			labels = append(labels, src.label)
+		}
+	}
+
+	res := ReleaseFeedResult{
+		Success:      len(facts) > 0,
+		Facts:        strings.Join(facts, "\n"),
+		SourceLabels: strings.Join(labels, "；"),
+	}
+	s.mu.Lock()
+	s.cache[k] = cachedFeed{at: now, res: res}
+	s.mu.Unlock()
+	return res
+}
+
+func (s *ReleaseFeedService) LookupClaudeDesktop(ctx context.Context) []DesktopVersionSource {
+	specs := []struct {
+		key, label, url string
+	}{
+		{"cli", "Claude Code 官方更新日志", "https://code.claude.com/docs/en/changelog"},
+		{"npm", "Claude Code npm latest", "https://registry.npmjs.org/@anthropic-ai/claude-code/latest"},
+		{"desktop", "aiticker Desktop（第三方，平台需核实）", "https://aiticker.site/tools/claude-desktop/releases/"},
+	}
+	out := make([]DesktopVersionSource, len(specs))
+	var wg sync.WaitGroup
+	for i, sp := range specs {
+		wg.Add(1)
+		go func(idx int, key, label, target string) {
+			defer wg.Done()
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+			if err != nil {
+				msg := "来源查询失败"
+				out[idx] = DesktopVersionSource{Key: key, Label: label, Error: &msg}
+				return
+			}
+			req.Header.Set("User-Agent", "Mozilla/5.0 AI-Tool-Admin")
+			resp, err := s.Client.Do(req)
+			if err != nil {
+				msg := "来源查询失败"
+				out[idx] = DesktopVersionSource{Key: key, Label: label, Error: &msg}
+				return
+			}
+			raw, _ := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
+			_ = resp.Body.Close()
+			if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+				msg := "来源查询失败"
+				out[idx] = DesktopVersionSource{Key: key, Label: label, Error: &msg}
+				return
+			}
+			var ver string
+			switch key {
+			case "cli":
+				ver = parseClaudeChangelogVersion(string(raw))
+			case "npm":
+				ver = parseNpmVersionOnly(string(raw))
+			default:
+				ver = parseClaudeDesktopVersion(string(raw))
+			}
+			if ver == "" {
+				msg := "未能从来源识别版本"
+				out[idx] = DesktopVersionSource{Key: key, Label: label, Error: &msg}
+				return
+			}
+			out[idx] = DesktopVersionSource{Key: key, Label: label, Version: &ver}
+		}(i, sp.key, sp.label, sp.url)
+	}
+	wg.Wait()
+	return out
+}
+
+var (
+	reClaudeChangelog = regexp.MustCompile(`(?i)<div\b[^>]*\bclass="[^"]*\bupdate-container\b[^"]*"[^>]*\bid="(\d+-\d+-\d+)"`)
+	reClaudeDesktop   = regexp.MustCompile(`(?i)<ul\b[^>]*class="[^"]*\brel-list\b[^"]*"[^>]*>\s*<li>\s*<a\b[^>]*>\s*<code>v(\d+\.\d+\.\d+)</code>`)
+	reSemverStrict    = regexp.MustCompile(`^\d+\.\d+\.\d+$`)
+	reHTMLTags        = regexp.MustCompile(`<[^>]+>`)
+	reWhitespace      = regexp.MustCompile(`\s+`)
+)
+
+func parseClaudeChangelogVersion(html string) string {
+	m := reClaudeChangelog.FindStringSubmatch(html)
+	if len(m) > 1 {
+		return strings.ReplaceAll(m[1], "-", ".")
+	}
+	return ""
+}
+
+func parseClaudeDesktopVersion(html string) string {
+	m := reClaudeDesktop.FindStringSubmatch(html)
+	if len(m) > 1 {
+		return m[1]
+	}
+	return ""
+}
+
+func parseNpmVersionOnly(raw string) string {
+	var obj map[string]any
+	if json.Unmarshal([]byte(raw), &obj) == nil {
+		if v, ok := obj["version"].(string); ok && reSemverStrict.MatchString(v) {
+			return v
+		}
+	}
+	return ""
+}
+
+func parseFeedLines(kind, body string) []string {
+	switch kind {
+	case "npm":
+		if v := parseNpmVersionOnly(body); v != "" {
+			return []string{"npm latest version: " + v}
+		}
+		return nil
+	case "github":
+		var items []map[string]any
+		if json.Unmarshal([]byte(body), &items) != nil {
+			return nil
+		}
+		var out []string
+		for _, it := range items {
+			tag, _ := it["tag_name"].(string)
+			pre, _ := it["prerelease"].(bool)
+			pub, _ := it["published_at"].(string)
+			if tag != "" {
+				out = append(out, "release tag="+tag+" prerelease="+boolWord(pre)+" published_at="+pub)
+			}
+		}
+		return out
+	default:
+		text := reHTMLTags.ReplaceAllString(body, " ")
+		text = reWhitespace.ReplaceAllString(strings.TrimSpace(text), " ")
+		if len(text) > 3000 {
+			text = text[:3000]
+		}
+		if text == "" {
+			return nil
+		}
+		return []string{text}
+	}
+}
+
+func boolWord(b bool) string {
+	if b {
+		return "true"
+	}
+	return "false"
+}

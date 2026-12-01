@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/kaixin1995/AITool/go/internal/bridge/declarative"
 	"github.com/kaixin1995/AITool/go/internal/crypto"
 	"github.com/kaixin1995/AITool/go/internal/headerprofile"
 	"github.com/kaixin1995/AITool/go/internal/kernel"
@@ -14,12 +15,20 @@ import (
 	"github.com/kaixin1995/AITool/go/internal/netpolicy"
 	"github.com/kaixin1995/AITool/go/internal/pricing"
 	"github.com/kaixin1995/AITool/go/internal/proxywiring"
+	"github.com/kaixin1995/AITool/go/pkg/pluginsdk"
 	admincore "github.com/kaixin1995/AITool/go/plugins/admin/core"
+	protocore "github.com/kaixin1995/AITool/go/plugins/protocols/core"
 	"github.com/kaixin1995/AITool/go/plugins/admin/observability/analytics"
 	"github.com/kaixin1995/AITool/go/plugins/admin/observability/chat"
 	"github.com/kaixin1995/AITool/go/plugins/admin/observability/detection"
 	"github.com/kaixin1995/AITool/go/plugins/admin/observability/health"
 	"github.com/kaixin1995/AITool/go/plugins/admin/observability/usagelogs"
+	"github.com/kaixin1995/AITool/go/plugins/devtools/diagnostics"
+	"github.com/kaixin1995/AITool/go/plugins/devtools/dumps"
+	"github.com/kaixin1995/AITool/go/plugins/devtools/headers"
+	"github.com/kaixin1995/AITool/go/plugins/devtools/sqlmigrations"
+	"github.com/kaixin1995/AITool/go/plugins/devtools/trace"
+	"github.com/kaixin1995/AITool/go/plugins/gateway/enhancements"
 	"github.com/kaixin1995/AITool/go/plugins/guards/session_isolation"
 	"github.com/kaixin1995/AITool/go/plugins/guards/upstream_reference"
 	"github.com/kaixin1995/AITool/go/plugins/network/egress"
@@ -41,29 +50,38 @@ import (
 
 // gatewayWiring 封装 Milestone 2+ 跨插件基础设施与宿主适配器装配（G3.x~G7.x）。
 type gatewayWiring struct {
-	egressPlugin      *egress.Plugin
-	egressAdapter     *proxywiring.EgressAdapter
-	headerCatalog     *headerprofile.Catalog
-	headerAdapter     *proxywiring.HeaderProfilesAdapter
-	sessionSvc        *session_isolation.Service
-	sessionAdapt      *proxywiring.SessionAdapter
-	refGuard          *upstream_reference.Guard
-	refAdapt          *proxywiring.ReferenceAdapter
-	backend           *sqlite.Backend
-	metaCache         *metadata.Cache
-	circuits          *coreproxy.CircuitStore
-	policy            *coreproxy.CandidatePolicy
-	scheduleStore     *inspection.RecheckScheduleStore
-	stateWriter       *oauthcore.StateWriter
-	invalidator       *oauthcore.InvalidationService
-	cacheAdapter      *proxywiring.CacheInvalidatorAdapter
-	usageTracker      *inspection.SiteUsageTracker
-	devicePlugin      *devicehost.Plugin
-	poolsPlugin       *pools.Plugin
-	siteQuotaPlugin   *sitequota.Plugin
-	inspectionHandler inspection.HTTPHandler
-	inspectionPlugin  *inspection.Plugin
-	logger            *slog.Logger
+	dbDir              string
+	vault              *crypto.Vault
+	declarativeEngine  *declarative.Engine
+	egressPlugin       *egress.Plugin
+	egressAdapter      *proxywiring.EgressAdapter
+	headerCatalog      *headerprofile.Catalog
+	headerAdapter      *proxywiring.HeaderProfilesAdapter
+	sessionSvc         *session_isolation.Service
+	sessionAdapt       *proxywiring.SessionAdapter
+	refGuard           *upstream_reference.Guard
+	refAdapt           *proxywiring.ReferenceAdapter
+	backend            *sqlite.Backend
+	metaCache          *metadata.Cache
+	circuits           *coreproxy.CircuitStore
+	policy             *coreproxy.CandidatePolicy
+	scheduleStore      *inspection.RecheckScheduleStore
+	stateWriter        *oauthcore.StateWriter
+	invalidator        *oauthcore.InvalidationService
+	cacheAdapter       *proxywiring.CacheInvalidatorAdapter
+	usageTracker       *inspection.SiteUsageTracker
+	devicePlugin       *devicehost.Plugin
+	poolsPlugin        *pools.Plugin
+	siteQuotaPlugin    *sitequota.Plugin
+	inspectionHandler  inspection.HTTPHandler
+	inspectionPlugin   *inspection.Plugin
+	enhancementsPlugin *enhancements.Plugin
+	tracePlugin        *trace.Plugin
+	dumpsPlugin        *dumps.Plugin
+	diagnosticsPlugin  *diagnostics.Plugin
+	headersPlugin      *headers.Plugin
+	sqlMigPlugin       *sqlmigrations.Plugin
+	logger             *slog.Logger
 }
 
 func newGatewayWiring(
@@ -123,7 +141,10 @@ func newGatewayWiring(
 		}
 	}
 
-	headerAdapter := &proxywiring.HeaderProfilesAdapter{Catalog: catalog}
+	dbDir := filepath.Dir(dbFilePath)
+	declEngine := declarative.NewEngine(filepath.Join(dbDir, "plugins"), nil, http.DefaultClient, logger)
+	headerAdapter := &proxywiring.HeaderProfilesAdapter{Catalog: catalog, Declarative: declEngine}
+	var wPtr *gatewayWiring
 	scheduleStore := inspection.NewRecheckScheduleStore(backend.Writer(), backend.Reader(), nil)
 	stateWriter := oauthcore.NewStateWriter(backend.Writer(), backend.Reader())
 	stateWriter.Lease = scheduleStore
@@ -170,11 +191,20 @@ func newGatewayWiring(
 		Writer:        backend.Writer(),
 		Reader:        backend.Reader(),
 		ResolveClient: proxywiring.NewSiteQuotaClientResolver(egAdapter),
-		Logger:        logger,
+		BalanceLookup: proxywiring.SiteQuotaBalanceLookup(func() *declarative.Engine {
+			if wPtr != nil {
+				return wPtr.declarativeEngine
+			}
+			return declEngine
+		}),
+		Logger: logger,
 	})
 
-	return &gatewayWiring{
-		egressPlugin:    egPlugin,
+	wPtr = &gatewayWiring{
+		dbDir:             dbDir,
+		vault:             vault,
+		declarativeEngine: declEngine,
+		egressPlugin:      egPlugin,
 		egressAdapter:   egAdapter,
 		headerCatalog:   catalog,
 		headerAdapter:   headerAdapter,
@@ -194,8 +224,10 @@ func newGatewayWiring(
 		devicePlugin:    devPlugin,
 		poolsPlugin:     poolsPlugin,
 		siteQuotaPlugin: siteQuotaPlugin,
-		logger:          logger,
-	}, nil
+		sqlMigPlugin:      nil,
+		logger:            logger,
+	}
+	return wPtr, nil
 }
 
 func (w *gatewayWiring) wireCodexDeps(d codex.PluginDeps) codex.PluginDeps {
@@ -273,6 +305,9 @@ func (w *gatewayWiring) wireAdminDeps(d admincore.Deps) admincore.Deps {
 	if w.siteQuotaPlugin != nil {
 		d.SiteQuota = w.siteQuotaPlugin.Service()
 	}
+	d.ExtraVendorResolver = proxywiring.VendorExtraResolver(func() *declarative.Engine {
+		return w.declarativeEngine
+	})
 	return d
 }
 
@@ -290,6 +325,12 @@ func (w *gatewayWiring) wireInboundDeps(
 	d.SessionGuard = w.sessionAdapt
 	d.RefGuard = w.refAdapt
 	d.HeaderProfiles = w.headerAdapter
+	d.DeclarativeCompat = func(model string) []protocore.CompatibilityRule {
+		if w.declarativeEngine != nil {
+			return w.declarativeEngine.CompatRulesForModel(model)
+		}
+		return nil
+	}
 	d.OAuth = &proxywiring.OAuthAdapter{
 		Resolver: &oauthcore.Resolver{
 			Reader:     w.backend.Reader(),
@@ -391,6 +432,110 @@ func (w *gatewayWiring) registerObservabilityPlugins(
 	}
 	if err := k.Register(chatPlugin); err != nil {
 		return err
+	}
+	return nil
+}
+
+// registerPhase9Plugins 注册 Phase 9 网关增强（预算/保活/工具/MCP）、开发者排障 5 件套与 Tier 2 声明式扩展引擎。
+func (w *gatewayWiring) registerPhase9Plugins(
+	k *kernel.Kernel,
+	inPlugin *inbound.Plugin,
+	limiter *coreproxy.ConcurrencyLimiter,
+	localAuth *crypto.LocalAuthSettings,
+	loginLimiter *crypto.LoginRateLimitService,
+	pricingSvc *pricing.Service,
+	logsDir, pluginsDir, sqlDir string,
+) error {
+	if strings.TrimSpace(logsDir) == "" {
+		logsDir = filepath.Join(w.dbDir, "logs")
+	}
+	if strings.TrimSpace(pluginsDir) != "" && w.declarativeEngine != nil {
+		// Recreate or reuse engine pointing at explicit plugins dir if configured differently.
+		w.declarativeEngine = declarative.NewEngine(pluginsDir, proxywiring.KernelDeclarativeHost{K: k}, http.DefaultClient, w.logger)
+		if w.headerAdapter != nil {
+			w.headerAdapter.Declarative = w.declarativeEngine
+		}
+	} else if w.declarativeEngine != nil {
+		w.declarativeEngine.SetHost(proxywiring.KernelDeclarativeHost{K: k})
+	}
+	if strings.TrimSpace(sqlDir) == "" {
+		sqlDir = filepath.Join(w.dbDir, "sql-migrations")
+	}
+
+	k.SetOnReloadAll(func(ctx context.Context) error {
+		if w.declarativeEngine == nil {
+			return nil
+		}
+		_, err := w.declarativeEngine.Reload(ctx)
+		return err
+	})
+
+	enhPlugin := enhancements.NewPlugin(enhancements.Deps{
+		ConfigPath: filepath.Join(w.dbDir, "gateway-enhancements.json"),
+		Vault:      &proxywiring.VaultAdapter{Vault: w.vault},
+		Reader:     w.backend.Reader(),
+		Writer:     w.backend.Writer(),
+		Metadata:   w.metaCache,
+		Pricing:    pricingSvc,
+		HTTPClient: http.DefaultClient,
+		LocalChat:  proxywiring.NewLocalChatInvoker(k),
+		PipelineTools: func() []pluginsdk.GatewayToolPlugin {
+			if snap := k.Pipeline(); snap != nil {
+				return snap.Tools
+			}
+			return nil
+		},
+		Logger: w.logger,
+	})
+	trPlugin := trace.NewPlugin(trace.Deps{
+		Reader:      w.backend.Reader(),
+		Metadata:    w.metaCache,
+		Concurrency: &proxywiring.TraceConcurrencyAdapter{Limiter: limiter},
+		Circuits:    &proxywiring.TraceCircuitAdapter{Store: w.circuits},
+	})
+	dmPlugin := dumps.NewPlugin(dumps.Deps{
+		LogsDir:  logsDir,
+		Metadata: w.metaCache,
+		Logger:   w.logger,
+	})
+	diagPlugin := diagnostics.NewPlugin(diagnostics.Deps{
+		Reader:     w.backend.Reader(),
+		Metadata:   w.metaCache,
+		Converters: composite.Registry(),
+		Executor:   &proxywiring.DiagnosticsExecutorAdapter{Inbound: inPlugin},
+	})
+	hdrPlugin := headers.NewPlugin(headers.Deps{
+		Catalog:        w.headerCatalog,
+		Metadata:       w.metaCache,
+		ReleaseFeed:    headers.NewReleaseFeedService(nil),
+		AiComplete:     proxywiring.NewHeadersAiCompleter(w.metaCache, inPlugin),
+		ResolveHeaders: proxywiring.NewHeadersResolver(w.declarativeEngine),
+	})
+	var verifier sqlmigrations.PasswordVerifier
+	if localAuth != nil {
+		verifier = sqlmigrations.LocalAuthVerifier(localAuth)
+	}
+	sqlPlugin := sqlmigrations.NewPlugin(sqlmigrations.Deps{
+		ScriptsDir:  sqlDir,
+		Reader:      w.backend.Reader(),
+		Writer:      w.backend.Writer(),
+		Metadata:    w.metaCache,
+		VerifyPass:  verifier,
+		RateLimiter: loginLimiter,
+		Logger:      w.logger,
+	})
+
+	w.enhancementsPlugin = enhPlugin
+	w.tracePlugin = trPlugin
+	w.dumpsPlugin = dmPlugin
+	w.diagnosticsPlugin = diagPlugin
+	w.headersPlugin = hdrPlugin
+	w.sqlMigPlugin = sqlPlugin
+
+	for _, p := range []pluginsdk.Plugin{enhPlugin, trPlugin, dmPlugin, diagPlugin, hdrPlugin, sqlPlugin} {
+		if err := k.Register(p); err != nil {
+			return err
+		}
 	}
 	return nil
 }

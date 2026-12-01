@@ -1,0 +1,21 @@
+# Tier 2 Declarative Example 2: Model Vendor Catalog & Site Balance Rule
+id = "ext.example.vendor_and_quota"
+name = "Custom Vendor & Quota Pack"
+version = "1.0.0"
+description = "Registers vendor classification regex and declarative custom balance query rule."
+enabled = true
+
+[[vendor_patterns]]
+vendor = "Moonshot"
+display_name = "Moonshot Kimi"
+icon = "moonshot"
+regex = "^kimi-.*"
+
+[[site_quota_rules]]
+key = "moonshot-balance"
+label = "Moonshot 开放平台余额"
+match_host = "api.moonshot.cn"
+url = "{baseUrl}/v1/users/me/balance"
+method = "GET"
+expression = "$.data.available_balance"
+currency = "CNY"
