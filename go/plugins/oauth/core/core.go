@@ -107,7 +107,8 @@ type RefreshRefusedError struct {
 	StatusCode int
 }
 
-func (e *RefreshRefusedError) Error() string { return "oauth refresh refused: " + e.Reason }
+// Error 消息原样透出（对齐 .NET OAuthRefreshRefusedException(message) 的 Message）。
+func (e *RefreshRefusedError) Error() string { return e.Reason }
 
 // IsCredentialRejection 对齐 .NET OAuthRefreshRefusedException.IsCredentialRejection：
 // 仅 400/401/403 且响应体 error（字符串或对象的 code）属于确定性凭据失效错误码。
