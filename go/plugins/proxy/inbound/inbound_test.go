@@ -778,3 +778,61 @@ func TestResponsesUnknownItemPolicyEndToEnd(t *testing.T) {
 		t.Fatalf("compact reject 策略应返回 invalid_reference_shape 400: status=%d body=%s", cmpReject.StatusCode, cmpRejectBody)
 	}
 }
+
+func TestTargetExecGoogleManagedSourceAndHeaderError(t *testing.T) {
+	var seenUserAgent, seenPath string
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenPath = r.URL.Path
+		seenUserAgent = r.Header.Get("User-Agent")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"response":{"candidates":[{"content":{"role":"model","parts":[{"text":"gem-ok"}]}}]}}`)
+	}))
+	defer up.Close()
+
+	h := newHarness(t)
+	pl := inbound.New(h.deps)
+
+	// 1. ManagedSource == "Google" activates Antigravity headers + Gemini internal envelope even on custom URL.
+	res := pl.ForwardTarget(context.Background(), inbound.TargetExecInput{
+		ClientProtocol: "OpenAI",
+		ActualProtocol: "Gemini",
+		Candidate: &metadata.RouteTarget{
+			SiteId:           "g1",
+			SiteName:         "GoogleManaged",
+			BaseUrl:          up.URL,
+			EndpointPathMode: "standard-root",
+			ApiKey:           "tok-g",
+			ManagedSource:    "Google",
+			ProtocolType:     "Gemini",
+			SiteModelName:    "gemini-2.5-flash",
+			GoogleProjectId:  "proj-123",
+			ClientEmulation:  "antigravity",
+		},
+		RawBody:        []byte(`{"model":"gemini-2.5-flash","messages":[{"role":"user","content":"hi"}]}`),
+		TimeoutSeconds: 10,
+	})
+	if res.Forward == nil || !res.Forward.Success || !strings.Contains(seenPath, "streamGenerateContent") || seenUserAgent == "" {
+		t.Fatalf("expected Google ManagedSource Antigravity forward success, res=%+v path=%q ua=%q", res.Forward, seenPath, seenUserAgent)
+	}
+
+	// 2. Invalid ExtraHeadersJson returns 400 candidate header invalid instead of silently ignoring error.
+	badRes := pl.ForwardTarget(context.Background(), inbound.TargetExecInput{
+		ClientProtocol: "OpenAI",
+		ActualProtocol: "OpenAI",
+		Candidate: &metadata.RouteTarget{
+			SiteId:           "bad1",
+			SiteName:         "BadHdr",
+			BaseUrl:          up.URL,
+			EndpointPathMode: "standard-root",
+			ApiKey:           "tok-b",
+			ProtocolType:     "OpenAI",
+			SiteModelName:    "gpt-4o",
+			ExtraHeadersJson: `{"Bad-Header":"evil\r\nX-Injected: yes"}`,
+		},
+		RawBody:        []byte(`{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}]}`),
+		TimeoutSeconds: 10,
+	})
+	if badRes.Forward == nil || badRes.Forward.StatusCode != 400 || !strings.Contains(badRes.Forward.ErrorMessage, "candidate header invalid") {
+		t.Fatalf("expected 400 candidate header invalid, got %+v", badRes.Forward)
+	}
+}

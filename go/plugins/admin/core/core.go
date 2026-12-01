@@ -968,7 +968,18 @@ func (p *Plugin) clearUsageLogs(w http.ResponseWriter, r *http.Request) {
 		StartTime string `json:"startTime"`
 		EndTime   string `json:"endTime"`
 	}
-	_ = readBody(w, r, &in)
+	if r.Body != nil {
+		defer func() { _ = r.Body.Close() }()
+		if raw, err := io.ReadAll(io.LimitReader(r.Body, 1<<20)); err != nil {
+			fail(w, http.StatusBadRequest, "请求体读取失败", domain.ErrInvalidBody)
+			return
+		} else if trimmed := strings.TrimSpace(string(raw)); trimmed != "" && trimmed != "null" {
+			if json.Unmarshal(raw, &in) != nil {
+				fail(w, http.StatusBadRequest, "请求体格式错误", domain.ErrInvalidBody)
+				return
+			}
+		}
+	}
 	var q string
 	var args []any
 	if clearAll {

@@ -10,7 +10,6 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/kaixin1995/AITool/go/pkg/pluginsdk"
-	protocore "github.com/kaixin1995/AITool/go/plugins/protocols/core"
 	proxycore "github.com/kaixin1995/AITool/go/plugins/proxy/core"
 )
 
@@ -127,7 +126,7 @@ func (p *AnthropicPlugin) handleCountTokens(w http.ResponseWriter, r *http.Reque
 				if !strings.EqualFold(actualProto, "Anthropic") {
 					continue
 				}
-				isAnti := protocore.IsAntigravityTarget(cand.BaseUrl) || strings.EqualFold(cand.ManagedSource, "google_oauth")
+				isAnti := isGoogleManagedTarget(cand.BaseUrl, cand.ManagedSource)
 				hdrs, _ := resolveCandidateHeaders(cand, actualProto, isAnti, r.Header, pipe.d.HeaderProfiles)
 				bodyCopy := rewriteModelField(rawBody, cand.SiteModelName)
 				res := pipe.d.Forwarder.Forward(r.Context(), &proxycore.ForwardRequest{

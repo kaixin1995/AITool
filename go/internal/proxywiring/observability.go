@@ -23,16 +23,17 @@ func (a *ProbeForwarderAdapter) ForwardProbe(ctx context.Context, req detection.
 		return detection.ProbeResponse{StatusCode: 503, ErrorMessage: "inbound executor unavailable"}
 	}
 	res := a.Inbound.ForwardTarget(ctx, inbound.TargetExecInput{
-		ClientProtocol:      req.ClientProtocol,
-		ActualProtocol:      req.ActualProtocol,
-		Candidate:           req.Target,
-		RawBody:             req.RawBody,
-		EnableStreaming:     false,
-		TimeoutSeconds:      req.TimeoutSeconds,
-		RetryCount:          req.RetryCount,
-		RateLimitRetryCount: 0,
-		SessionClientScope:  req.SessionScope,
-		EgressPurpose:       req.EgressPurpose,
+		ClientProtocol:           req.ClientProtocol,
+		ActualProtocol:           req.ActualProtocol,
+		Candidate:                req.Target,
+		RawBody:                  req.RawBody,
+		EnableStreaming:          false,
+		TimeoutSeconds:           req.TimeoutSeconds,
+		StreamIdleTimeoutSeconds: req.StreamIdleTimeoutSeconds,
+		RetryCount:               req.RetryCount,
+		RateLimitRetryCount:      0,
+		SessionClientScope:       req.SessionScope,
+		EgressPurpose:            req.EgressPurpose,
 	})
 	if res.Forward == nil {
 		return detection.ProbeResponse{StatusCode: 502, ErrorMessage: "empty forward result"}

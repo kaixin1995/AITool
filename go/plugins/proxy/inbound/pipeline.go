@@ -444,7 +444,7 @@ func (p *pipeline) runSingleAttempt(
 		req.IsCompact, summarizeCompact, false, p.d.Converters, extraCompat...,
 	)
 
-	isAntigravity := protocore.IsAntigravityTarget(cand.BaseUrl) || strings.EqualFold(cand.ManagedSource, "google_oauth")
+	isAntigravity := isGoogleManagedTarget(cand.BaseUrl, cand.ManagedSource)
 	headers, herr := resolveCandidateHeaders(cand, actualProto, isAntigravity, req.IncomingHeaders, p.d.HeaderProfiles)
 	if herr != nil {
 		failRes := &proxycore.ForwardResult{

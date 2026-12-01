@@ -77,23 +77,31 @@ func (a *AdminAPI) getModelTargets(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, targets)
 }
 
-func (a *AdminAPI) send(w http.ResponseWriter, r *http.Request) {
+func readChatSendRequest(w http.ResponseWriter, r *http.Request) (ChatSendRequest, bool) {
 	var req ChatSendRequest
 	raw, err := io.ReadAll(io.LimitReader(r.Body, 4*1024*1024))
 	if err != nil || len(raw) == 0 {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"message": "请求体不能为空"})
-		return
+		return req, false
 	}
 	if err := json.Unmarshal(raw, &req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"message": "请求格式无效"})
-		return
+		return req, false
 	}
 	if strings.TrimSpace(req.Message) == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"message": "消息不能为空"})
-		return
+		return req, false
 	}
 	if !hasNonEmptyGUID(req.ModelID) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"message": "请选择模型"})
+		return req, false
+	}
+	return req, true
+}
+
+func (a *AdminAPI) send(w http.ResponseWriter, r *http.Request) {
+	req, ok := readChatSendRequest(w, r)
+	if !ok {
 		return
 	}
 	res := a.svc.Send(r.Context(), req, buildAdminSessionScope(r))
@@ -101,6 +109,14 @@ func (a *AdminAPI) send(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *AdminAPI) sendStream(w http.ResponseWriter, r *http.Request) {
+	// 必须先于 WriteHeader/Flush 读取并校验请求体：
+	// 1) 在 HTTP/1.1 keep-alive / 反向代理链路中先 Flush 响应头再读 Body 会破坏连接读流或导致 Error 页无法返回 400 JSON；
+	// 2) 前端 sendChatStream 按 !resp.ok 读取 JSON 错误消息，仅在校验通过后进入 SSE 流。
+	req, ok := readChatSendRequest(w, r)
+	if !ok {
+		return
+	}
+
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache, no-transform")
 	w.Header().Set("X-Accel-Buffering", "no")
@@ -123,25 +139,6 @@ func (a *AdminAPI) sendStream(w http.ResponseWriter, r *http.Request) {
 		if flusher != nil {
 			flusher.Flush()
 		}
-	}
-
-	raw, err := io.ReadAll(io.LimitReader(r.Body, 4*1024*1024))
-	if err != nil || len(raw) == 0 {
-		writeEvent("error", map[string]string{"message": "请求体不能为空"})
-		return
-	}
-	var req ChatSendRequest
-	if err := json.Unmarshal(raw, &req); err != nil {
-		writeEvent("error", map[string]string{"message": "请求格式无效"})
-		return
-	}
-	if strings.TrimSpace(req.Message) == "" {
-		writeEvent("error", map[string]string{"message": "消息不能为空"})
-		return
-	}
-	if !hasNonEmptyGUID(req.ModelID) {
-		writeEvent("error", map[string]string{"message": "请选择模型"})
-		return
 	}
 
 	a.svc.SendStream(r.Context(), req, buildAdminSessionScope(r), StreamCallbacks{

@@ -13,19 +13,20 @@ import (
 
 // TargetExecInput 供后台探测与在线对话测试复用的单目标执行请求（复用入站完整的安全守卫与协议桥）。
 type TargetExecInput struct {
-	ClientProtocol      string
-	ActualProtocol      string
-	Candidate           *metadata.RouteTarget
-	RawBody             []byte
-	EnableStreaming     bool
-	ReasoningEffort     string
-	SessionClientScope  string
-	TimeoutSeconds      int
-	RetryCount          int
-	RateLimitRetryCount int
-	ConcurrencyMode     int
-	QueueTimeoutSeconds int
-	EgressPurpose       string
+	ClientProtocol           string
+	ActualProtocol           string
+	Candidate                *metadata.RouteTarget
+	RawBody                  []byte
+	EnableStreaming          bool
+	ReasoningEffort          string
+	SessionClientScope       string
+	TimeoutSeconds           int
+	StreamIdleTimeoutSeconds int
+	RetryCount               int
+	RateLimitRetryCount      int
+	ConcurrencyMode          int
+	QueueTimeoutSeconds      int
+	EgressPurpose            string
 }
 
 // TargetExecResult 非流式单目标执行结果。
@@ -139,8 +140,15 @@ func (p *Plugin) prepareTargetForward(
 		in.ClientProtocol, actualProto, in.RawBody, cand,
 		in.EnableStreaming, in.ReasoningEffort, false, false, false, false, false, p.d.Converters, extraCompat...,
 	)
-	isAntigravity := protocore.IsAntigravityTarget(cand.BaseUrl) || strings.EqualFold(cand.ManagedSource, "google_oauth")
-	headers, _ := resolveCandidateHeaders(cand, actualProto, isAntigravity, nil, p.d.HeaderProfiles)
+	isAntigravity := isGoogleManagedTarget(cand.BaseUrl, cand.ManagedSource)
+	headers, herr := resolveCandidateHeaders(cand, actualProto, isAntigravity, nil, p.d.HeaderProfiles)
+	if herr != nil {
+		releaseAll()
+		return nil, actualProto, prepBody, nil, &core.ForwardResult{
+			StatusCode:   http.StatusBadRequest,
+			ErrorMessage: "candidate header invalid: " + herr.Error(),
+		}
+	}
 
 	if p.d.SessionGuard != nil && strings.TrimSpace(in.SessionClientScope) != "" {
 		captured := p.d.SessionGuard.Capture(in.SessionClientScope, nil, in.RawBody, cand.SiteId+":"+cand.SiteModelName)
@@ -160,23 +168,28 @@ func (p *Plugin) prepareTargetForward(
 	if timeoutSec <= 0 {
 		timeoutSec = 60
 	}
+	idleTimeoutSec := in.StreamIdleTimeoutSeconds
+	if idleTimeoutSec <= 0 {
+		idleTimeoutSec = maxInt(timeoutSec, 120)
+	}
 	fwdReq = &core.ForwardRequest{
-		TargetBaseURL:         cand.BaseUrl,
-		EndpointPathMode:      cand.EndpointPathMode,
-		TargetPath:            targetPath,
-		TargetAPIKey:          apiKey,
-		ProtocolType:          actualProto,
-		TargetModelName:       cand.SiteModelName,
-		RequestBody:           in.RawBody,
-		PreparedRequestBody:   prepBody,
-		EnableStreaming:       upstreamStream,
-		RequestTimeoutSeconds: timeoutSec,
-		RetryCount:            maxInt(in.RetryCount, 0),
-		RateLimitRetryCount:   maxInt(in.RateLimitRetryCount, 0),
-		ForwardHeaders:        headers,
-		ManagedSource:         cand.ManagedSource,
-		IsGoogleAccount:       isAntigravity,
-		Client:                egressClient,
+		TargetBaseURL:            cand.BaseUrl,
+		EndpointPathMode:         cand.EndpointPathMode,
+		TargetPath:               targetPath,
+		TargetAPIKey:             apiKey,
+		ProtocolType:             actualProto,
+		TargetModelName:          cand.SiteModelName,
+		RequestBody:              in.RawBody,
+		PreparedRequestBody:      prepBody,
+		EnableStreaming:          upstreamStream,
+		RequestTimeoutSeconds:    timeoutSec,
+		RetryCount:               maxInt(in.RetryCount, 0),
+		RateLimitRetryCount:      maxInt(in.RateLimitRetryCount, 0),
+		ForwardHeaders:           headers,
+		ManagedSource:            cand.ManagedSource,
+		IsGoogleAccount:          isAntigravity,
+		StreamIdleTimeoutSeconds: idleTimeoutSec,
+		Client:                   egressClient,
 	}
 	if oauthLease != nil {
 		if oauthLease.RefreshToken != nil {

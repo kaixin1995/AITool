@@ -416,7 +416,7 @@ func (c *Cache) expandAll(ctx context.Context) (map[string][]*RouteTarget, map[s
 				EndpointPathMode:  site.EndpointPathMode, BaseUrl: site.BaseUrl,
 				ExternalModelName: r.ExternalModelName, UpstreamModelName: r.UpstreamModelName,
 				SiteModelName:    r.SiteModelName,
-				ExtraHeadersJson: mergeExtraHeaders(site.ExtraHeadersJson, modelItem, mapping),
+				ExtraHeadersJson: MergeExtraHeaders(site.ExtraHeadersJson, modelItem, mapping),
 				ClientEmulation:  clientEmulation,
 				EgressProxyUrl:   egress,
 				ModelPriority:    r.ModelPriority, InstancePriority: r.InstancePriority, Priority: r.Priority,
@@ -597,8 +597,8 @@ func selectEgress(mappingEgress, keyEgress, siteEgress *string) string {
 	return ""
 }
 
-// mergeExtraHeaders 三层合并（站点 → 模型 → 映射，后者覆盖前者）。
-func mergeExtraHeaders(siteHeaders *string, model *domain.ModelLibraryItem, mapping domain.SiteModelMapping) string {
+// MergeExtraHeaders 三层合并（站点 → 模型 → 映射，后者覆盖前者）。
+func MergeExtraHeaders(siteHeaders *string, model *domain.ModelLibraryItem, mapping domain.SiteModelMapping) string {
 	merged := map[string]any{}
 	for _, raw := range []string{derefS(siteHeaders), modelExtraHeaders(model), derefS(mapping.ExtraHeadersJson)} {
 		if strings.TrimSpace(raw) == "" {

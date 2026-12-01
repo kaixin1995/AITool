@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -129,5 +130,88 @@ func TestDetectionMatrixAndDisabledSiteProbe(t *testing.T) {
 		if d < 48*time.Second || d > 72*time.Second {
 			t.Fatalf("jitter out of range: %v", d)
 		}
+	}
+}
+
+func TestProbeResponsesAnthropicAndCascadeHeaders(t *testing.T) {
+	ctx := context.Background()
+	b, err := sqlite.Open(filepath.Join(t.TempDir(), "det_proto.db"), nil)
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer b.Close()
+	if err := b.InitializeDatabase(ctx); err != nil {
+		t.Fatalf("init db: %v", err)
+	}
+	now := domain.FormatDbTime(time.Now().UTC())
+	// Seed CompatibilityProfile + Model (with ExtraHeadersJson + ClientEmulation) + Responses site + Anthropic site.
+	_, err = b.Writer().ExecContext(ctx,
+		`INSERT INTO CompatibilityProfiles(Id, Name, Description, RulesJson, IsEnabled, CreatedAt, UpdatedAt)
+		 VALUES('cccccccc-1111-1111-1111-111111111111','strip-x','desc','[{"op":"strip","target":"x_drop","scope":"all"}]',1,?,?)`, now, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = b.Writer().ExecContext(ctx,
+		`INSERT INTO ModelLibraryItems(Id, ModelName, DisplayName, ModelType, OverrideReasoningEffort, CompatibilityProfileId, ClientEmulation, ExtraHeadersJson, IsEnabled, CreatedAt)
+		 VALUES('mmmmmmmm-1111-1111-1111-111111111111','gpt-6.1-terra','gpt-6.1-terra','chat','medium','cccccccc-1111-1111-1111-111111111111','codex_cli','{"X-From-Model":"m1","X-Shared":"model"}',1,?)`, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = b.Writer().ExecContext(ctx,
+		`INSERT INTO Sites(Id, Name, BaseUrl, EndpointPathMode, ApiKey, ProtocolType, SupportsOpenAi, SupportsAnthropic, SupportsResponses, IsEnabled, CreatedAt, ClientEmulation, ExtraHeadersJson)
+		 VALUES('ssssssss-1111-1111-1111-111111111111','RespSite','https://resp.invalid/v1','standard-root','sk-r','responses',0,0,1,1,?,'default','{"X-From-Site":"s1","X-Shared":"site"}'),
+		       ('ssssssss-2222-2222-2222-222222222222','AnthSite','https://anth.invalid/v1','standard-root','sk-a','anthropic',0,1,0,1,?,'default',NULL)`, now, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	respMapID := "12345678-1111-1111-1111-111111111111"
+	anthMapID := "12345678-2222-2222-2222-222222222222"
+	_, err = b.Writer().ExecContext(ctx,
+		`INSERT INTO SiteModelMappings(Id, SiteId, ModelLibraryItemId, RemoteModelName, LastStatus, MaxConcurrency, IsEnabled, ClientEmulation, ExtraHeadersJson)
+		 VALUES(?, 'ssssssss-1111-1111-1111-111111111111', 'mmmmmmmm-1111-1111-1111-111111111111', 'gpt-6.1-terra', 'unknown', 0, 1, 'default', '{"X-Shared":"mapping"}'),
+		       (?, 'ssssssss-2222-2222-2222-222222222222', 'mmmmmmmm-1111-1111-1111-111111111111', 'claude-sonnet', 'unknown', 0, 1, 'claude_code', NULL)`,
+		respMapID, anthMapID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	fwd := &fakeForwarder{}
+	pl := NewPlugin(Deps{Writer: b.Writer(), Reader: b.Reader(), Forwarder: fwd})
+	defer pl.Stop(ctx)
+
+	resResp := pl.Probe().ProbeMapping(ctx, respMapID, "detection-manual")
+	if resResp.Status != "success" || len(fwd.calls) != 1 {
+		t.Fatalf("responses probe failed: %+v", resResp)
+	}
+	c0 := fwd.calls[0]
+	if c0.ClientProtocol != "Responses" || c0.ActualProtocol != "Responses" {
+		t.Fatalf("responses probe must use ClientProtocol=Responses, got client=%q actual=%q", c0.ClientProtocol, c0.ActualProtocol)
+	}
+	bodyStr := string(c0.RawBody)
+	if !strings.Contains(bodyStr, `"input_text"`) || !strings.Contains(bodyStr, `"store":false`) {
+		t.Fatalf("responses probe body missing input_text/store:false: %s", bodyStr)
+	}
+	if c0.Target.ClientEmulation != domain.NormalizeEmulation("codex_cli") {
+		t.Fatalf("expected model ClientEmulation cascade codex_cli, got %q", c0.Target.ClientEmulation)
+	}
+	if !strings.Contains(c0.Target.ExtraHeadersJson, `"X-From-Site":"s1"`) ||
+		!strings.Contains(c0.Target.ExtraHeadersJson, `"X-From-Model":"m1"`) ||
+		!strings.Contains(c0.Target.ExtraHeadersJson, `"X-Shared":"mapping"`) {
+		t.Fatalf("expected merged Site->Model->Mapping headers, got %s", c0.Target.ExtraHeadersJson)
+	}
+	if !strings.Contains(c0.Target.CompatibilityRulesJson, "strip-x") && !strings.Contains(c0.Target.CompatibilityRulesJson, "x_drop") {
+		t.Fatalf("expected compatibility profile loaded onto probe target, got %q", c0.Target.CompatibilityRulesJson)
+	}
+
+	resAnth := pl.Probe().ProbeMapping(ctx, anthMapID, "detection-manual")
+	if resAnth.Status != "success" || len(fwd.calls) != 2 {
+		t.Fatalf("anthropic probe failed: %+v", resAnth)
+	}
+	c1 := fwd.calls[1]
+	if c1.ClientProtocol != "Anthropic" || c1.ActualProtocol != "Anthropic" {
+		t.Fatalf("anthropic probe must use ClientProtocol=Anthropic, got client=%q actual=%q", c1.ClientProtocol, c1.ActualProtocol)
+	}
+	if c1.Target.ClientEmulation != domain.NormalizeEmulation("claude_code") {
+		t.Fatalf("expected mapping emulation override claude_code, got %q", c1.Target.ClientEmulation)
 	}
 }

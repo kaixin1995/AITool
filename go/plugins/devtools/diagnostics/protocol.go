@@ -116,6 +116,27 @@ func ValidateDiagnosticsRequest(req ProtocolDiagnosticsRequest) (string, string)
 	if !isSupportedStreamDirection(dir, src, dst) {
 		return "当前流式协议方向暂未提供离线状态转换", "unsupported_stream_direction"
 	}
+	if src == dst {
+		return "", ""
+	}
+	if src == "Responses" || (src == "Anthropic" && dir == "response" && dst == "OpenAI") {
+		if !hasValidSSEPayload(req.Payload) {
+			return src + " 流式 payload 必须是完整 SSE 事件块，且 data 必须是 JSON 对象", "invalid_stream_payload"
+		}
+		return "", ""
+	}
+	if src == "OpenAI" && !(dir == "response" && dst == "Anthropic") {
+		trim := strings.TrimSpace(req.Payload)
+		if strings.HasPrefix(strings.ToLower(trim), "data:") || strings.Contains(strings.ToLower(req.Payload), "event:") {
+			return "OpenAI 流式 payload 只接受 data 后的原始 JSON", "invalid_stream_payload"
+		}
+	}
+	if src == "OpenAI" || (src == "Anthropic" && dir == "request" && dst == "Responses") {
+		var obj map[string]any
+		if json.Unmarshal([]byte(req.Payload), &obj) != nil || obj == nil {
+			return "流式 payload 必须是合法 JSON 对象", "invalid_stream_payload"
+		}
+	}
 	return "", ""
 }
 
@@ -214,7 +235,7 @@ func RunProtocolDiagnostics(req ProtocolDiagnosticsRequest, reg *protocore.Conve
 		return res
 	}
 
-	// 流式离线诊断
+	// 流式离线诊断（协议诊断中 sourceProtocol 始终为输入事件格式，targetProtocol 始终为期望输出格式）
 	if isPassthrough {
 		res.ConvertedPayload = req.Payload
 		res.EventCount = countSSEEvents(req.Payload)
@@ -222,20 +243,13 @@ func RunProtocolDiagnostics(req ProtocolDiagnosticsRequest, reg *protocore.Conve
 		return res
 	}
 
-	// 跨协议流式通过 StreamSession 驱动逐块状态机
-	var streamClient, streamUpstream string
-	if dir == "response" {
-		streamClient, streamUpstream = dst, src
-	} else {
-		streamClient, streamUpstream = dst, src
-	}
 	if reg.NewStreamSession == nil {
 		msg := "流式会话工厂不可用"
 		res.ConversionFailed = true
 		res.FailureReason = &msg
 		return res
 	}
-	sess := reg.NewStreamSession(streamClient, streamUpstream, modelName, nil)
+	sess := reg.NewStreamSession(dst, src, modelName, nil)
 	if sess == nil {
 		if dir == "response" && reg.AdaptResponse != nil {
 			out, err := reg.AdaptResponse(dst, src, []byte(req.Payload), true, modelName, req.InputTokens, req.CachedTokens, req.OutputTokens, nil)
@@ -260,6 +274,9 @@ func RunProtocolDiagnostics(req ProtocolDiagnosticsRequest, reg *protocore.Conve
 	}
 
 	var outBuilder strings.Builder
+	if startChunk := sess.Start(modelName); startChunk != "" {
+		outBuilder.WriteString(startChunk)
+	}
 	blocks := splitSSEBlocks(req.Payload, req.EventName)
 	for _, blk := range blocks {
 		if chunk := sess.Feed(blk.eventName, blk.data); chunk != "" {
@@ -356,10 +373,42 @@ func normalizeProto(p string) string {
 
 func isSupportedStreamDirection(dir, src, dst string) bool {
 	if src == dst {
-		return true
+		return src != "" && dir != ""
 	}
-	// OpenAI/Anthropic/Responses/Gemini 互转均支持
-	return src != "" && dst != "" && dir != ""
+	switch dir {
+	case "request":
+		return (src == "OpenAI" && dst == "Responses") ||
+			(src == "Anthropic" && dst == "Responses") ||
+			(src == "OpenAI" && dst == "Anthropic")
+	case "response":
+		return (src == "Responses" && dst == "OpenAI") ||
+			(src == "OpenAI" && dst == "Anthropic") ||
+			(src == "Anthropic" && dst == "OpenAI") ||
+			(src == "Responses" && dst == "Anthropic")
+	default:
+		return false
+	}
+}
+
+func hasValidSSEPayload(payload string) bool {
+	norm := strings.ReplaceAll(payload, "\r\n", "\n")
+	if !strings.Contains(strings.ToLower(norm), "data:") || !strings.Contains(norm, "\n\n") {
+		return false
+	}
+	blocks := splitSSEBlocks(norm, "")
+	if len(blocks) == 0 {
+		return false
+	}
+	for _, blk := range blocks {
+		if strings.EqualFold(strings.TrimSpace(blk.data), "[DONE]") {
+			continue
+		}
+		var obj map[string]any
+		if json.Unmarshal([]byte(blk.data), &obj) != nil || obj == nil {
+			return false
+		}
+	}
+	return true
 }
 
 func buildConversionPath(dir, src, dst string, streaming bool) string {
@@ -440,6 +489,9 @@ func getMissingFields(dir, src string, streaming bool, payload string) []string 
 	}
 	if src == "Responses" && obj["input"] == nil {
 		missing = append(missing, "input")
+	}
+	if src == "Gemini" && obj["contents"] == nil {
+		missing = append(missing, "contents")
 	}
 	return missing
 }

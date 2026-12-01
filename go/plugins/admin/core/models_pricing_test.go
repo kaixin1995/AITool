@@ -161,3 +161,40 @@ func TestPricingAiPlanAndQueryEndpoints(t *testing.T) {
 		t.Fatalf("unexpected AI pricing prompt: %s", capturedPrompt)
 	}
 }
+
+func TestUpdateModelClearsExtraHeadersAndValidatesJSON(t *testing.T) {
+	r, b, _ := setupModelsPricingTestRouter(t, nil, nil)
+	ctx := context.Background()
+
+	// Create model with ExtraHeadersJson
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/admin/models", strings.NewReader(`{"modelName":"m-hdr","extraHeadersJson":"{\"X-Init\":\"1\"}"}`)))
+	if rec.Code != 200 {
+		t.Fatalf("createModel status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var created struct {
+		Data struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &created)
+
+	// Invalid JSON extraHeadersJson rejected with 400
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/admin/models/"+created.Data.ID, strings.NewReader(`{"modelName":"m-hdr","extraHeadersJson":"not-json"}`)))
+	if rec.Code != 400 {
+		t.Fatalf("expected 400 on invalid extraHeadersJson, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Clearing extraHeadersJson via "" resets DB column to NULL
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/admin/models/"+created.Data.ID, strings.NewReader(`{"modelName":"m-hdr","extraHeadersJson":""}`)))
+	if rec.Code != 200 {
+		t.Fatalf("clear extraHeadersJson failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var item domain.ModelLibraryItem
+	found, _ := storage.QueryFirst(ctx, b.Reader(), &item, "Id = ?", created.Data.ID)
+	if !found || item.ExtraHeadersJson != nil {
+		t.Fatalf("expected ExtraHeadersJson cleared to nil, got %+v", item.ExtraHeadersJson)
+	}
+}

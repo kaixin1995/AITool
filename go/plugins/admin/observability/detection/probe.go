@@ -16,20 +16,22 @@ import (
 	"github.com/kaixin1995/AITool/go/internal/metadata"
 	"github.com/kaixin1995/AITool/go/internal/netpolicy"
 	"github.com/kaixin1995/AITool/go/internal/storage"
+	protocore "github.com/kaixin1995/AITool/go/plugins/protocols/core"
 )
 
 const emptyGUID = "00000000-0000-0000-0000-000000000000"
 
 // ProbeRequest 单次探测出站转发输入。
 type ProbeRequest struct {
-	Target         *metadata.RouteTarget
-	ClientProtocol string
-	ActualProtocol string
-	RawBody        []byte
-	TimeoutSeconds int
-	RetryCount     int
-	SessionScope   string
-	EgressPurpose  string
+	Target                   *metadata.RouteTarget
+	ClientProtocol           string
+	ActualProtocol           string
+	RawBody                  []byte
+	TimeoutSeconds           int
+	StreamIdleTimeoutSeconds int
+	RetryCount               int
+	SessionScope             string
+	EgressPurpose            string
 }
 
 // ProbeResponse 单次探测出站结果。
@@ -108,23 +110,25 @@ func (s *ProbeService) ProbeMapping(ctx context.Context, mappingID, source strin
 	}
 
 	proto := metadata.ResolveSiteProtocolType(site.SupportsOpenAi, site.SupportsAnthropic, site.SupportsResponses, site.ProtocolType)
-	cand, credErr := s.buildCandidate(ctx, site, mapping, proto)
+	cand, actualProto, credErr := s.buildCandidate(ctx, site, model, mapping, proto)
 	var res ProbeResponse
 	if credErr != "" {
 		res = ProbeResponse{Success: false, StatusCode: 503, ErrorMessage: credErr}
 	} else if s.Forwarder == nil {
 		res = ProbeResponse{Success: false, StatusCode: 503, ErrorMessage: "检测转发器未装配"}
 	} else {
-		body := buildProbeBody(proto, mapping.RemoteModelName, buildRandomMathPrompt())
+		clientProto := clientProtocolForProbe(actualProto)
+		body := buildProbeBody(actualProto, mapping.RemoteModelName, buildRandomMathPrompt())
 		res = s.Forwarder.ForwardProbe(ctx, ProbeRequest{
-			Target:         cand,
-			ClientProtocol: "OpenAI",
-			ActualProtocol: proto,
-			RawBody:        body,
-			TimeoutSeconds: timeoutSec,
-			RetryCount:     rt.DetectionRetryCount,
-			SessionScope:   "admin:health",
-			EgressPurpose:  "health",
+			Target:                   cand,
+			ClientProtocol:           clientProto,
+			ActualProtocol:           actualProto,
+			RawBody:                  body,
+			TimeoutSeconds:           timeoutSec,
+			StreamIdleTimeoutSeconds: maxInt(rt.ProxyStreamIdleTimeoutSeconds, maxInt(timeoutSec, 120)),
+			RetryCount:               rt.DetectionRetryCount,
+			SessionScope:             "admin:health",
+			EgressPurpose:            "health",
 		})
 		if res.IsCanceled {
 			return ProbeResultItem{MappingID: mapping.Id, SiteName: site.Name, RemoteModelName: mapping.RemoteModelName, Status: "fail"}
@@ -201,7 +205,7 @@ func (s *ProbeService) ProbeMapping(ctx context.Context, mappingID, source strin
 	}
 }
 
-func (s *ProbeService) buildCandidate(ctx context.Context, site domain.Site, mapping domain.SiteModelMapping, proto string) (*metadata.RouteTarget, string) {
+func (s *ProbeService) buildCandidate(ctx context.Context, site domain.Site, model domain.ModelLibraryItem, mapping domain.SiteModelMapping, proto string) (*metadata.RouteTarget, string, string) {
 	var keys []domain.SiteKey
 	_ = storage.QueryAll(ctx, s.Reader, &keys, "SiteId = ? AND IsEnabled = 1 ORDER BY Priority ASC, CreatedAt ASC, Id ASC", site.Id)
 	apiKey := site.ApiKey
@@ -220,52 +224,57 @@ func (s *ProbeService) buildCandidate(ctx context.Context, site domain.Site, map
 		egProxy = *mapping.EgressProxyUrl
 	}
 
-	mergedHeaders := map[string]string{}
-	mergeJSONHeaders(mergedHeaders, site.ExtraHeadersJson)
-	mergeJSONHeaders(mergedHeaders, mapping.ExtraHeadersJson)
-	var hdrJSON string
-	if len(mergedHeaders) > 0 {
-		if b, err := json.Marshal(mergedHeaders); err == nil {
-			hdrJSON = string(b)
-		}
-	}
-
-	emul := site.ClientEmulation
-	if strings.TrimSpace(mapping.ClientEmulation) != "" && !strings.EqualFold(mapping.ClientEmulation, "default") {
-		emul = mapping.ClientEmulation
-	}
+	hdrJSON := metadata.MergeExtraHeaders(site.ExtraHeadersJson, &model, mapping)
 	ms := derefStr(site.ManagedSource)
+	emul := metadata.ResolveClientEmulation(mapping.ClientEmulation, model.ClientEmulation, site.ClientEmulation, ms)
+	overrideEffort := strings.TrimSpace(derefStr(mapping.OverrideReasoningEffort))
+	if overrideEffort == "" {
+		overrideEffort = strings.TrimSpace(model.OverrideReasoningEffort)
+	}
+	compatRules := metadata.LoadCompatibilityRules(ctx, s.Reader, model.CompatibilityProfileId)
+
 	var acctIdentity *netpolicy.AccountIdentity
 	var projectID string
 	if ms != "" {
 		acctIdentity, projectID = lookupManagedIdentity(ctx, s.Reader, site.Id, ms)
 		if acctIdentity == nil {
 			// 安全兜底：托管站点缺失所属账号身份时拒绝降级为普通请求。
-			return nil, "检测因账号或网络安全处理失败"
+			return nil, proto, "检测因账号或网络安全处理失败"
 		}
 	}
 
+	// 普通非 Google 托管的 Gemini 兼容站仍按 OpenAI chat/completions 探活；仅 Antigravity+Google 托管走 v1internal Gemini 信封。
+	actualProto := proto
+	if strings.EqualFold(proto, metadata.ProtocolGemini) &&
+		!(strings.EqualFold(ms, domain.ManagedSourceGoogle) && protocore.IsAntigravityTarget(site.BaseUrl)) {
+		actualProto = metadata.ProtocolOpenAI
+	}
+
 	return &metadata.RouteTarget{
-		SiteId:            site.Id,
-		SiteKeyId:         siteKeyID,
-		ApiKey:            apiKey,
-		CircuitKey:        metadata.BuildCircuitKey(site.Id, siteKeyID, mapping.RemoteModelName),
-		SiteName:          site.Name,
-		ManagedSource:     ms,
-		ProtocolType:      proto,
-		SupportsOpenAi:    site.SupportsOpenAi,
-		SupportsAnthropic: site.SupportsAnthropic,
-		SupportsResponses: site.SupportsResponses,
-		EndpointPathMode:  site.EndpointPathMode,
-		BaseUrl:           site.BaseUrl,
-		UpstreamModelName: mapping.RemoteModelName,
-		SiteModelName:     mapping.RemoteModelName,
-		ExtraHeadersJson:  hdrJSON,
-		ClientEmulation:   emul,
-		EgressProxyUrl:    egProxy,
-		GoogleProjectId:   projectID,
-		AccountIdentity:   acctIdentity,
-	}, ""
+		SiteId:                  site.Id,
+		SiteKeyId:               siteKeyID,
+		ApiKey:                  apiKey,
+		CircuitKey:              metadata.BuildCircuitKey(site.Id, siteKeyID, mapping.RemoteModelName),
+		SiteName:                site.Name,
+		ManagedSource:           ms,
+		ProtocolType:            actualProto,
+		SupportsOpenAi:          site.SupportsOpenAi,
+		SupportsAnthropic:       site.SupportsAnthropic,
+		SupportsResponses:       metadata.SupportsResponses(site.SupportsOpenAi, site.SupportsAnthropic, site.SupportsResponses, site.ProtocolType),
+		EndpointPathMode:        site.EndpointPathMode,
+		BaseUrl:                 site.BaseUrl,
+		ExternalModelName:       model.ModelName,
+		UpstreamModelName:       mapping.RemoteModelName,
+		SiteModelName:           mapping.RemoteModelName,
+		ExtraHeadersJson:        hdrJSON,
+		ClientEmulation:         emul,
+		EgressProxyUrl:          egProxy,
+		OverrideReasoningEffort: overrideEffort,
+		CompatibilityRulesJson:  compatRules,
+		MaxConcurrency:          mapping.MaxConcurrency,
+		GoogleProjectId:         projectID,
+		AccountIdentity:         acctIdentity,
+	}, actualProto, ""
 }
 
 func lookupManagedIdentity(ctx context.Context, r *sql.DB, siteID, managedSource string) (*netpolicy.AccountIdentity, string) {
@@ -274,20 +283,19 @@ func lookupManagedIdentity(ctx context.Context, r *sql.DB, siteID, managedSource
 		table   string
 		provKey string
 		hasProj bool
-		softDel bool
 	}
 	var spec tableSpec
 	switch {
 	case strings.Contains(low, "codex"):
-		spec = tableSpec{"CodexAccounts", domain.ProviderCodex, false, false}
+		spec = tableSpec{"CodexAccounts", domain.ProviderCodex, false}
 	case strings.Contains(low, "google"):
-		spec = tableSpec{"GoogleAccounts", domain.ProviderGoogle, true, false}
+		spec = tableSpec{"GoogleAccounts", domain.ProviderGoogle, true}
 	case strings.Contains(low, "kimi"):
-		spec = tableSpec{"KimiAccounts", domain.ProviderKimi, false, true}
+		spec = tableSpec{"KimiAccounts", domain.ProviderKimi, false}
 	case strings.Contains(low, "xai"):
-		spec = tableSpec{"XaiAccounts", domain.ProviderXai, false, true}
+		spec = tableSpec{"XaiAccounts", domain.ProviderXai, false}
 	case strings.Contains(low, "device"):
-		spec = tableSpec{"DeviceOAuthAccounts", domain.ProviderDeviceOAuth, false, true}
+		spec = tableSpec{"DeviceOAuthAccounts", domain.ProviderDeviceOAuth, false}
 	default:
 		return nil, ""
 	}
@@ -295,10 +303,7 @@ func lookupManagedIdentity(ctx context.Context, r *sql.DB, siteID, managedSource
 	if spec.hasProj {
 		cols = "Id, ProjectId"
 	}
-	where := "LinkedSiteId = ?"
-	if spec.softDel {
-		where += " AND IsDeleted = 0"
-	}
+	where := "LinkedSiteId = ? AND IsDeleted = 0"
 	if spec.hasProj {
 		var id string
 		var proj sql.NullString
@@ -314,6 +319,17 @@ func lookupManagedIdentity(ctx context.Context, r *sql.DB, siteID, managedSource
 	return nil, ""
 }
 
+func clientProtocolForProbe(actualProto string) string {
+	switch {
+	case strings.EqualFold(actualProto, metadata.ProtocolResponses):
+		return metadata.ProtocolResponses
+	case strings.EqualFold(actualProto, metadata.ProtocolAnthropic):
+		return metadata.ProtocolAnthropic
+	default:
+		return metadata.ProtocolOpenAI
+	}
+}
+
 func buildProbeBody(proto, modelName, msg string) []byte {
 	var payload any
 	switch strings.ToLower(proto) {
@@ -326,10 +342,19 @@ func buildProbeBody(proto, modelName, msg string) []byte {
 		}
 	case "responses":
 		payload = map[string]any{
-			"model":             modelName,
-			"input":             []map[string]any{{"role": "user", "content": msg}},
+			"model": modelName,
+			"input": []map[string]any{
+				{
+					"type": "message",
+					"role": "user",
+					"content": []map[string]any{
+						{"type": "input_text", "text": msg},
+					},
+				},
+			},
 			"max_output_tokens": 64,
 			"stream":            false,
+			"store":             false,
 		}
 	default:
 		payload = map[string]any{
@@ -372,18 +397,11 @@ func buildRandomMathPrompt() string {
 	}
 }
 
-func mergeJSONHeaders(dst map[string]string, raw *string) {
-	if raw == nil || strings.TrimSpace(*raw) == "" {
-		return
+func maxInt(a, b int) int {
+	if a > b {
+		return a
 	}
-	var m map[string]string
-	if json.Unmarshal([]byte(*raw), &m) == nil {
-		for k, v := range m {
-			if strings.TrimSpace(k) != "" && v != "" {
-				dst[k] = v
-			}
-		}
-	}
+	return b
 }
 
 func cryptoIntN(n int) int {

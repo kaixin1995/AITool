@@ -97,4 +97,35 @@ func TestProtocolDiagnosticsAndAiLoop(t *testing.T) {
 	if w.Code != 200 || !strings.Contains(w.Body.String(), `"totalRounds":1`) || !strings.Contains(w.Body.String(), `获得上游 2xx`) {
 		t.Fatalf("auto-diagnose-loop failed: %d %s", w.Code, w.Body.String())
 	}
+
+	// 4. Streaming diagnostics: request OpenAI->Anthropic emits message_start + delta, unsupported direction returns 400
+	streamReq := map[string]any{
+		"direction":      "request",
+		"sourceProtocol": "OpenAI",
+		"targetProtocol": "Anthropic",
+		"streaming":      true,
+		"modelName":      "claude-sonnet-4",
+		"payload":        `{"id":"c1","choices":[{"delta":{"content":"hi"},"index":0}]}`,
+	}
+	srb, _ := json.Marshal(streamReq)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, AdminPrefix+"/protocol-diagnostics", strings.NewReader(string(srb))))
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "message_start") || !strings.Contains(w.Body.String(), "content_block_delta") {
+		t.Fatalf("streaming OpenAI->Anthropic failed: %d %s", w.Code, w.Body.String())
+	}
+
+	badStreamReq := map[string]any{
+		"direction":      "request",
+		"sourceProtocol": "Anthropic",
+		"targetProtocol": "OpenAI",
+		"streaming":      true,
+		"modelName":      "gpt-4o",
+		"payload":        `event: content_block_delta` + "\n" + `data: {"type":"content_block_delta"}` + "\n\n",
+	}
+	bsrb, _ := json.Marshal(badStreamReq)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, AdminPrefix+"/protocol-diagnostics", strings.NewReader(string(bsrb))))
+	if w.Code != 400 || !strings.Contains(w.Body.String(), "unsupported_stream_direction") {
+		t.Fatalf("expected 400 unsupported_stream_direction, got %d %s", w.Code, w.Body.String())
+	}
 }

@@ -223,8 +223,13 @@ func (p *Plugin) handleRefresh(w http.ResponseWriter, r *http.Request) {
 
 func (p *Plugin) handleLogout(w http.ResponseWriter, r *http.Request) {
 	var req credentials
-	// logout 请求体可缺省（对齐 .NET LogoutRequest? 容忍）
-	_ = readBody(w, r, &req)
+	// logout 请求体可缺省（对齐 .NET LogoutRequest? 容忍），不得在空 Body 时误写 400 头。
+	if r.Body != nil {
+		defer func() { _ = r.Body.Close() }()
+		if data, err := io.ReadAll(io.LimitReader(r.Body, 1<<20)); err == nil && strings.TrimSpace(string(data)) != "" {
+			_ = json.Unmarshal(data, &req)
+		}
+	}
 	if strings.TrimSpace(req.RefreshToken) != "" {
 		p.JWT.Revoke(r.Context(), req.RefreshToken)
 	}

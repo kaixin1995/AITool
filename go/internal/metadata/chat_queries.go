@@ -122,7 +122,7 @@ func (c *Cache) GetChatTargets(ctx context.Context, modelID string) ([]ChatTarge
 		if modelItem.CompatibilityProfileId != nil {
 			compatRules = profileRules[*modelItem.CompatibilityProfileId]
 		}
-		extraJSON := mergeExtraHeaders(site.ExtraHeadersJson, &modelItem, mp)
+		extraJSON := MergeExtraHeaders(site.ExtraHeadersJson, &modelItem, mp)
 		proto := ResolveSiteProtocolType(site.SupportsOpenAi, site.SupportsAnthropic, site.SupportsResponses, site.ProtocolType)
 		suppResp := SupportsResponses(site.SupportsOpenAi, site.SupportsAnthropic, site.SupportsResponses, site.ProtocolType)
 
@@ -253,4 +253,17 @@ func loadProfileRuleMap(ctx context.Context, r storage.DBTX) (map[string]string,
 		m[row.Id] = row.RulesJson
 	}
 	return m, nil
+}
+
+// LoadCompatibilityRules 查询单条启用的兼容规则集 JSON（缺失/禁用/空 ID 返回空串）。
+func LoadCompatibilityRules(ctx context.Context, r storage.DBTX, profileID *string) string {
+	if r == nil || profileID == nil || strings.TrimSpace(*profileID) == "" {
+		return ""
+	}
+	var prof domain.CompatibilityProfile
+	found, err := storage.QueryFirst(ctx, r, &prof, `Id = ? AND IsEnabled = 1`, strings.TrimSpace(*profileID))
+	if err != nil || !found {
+		return ""
+	}
+	return prof.RulesJson
 }

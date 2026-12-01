@@ -6,7 +6,16 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+
+	"github.com/kaixin1995/AITool/go/internal/domain"
+	protocore "github.com/kaixin1995/AITool/go/plugins/protocols/core"
 )
+
+func isGoogleManagedTarget(baseURL, managedSource string) bool {
+	return protocore.IsAntigravityTarget(baseURL) ||
+		strings.EqualFold(managedSource, domain.ManagedSourceGoogle) ||
+		strings.EqualFold(managedSource, "google_oauth")
+}
 
 func newRequestID() string {
 	var b [16]byte

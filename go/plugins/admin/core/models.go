@@ -1,7 +1,7 @@
 package core
 
-// G2.2 模型库管理（/api/admin/models）：CRUD/映射/并发。厂商目录、价格表与列表分组见 models_catalog.go；
-// source-fetch/ai-plan/ai-query 为 Phase 9（ModelPriceSourceService/AiAssistantService）占位。
+// 模型库管理（/api/admin/models）：CRUD/映射/并发，厂商目录与价格表见 models_catalog.go，
+// 公开源/AI 查价端点见 models_pricing.go。
 
 import (
 	"net/http"
@@ -9,6 +9,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/kaixin1995/AITool/go/internal/clientemulation"
 	"github.com/kaixin1995/AITool/go/internal/domain"
 	"github.com/kaixin1995/AITool/go/internal/storage"
 )
@@ -43,7 +44,7 @@ type modelPayload struct {
 	OverrideReasoningEffort string  `json:"overrideReasoningEffort"`
 	CompatibilityProfileId  *string `json:"compatibilityProfileId"`
 	ClientEmulation         string  `json:"clientEmulation"`
-	ExtraHeadersJson        string  `json:"extraHeadersJson"`
+	ExtraHeadersJson        *string `json:"extraHeadersJson"`
 }
 
 func (p *Plugin) createModel(w http.ResponseWriter, r *http.Request) {
@@ -51,6 +52,12 @@ func (p *Plugin) createModel(w http.ResponseWriter, r *http.Request) {
 	if !readBody(w, r, &in) || strings.TrimSpace(in.ModelName) == "" {
 		fail(w, 400, "modelName 必填", domain.ErrValidation)
 		return
+	}
+	if in.ExtraHeadersJson != nil {
+		if err := clientemulation.ValidateHeadersJSON(*in.ExtraHeadersJson); err != nil {
+			fail(w, 400, "extraHeadersJson 非法: "+err.Error(), domain.ErrValidation)
+			return
+		}
 	}
 	m := domain.ModelLibraryItem{
 		Id: newGUID(), ModelName: strings.TrimSpace(in.ModelName),
@@ -63,8 +70,9 @@ func (p *Plugin) createModel(w http.ResponseWriter, r *http.Request) {
 	if in.CompatibilityProfileId != nil && *in.CompatibilityProfileId != "" {
 		m.CompatibilityProfileId = in.CompatibilityProfileId
 	}
-	if in.ExtraHeadersJson != "" {
-		m.ExtraHeadersJson = &in.ExtraHeadersJson
+	if in.ExtraHeadersJson != nil && strings.TrimSpace(*in.ExtraHeadersJson) != "" {
+		trimmed := strings.TrimSpace(*in.ExtraHeadersJson)
+		m.ExtraHeadersJson = &trimmed
 	}
 	if err := storage.Insert(r.Context(), p.d.Writer, &m); err != nil {
 		status := http.StatusInternalServerError
@@ -83,6 +91,12 @@ func (p *Plugin) updateModel(w http.ResponseWriter, r *http.Request) {
 	var in modelPayload
 	if !readBody(w, r, &in) {
 		return
+	}
+	if in.ExtraHeadersJson != nil {
+		if err := clientemulation.ValidateHeadersJSON(*in.ExtraHeadersJson); err != nil {
+			fail(w, 400, "extraHeadersJson 非法: "+err.Error(), domain.ErrValidation)
+			return
+		}
 	}
 	var m domain.ModelLibraryItem
 	found, _ := storage.QueryFirst(r.Context(), p.d.Reader, &m, `Id = ?`, id)
@@ -110,8 +124,12 @@ func (p *Plugin) updateModel(w http.ResponseWriter, r *http.Request) {
 	if in.ClientEmulation != "" {
 		m.ClientEmulation = domain.NormalizeEmulation(in.ClientEmulation)
 	}
-	if in.ExtraHeadersJson != "" {
-		m.ExtraHeadersJson = &in.ExtraHeadersJson
+	if in.ExtraHeadersJson != nil {
+		if trimmed := strings.TrimSpace(*in.ExtraHeadersJson); trimmed == "" {
+			m.ExtraHeadersJson = nil
+		} else {
+			m.ExtraHeadersJson = &trimmed
+		}
 	}
 	if err := storage.Update(r.Context(), p.d.Writer, &m, `Id = ?`, id); err != nil {
 		fail(w, 500, err.Error(), domain.ErrInternal)
@@ -255,6 +273,12 @@ func (p *Plugin) addModelMapping(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "siteId 与 remoteModelName 必填", domain.ErrValidation)
 		return
 	}
+	if in.ExtraHeadersJson != nil {
+		if err := clientemulation.ValidateHeadersJSON(*in.ExtraHeadersJson); err != nil {
+			fail(w, 400, "extraHeadersJson 非法: "+err.Error(), domain.ErrValidation)
+			return
+		}
+	}
 	mp := domain.SiteModelMapping{
 		Id: newGUID(), SiteId: in.SiteId, ModelLibraryItemId: modelID,
 		RemoteModelName: in.RemoteModelName, LastStatus: "unknown",
@@ -295,6 +319,12 @@ func (p *Plugin) updateModelMapping(w http.ResponseWriter, r *http.Request) {
 	}
 	if !readBody(w, r, &in) {
 		return
+	}
+	if in.ExtraHeadersJson != nil {
+		if err := clientemulation.ValidateHeadersJSON(*in.ExtraHeadersJson); err != nil {
+			fail(w, 400, "extraHeadersJson 非法: "+err.Error(), domain.ErrValidation)
+			return
+		}
 	}
 	var mp domain.SiteModelMapping
 	found, _ := storage.QueryFirst(r.Context(), p.d.Reader, &mp, `Id = ?`, mappingID)

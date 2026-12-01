@@ -295,6 +295,29 @@ func TestChatSendStreamNamedSSEEventsAndResponsesBridge(t *testing.T) {
 	if !parsed.Success || gotTokens.String() != "bridged ok" || parsed.OutputTokens != 3 {
 		t.Fatalf("unexpected responses bridged stream: %+v tokens=%q", parsed, gotTokens.String())
 	}
+
+	// Verify Anthropic SSE without explicit event: header falls back to root["type"].
+	anthNoEvent := strings.Join([]string{
+		`data: {"type":"message_start","message":{"usage":{"input_tokens":6,"output_tokens":0}}}`,
+		``,
+		`data: {"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"hmm"}}`,
+		``,
+		`data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"anth ok"}}`,
+		``,
+		`data: {"type":"message_delta","usage":{"output_tokens":2}}`,
+		``,
+	}, "\n")
+	var anthTok, anthReas strings.Builder
+	parsedAnth := consumeUpstreamStream(
+		context.Background(),
+		&http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(anthNoEvent))},
+		"Anthropic", "claude-sonnet-4", nil, 10, nil,
+		func(s string) { anthTok.WriteString(s) },
+		func(s string) { anthReas.WriteString(s) },
+	)
+	if !parsedAnth.Success || anthTok.String() != "anth ok" || anthReas.String() != "hmm" || parsedAnth.InputTokens != 6 || parsedAnth.OutputTokens != 2 {
+		t.Fatalf("unexpected anthropic no-event stream: %+v tok=%q reas=%q", parsedAnth, anthTok.String(), anthReas.String())
+	}
 }
 
 type realUpstreamForwarder struct {

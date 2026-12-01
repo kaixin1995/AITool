@@ -294,6 +294,11 @@ func processSSEBlock(
 	}
 
 	if strings.EqualFold(actualProto, "Anthropic") {
+		if eventName == "" {
+			if t, ok := root["type"].(string); ok {
+				eventName = t
+			}
+		}
 		processAnthropicEvent(eventName, root, start, st, onContent, onReasoning)
 		return false
 	}
