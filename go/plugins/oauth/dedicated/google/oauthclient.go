@@ -44,6 +44,14 @@ func maxInt(a, b int) int {
 	return b
 }
 
+// TokenEndpointError token 端点的业务失败（对齐 InvalidOperationException(message)；消息不含上游原文）。
+type TokenEndpointError struct {
+	StatusCode int
+	Message    string
+}
+
+func (e *TokenEndpointError) Error() string { return e.Message }
+
 // OAuthSession 授权会话（state 防 CSRF；Google 桌面客户端流程不需要 PKCE）。
 type OAuthSession struct {
 	State     string
@@ -136,7 +144,7 @@ func (c *OAuthClient) BuildAuthorizeURL(_ string, session OAuthSession) string {
 	return AuthorizeURL + "?" + strings.Join(parts, "&")
 }
 
-var refreshLocks = &oauthcore.KeyedLock{}
+var tokenRefreshLocks = &oauthcore.KeyedLock{}
 
 // ExchangeCode 用授权码交换令牌。
 func (c *OAuthClient) ExchangeCode(ctx context.Context, _ string, code string) (*TokenSet, error) {
@@ -209,7 +217,7 @@ func (c *OAuthClient) postTokenEndpoint(ctx context.Context, parameters [][2]str
 		if isRefresh && oauthcore.IsCredentialRejection(resp.StatusCode, string(body)) {
 			return nil, &oauthcore.RefreshRefusedError{StatusCode: resp.StatusCode, Reason: message}
 		}
-		return nil, errors.New(message)
+		return nil, &TokenEndpointError{StatusCode: resp.StatusCode, Message: message}
 	}
 	var root struct {
 		AccessToken  *string `json:"access_token"`
@@ -221,7 +229,7 @@ func (c *OAuthClient) postTokenEndpoint(ctx context.Context, parameters [][2]str
 		return nil, err
 	}
 	if root.AccessToken == nil || *root.AccessToken == "" {
-		return nil, errors.New("Google token endpoint response missing access_token")
+		return nil, &TokenEndpointError{StatusCode: resp.StatusCode, Message: "Google token endpoint response missing access_token"}
 	}
 	expires := 3600
 	if root.ExpiresIn != nil {

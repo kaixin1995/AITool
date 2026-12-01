@@ -563,3 +563,44 @@ func ParseDateTimeOffset(s string) (time.Time, error) {
 	}
 	return time.Time{}, errors.New("mvcbind: 无法解析 DateTimeOffset " + strconv.Quote(s))
 }
+
+// ---- 非 [ApiController] 控制器（如 GoogleAccountsApiController）----
+
+// PlainBodyResult 普通 ControllerBase 的 [FromBody] 绑定结果：没有自动 400，
+// 模型绑定失败时动作照常执行、模型为 null。
+type PlainBodyResult struct {
+	// UnsupportedMedia 请求体 Content-Type 无匹配的输入格式化器 → 415 空体（MVC 的 Consumes 行为）。
+	UnsupportedMedia bool
+	// Null 模型为 null（空体 / null / 畸形 JSON / 顶层非对象）。
+	Null bool
+}
+
+// BindPlain 读取 JSON 请求体到 dest；绑定失败不报错，仅标记 Null（dest 保持零值）。
+func BindPlain(r *http.Request, dest any) PlainBodyResult {
+	if !isJSONContentType(r) {
+		return PlainBodyResult{UnsupportedMedia: true}
+	}
+	body, err := io.ReadAll(r.Body)
+	_ = r.Body.Close()
+	if err != nil || isBlankJSON(body) {
+		return PlainBodyResult{Null: true}
+	}
+	if err := json.Unmarshal(body, dest); err != nil {
+		return PlainBodyResult{Null: true}
+	}
+	return PlainBodyResult{}
+}
+
+// WriteUnsupportedMediaTypeEmpty 415 空体。
+func WriteUnsupportedMediaTypeEmpty(w http.ResponseWriter) {
+	w.WriteHeader(http.StatusUnsupportedMediaType)
+}
+
+// ParseGuidOrEmpty Guid 参数绑定：解析失败得到 Guid.Empty（不产生模型错误）。
+func ParseGuidOrEmpty(s string) string {
+	id, ok := ParseGuid(s)
+	if !ok {
+		return "00000000-0000-0000-0000-000000000000"
+	}
+	return id
+}

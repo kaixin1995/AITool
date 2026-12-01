@@ -110,6 +110,15 @@ type RefreshRefusedError struct {
 // Error 消息原样透出（对齐 .NET OAuthRefreshRefusedException(message) 的 Message）。
 func (e *RefreshRefusedError) Error() string { return e.Reason }
 
+// CredentialLocks 各专用厂商共用的按账号凭证锁（对齐 NetworkBoundOAuthClientFactory.LockCredentialsAsync 的静态
+// KeyedAsyncLock）：实时刷新、后台续期、导入与凭证编辑持有同一把锁。
+var CredentialLocks = &KeyedLock{}
+
+// LockCredentials 按厂商 + 账号的凭证锁（账号 Id 不区分大小写）。
+func LockCredentials(ctx context.Context, provider, accountID string) (func(), error) {
+	return CredentialLocks.Acquire(ctx, provider+":"+strings.ToLower(accountID))
+}
+
 // IsCredentialRejection 对齐 .NET OAuthRefreshRefusedException.IsCredentialRejection：
 // 仅 400/401/403 且响应体 error（字符串或对象的 code）属于确定性凭据失效错误码。
 // 其余（5xx、其他错误码、非 JSON）不是凭据失效的证据，不得据此禁用账号。
