@@ -10,9 +10,10 @@ import (
 	"github.com/kaixin1995/AITool/go/internal/domain"
 )
 
-// provisionAccountColumns 供给流程用到的 CodexAccounts 列。
+// provisionAccountColumns 供给与管理端点用到的 CodexAccounts 列。
 const provisionAccountColumns = `Id, DisplayName, IsDisplayNameCustom, Email, AccountId, PlanType, AccessToken, RefreshToken, IdToken,
-	TokenExpiresAt, LastRefreshAt, LinkedSiteId, IsEnabled, RequiresReauth, DisabledByFeatureToggle, ManuallyDisabled, IsQuotaCooling, CreatedAt`
+	TokenExpiresAt, LastRefreshAt, LinkedSiteId, IsEnabled, RequiresReauth, DisabledByFeatureToggle, ManuallyDisabled, AutoDisableThreshold,
+	IsQuotaCooling, QuotaCoolingUntil, LastQuotaRawJson, LastQuotaCheckedAt, CreatedAt`
 
 // provisionSiteColumns 供给流程用到的 Sites 列。
 const provisionSiteColumns = `Id, Name, BaseUrl, EndpointPathMode, ApiKey, ProtocolType, SupportsOpenAi, SupportsAnthropic, SupportsResponses,
@@ -40,11 +41,12 @@ func loadSiteById(ctx context.Context, q dbQuerier, id string) (*domain.Site, er
 
 func scanProvisionAccount(rs rowScanner) (*domain.CodexAccount, error) {
 	a := &domain.CodexAccount{}
-	var email, accountID, plan, access, refresh, idToken sql.NullString
-	var expiresAt, lastRefresh sql.NullString
+	var email, accountID, plan, access, refresh, idToken, quotaRaw sql.NullString
+	var expiresAt, lastRefresh, coolingUntil, quotaChecked sql.NullString
+	var threshold sql.NullFloat64
 	if err := rs.Scan(&a.Id, &a.DisplayName, &a.IsDisplayNameCustom, &email, &accountID, &plan, &access, &refresh, &idToken,
 		&expiresAt, &lastRefresh, &a.LinkedSiteId, &a.IsEnabled, &a.RequiresReauth, &a.DisabledByFeatureToggle,
-		&a.ManuallyDisabled, &a.IsQuotaCooling, &a.CreatedAt); err != nil {
+		&a.ManuallyDisabled, &threshold, &a.IsQuotaCooling, &coolingUntil, &quotaRaw, &quotaChecked, &a.CreatedAt); err != nil {
 		return nil, err
 	}
 	a.Email = nullStrPtr(email)
@@ -55,6 +57,13 @@ func scanProvisionAccount(rs rowScanner) (*domain.CodexAccount, error) {
 	a.IdToken = nullStrPtr(idToken)
 	a.TokenExpiresAt = parseDbTimePtr(expiresAt)
 	a.LastRefreshAt = parseDbTimePtr(lastRefresh)
+	if threshold.Valid {
+		v := threshold.Float64
+		a.AutoDisableThreshold = &v
+	}
+	a.QuotaCoolingUntil = parseDbTimePtr(coolingUntil)
+	a.LastQuotaRawJson = nullStrPtr(quotaRaw)
+	a.LastQuotaCheckedAt = parseDbTimePtr(quotaChecked)
 	return a, nil
 }
 

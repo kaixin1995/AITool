@@ -266,6 +266,9 @@ type CredentialRefresher struct {
 	Invalidate func()
 }
 
+// ProviderKey 实现 oauthcore.RefreshProvider（凭据恢复链按厂商查找刷新器）。
+func (r *CredentialRefresher) ProviderKey() string { return "codex" }
+
 // RefreshForAccount 返回可用的 AccessToken：
 // 账号不存在/无 refresh_token → ""；令牌已被其他请求刷新 → 直接返回新令牌（不重复刷新）；
 // 刷新失败上抛错误（拒绝类为 *oauthcore.RefreshRefusedError）。

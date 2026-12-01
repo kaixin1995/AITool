@@ -184,7 +184,7 @@ func (p *Provisioner) ProvisionFromTokens(ctx context.Context, input ProvisionIn
 // input.DisplayName 会被置空（显式重新授权不改显示名）。
 func (p *Provisioner) Reauthorize(ctx context.Context, accountID string, input *ProvisionInput) (*domain.CodexAccount, error) {
 	if accountID == "" || accountID == emptyGUID || strings.TrimSpace(input.AccessToken) == "" || strings.TrimSpace(input.RefreshToken) == "" {
-		return nil, errors.New("授权凭证不完整，请重新登录。")
+		return nil, rejectedError{"授权凭证不完整，请重新登录。"}
 	}
 	input.DisplayName = nil
 	release, err := acquireProvisionGate(ctx)
@@ -202,10 +202,10 @@ func (p *Provisioner) Reauthorize(ctx context.Context, accountID string, input *
 		return nil, err
 	}
 	if current == nil {
-		return nil, errors.New("原账号已不存在，请刷新列表。")
+		return nil, rejectedError{"原账号已不存在，请刷新列表。"}
 	}
 	if !reauthorizationIdentityMatches(current, input) {
-		return nil, errors.New("登录的账号或工作空间与原账号不一致，或缺少可验证的身份信息；请使用原账号及原工作空间重新授权。")
+		return nil, rejectedError{"登录的账号或工作空间与原账号不一致，或缺少可验证的身份信息；请使用原账号及原工作空间重新授权。"}
 	}
 	operation := &netpolicy.NetworkOperationContext{
 		Account:      &netpolicy.AccountIdentity{ProviderKey: "codex", AccountID: accountID},
@@ -451,7 +451,7 @@ func (p *Provisioner) Deprovision(ctx context.Context, accountID string) error {
 			return false, err
 		}
 		if account == nil {
-			return false, errors.New("Codex account not found")
+			return false, ErrAccountNotFound
 		}
 		if p.Policies != nil {
 			if _, err := tx.ExecContext(ctx, `UPDATE AccountNetworkPolicies SET Revision=Revision WHERE 1=0`); err != nil {
@@ -501,7 +501,7 @@ func (p *Provisioner) Update(ctx context.Context, accountID string, displayName 
 		return err
 	}
 	if account == nil {
-		return fmt.Errorf("Codex account %s not found", accountID)
+		return accountNotFoundError{accountID}
 	}
 	if !isBlank(displayName) {
 		account.DisplayName = *displayName
@@ -565,7 +565,7 @@ func (p *Provisioner) BatchUpsertRemoteModels(ctx context.Context, sourceAccount
 		}
 	}
 	if source == nil {
-		return nil, fmt.Errorf("Codex account %s not found", sourceAccountID)
+		return nil, accountNotFoundError{sourceAccountID}
 	}
 	// 保留原有分组以逐项报告跳过的账号；套餐不能证明模型权限一致。
 	var groupMembers []*domain.CodexAccount
@@ -684,6 +684,21 @@ func (p *Provisioner) upsertModelMappings(ctx context.Context, siteID string, mo
 }
 
 // ---- 去重匹配 ----
+
+// ErrAccountNotFound 「不存在 / 被拒绝」哨兵：管理端点映射为 404（对齐 .NET InvalidOperationException）。
+var ErrAccountNotFound = errors.New("Codex account not found")
+
+// accountNotFoundError 带 Id 的「不存在」错误（消息对齐 .NET InvalidOperationException 文案）。
+type accountNotFoundError struct{ id string }
+
+func (e accountNotFoundError) Error() string      { return "Codex account " + e.id + " not found" }
+func (accountNotFoundError) Is(target error) bool { return target == ErrAccountNotFound }
+
+// rejectedError 流程中的其它 InvalidOperationException（消息原样透出），同样映射为 404。
+type rejectedError struct{ msg string }
+
+func (e rejectedError) Error() string      { return e.msg }
+func (rejectedError) Is(target error) bool { return target == ErrAccountNotFound }
 
 // WorkspaceRequiredError 同邮箱已有 workspace 时，缺少 workspace ID 的凭证不能安全地供给。
 type WorkspaceRequiredError struct {

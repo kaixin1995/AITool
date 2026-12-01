@@ -68,9 +68,11 @@ func ParseUsageLimitError(httpStatus int, body string, now time.Time) (coolingUn
 	return &t, true
 }
 
-// QuotaResetResult 重置结果（对齐 CodexQuotaResetResult）。
+// QuotaResetResult 重置结果（对齐 CodexQuotaResetResult(Completed, CoolingCleared, UnconfirmedStep)）。
 type QuotaResetResult struct {
-	Completed       bool
+	Completed bool
+	// CoolingCleared 冷却标记是否已确认清除（落盘超时后读库确认的结果）。
+	CoolingCleared  bool
 	UnconfirmedStep string
 }
 
@@ -146,7 +148,7 @@ func (s *CooldownService) Reset(ctx context.Context, accountID string) (QuotaRes
 		return QuotaResetResult{}, err
 	}
 	if account == nil {
-		return QuotaResetResult{}, fmt.Errorf("Codex account %s not found", accountID)
+		return QuotaResetResult{}, accountNotFoundError{accountID}
 	}
 	// 段 A：上游刷新（HTTP，随调用方取消），在账号凭证锁内。
 	if account.RefreshToken != nil && strings.TrimSpace(*account.RefreshToken) != "" {
@@ -155,6 +157,7 @@ func (s *CooldownService) Reset(ctx context.Context, accountID string) (QuotaRes
 			return QuotaResetResult{}, err
 		}
 		var tokens *TokenSet
+		var missing error
 		func() {
 			defer release()
 			current, lerr := loadCodexAccount(ctx, s.Reader, accountID)
@@ -162,11 +165,15 @@ func (s *CooldownService) Reset(ctx context.Context, accountID string) (QuotaRes
 				return
 			}
 			if current.RefreshToken == nil || strings.TrimSpace(*current.RefreshToken) == "" {
+				missing = rejectedError{"账号没有 refresh_token"}
 				return
 			}
 			account = current
 			tokens, _ = s.OAuth.RefreshToken(ctx, *current.RefreshToken) // 失败只告警，继续清冷却
 		}()
+		if missing != nil {
+			return QuotaResetResult{}, missing
+		}
 		// 段 B：落盘（独立 30s 超时，与调用方取消隔离）。
 		if tokens != nil && (tokens.AccessToken != "" || tokens.RefreshToken != "" || tokens.IDToken != "") {
 			persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), localPersistTimeout)
@@ -184,7 +191,15 @@ func (s *CooldownService) Reset(ctx context.Context, accountID string) (QuotaRes
 			}
 			if _, err := SaveCredentials(persistCtx, s.Writer, accountID, &updated, false, s.Logger); err != nil {
 				s.invalidate()
-				return QuotaResetResult{}, fmt.Errorf("刷新后的凭证落盘失败，请检查账号并重新授权: %w", err)
+				// .NET：落盘超时与失败都是 InvalidOperationException（管理端点 404），内层异常仅进日志。
+				msg := "刷新后的凭证落盘失败，请检查账号并重新授权。"
+				if errors.Is(err, context.DeadlineExceeded) {
+					msg = "刷新后的凭证落盘超时，凭证可能丢失，请检查账号并重新授权。"
+				}
+				if s.Logger != nil {
+					s.Logger.Warn("Quota reset credential persistence failed", "accountId", accountID, "error", err)
+				}
+				return QuotaResetResult{}, rejectedError{msg}
 			}
 			if !hasAccessToken && s.Logger != nil {
 				s.Logger.Warn("Quota reset persisted partial credentials without an access token", "accountId", accountID)
@@ -192,7 +207,7 @@ func (s *CooldownService) Reset(ctx context.Context, accountID string) (QuotaRes
 		}
 	}
 
-	result := QuotaResetResult{Completed: true}
+	result := QuotaResetResult{Completed: true, CoolingCleared: true}
 	step := "清除冷却标记"
 	persistTimeout := s.persistTimeout()
 	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), persistTimeout)
@@ -269,6 +284,9 @@ func (s *CooldownService) readLocalResetState(ctx context.Context, accountID, fa
 	var linkedSiteID string
 	err := s.Reader.QueryRowContext(readCtx, "SELECT IsQuotaCooling, IsEnabled, LinkedSiteId FROM CodexAccounts WHERE Id=?", accountID).
 		Scan(&cooling, &enabled, &linkedSiteID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return QuotaResetResult{UnconfirmedStep: failedStep}
+	}
 	if err != nil {
 		return QuotaResetResult{UnconfirmedStep: failedStep}
 	}
@@ -276,13 +294,13 @@ func (s *CooldownService) readLocalResetState(ctx context.Context, accountID, fa
 		return QuotaResetResult{UnconfirmedStep: "清除冷却标记"}
 	}
 	if enabled == 0 {
-		return QuotaResetResult{Completed: true}
+		return QuotaResetResult{Completed: true, CoolingCleared: true}
 	}
 	var siteEnabled int
 	if err := s.Reader.QueryRowContext(readCtx, "SELECT IsEnabled FROM Sites WHERE Id=?", linkedSiteID).Scan(&siteEnabled); err != nil || siteEnabled != 1 {
-		return QuotaResetResult{UnconfirmedStep: "恢复站点路由"}
+		return QuotaResetResult{CoolingCleared: true, UnconfirmedStep: "恢复站点路由"}
 	}
-	return QuotaResetResult{Completed: true}
+	return QuotaResetResult{Completed: true, CoolingCleared: true}
 }
 
 // RecoverDueCooling 冷却到期恢复（宿主按 CooldownRecoveryInterval 调度）。

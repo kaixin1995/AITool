@@ -279,6 +279,25 @@ func ListPeriods(ctx context.Context, db *sql.DB, accountID, windowID string) ([
 	return out, rows.Err()
 }
 
+// listRecentPeriods 最近观测的周期（管理端点：按 LastObservedAt 降序取前 limit 条）。
+func listRecentPeriods(ctx context.Context, db *sql.DB, accountID string, limit int) ([]*domain.CodexQuotaPeriod, error) {
+	rows, err := db.QueryContext(ctx, `SELECT `+periodColumns+` FROM CodexQuotaPeriods WHERE AccountId=? ORDER BY LastObservedAt DESC LIMIT ?`,
+		accountID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*domain.CodexQuotaPeriod
+	for rows.Next() {
+		p, err := scanPeriod(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
 type rowScanner interface{ Scan(dest ...any) error }
 
 func scanPeriod(rs rowScanner) (*domain.CodexQuotaPeriod, error) {
