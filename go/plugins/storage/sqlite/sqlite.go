@@ -113,7 +113,29 @@ SELECT 1, 60, 300, 1, 0, 60, 0, 1, 5, 2, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 120, 0, 0
 WHERE NOT EXISTS (SELECT 1 FROM SystemRuntimeSettings WHERE Id = 1)`); err != nil {
 		return fmt.Errorf("sqlite: 运行时设置种子失败: %w", err)
 	}
+	// 6) 清理账号表里无法解析的 LastQuotaCheckedAt 脏值（对齐 SqlSugarSetup.SanitizeAccountQuotaTimestamps）
+	b.sanitizeAccountQuotaTimestamps(ctx)
 	return nil
+}
+
+// sanitizeAccountQuotaTimestamps 对齐 SanitizeAccountQuotaTimestamps：该列为 DateTimeOffset?，SQLite 以本地时钟文本存储；
+// 历史数据一旦混入无法解析的文本，实体绑定会整表抛「XX绑定到XXAccount失败」，额度巡检无法列出该类任何账号。
+// 用 datetime() 可解析性判定：正常值与带 offset 的历史格式保留，仅清掉确实无法解析的行；置 NULL 无副作用
+// （只影响巡检排序优先级，下一轮额度查询会重新写入）。失败只告警，不阻断启动。
+func (b *Backend) sanitizeAccountQuotaTimestamps(ctx context.Context) {
+	for _, table := range []string{"GoogleAccounts", "CodexAccounts", "KimiAccounts"} {
+		res, err := b.writer.ExecContext(ctx, "UPDATE "+table+" SET LastQuotaCheckedAt = NULL "+
+			"WHERE LastQuotaCheckedAt IS NOT NULL AND LastQuotaCheckedAt != '' AND datetime(LastQuotaCheckedAt) IS NULL")
+		if err != nil {
+			if b.logger != nil {
+				b.logger.Warn("清理 LastQuotaCheckedAt 脏值失败", "table", table, "error", err)
+			}
+			continue
+		}
+		if n, _ := res.RowsAffected(); n > 0 && b.logger != nil {
+			b.logger.Warn("已清理无效的 LastQuotaCheckedAt 值", "count", n, "table", table)
+		}
+	}
 }
 
 // ensureColumns 老库增量补列：对每张表做 pragma_table_info 差集 ALTER ADD COLUMN。

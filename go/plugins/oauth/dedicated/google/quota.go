@@ -453,6 +453,10 @@ func (s *QuotaService) postInternal(ctx context.Context, url, accessToken, paylo
 }
 
 func credentialSnapshot(account *domain.GoogleAccount) *oauthcore.CredentialSnapshot {
+	var lastRefreshKey *string
+	if account.LastRefreshAt != nil {
+		lastRefreshKey = strPtr(domain.FormatDbTime(account.LastRefreshAt.Time))
+	}
 	return oauthcore.NewCredentialSnapshot(ProviderKey, account.Id, account.LinkedSiteId, deref(account.AccessToken), account.RefreshToken,
-		dbTimePtr(account.LastRefreshAt), nil)
+		dbTimePtr(account.LastRefreshAt), lastRefreshKey)
 }

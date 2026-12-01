@@ -8,6 +8,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strconv"
 	"strings"
@@ -864,21 +865,26 @@ func scanAccount(rs rowScanner) (*domain.GoogleAccount, error) {
 	a.DisabledByUpstream = upstream.String == "1"
 	a.IsQuotaCooling = cooling.String == "1"
 	a.LastQuotaRawJson = nullStrPtr(raw)
+	// 可空时间列：脏值（历史数据 / 手工编辑）按列名报绑定错误（对齐 .NET「XX绑定到GoogleAccount失败」）。
 	for _, pair := range []struct {
-		src sql.NullString
-		dst **domain.DbTime
-	}{{expires, &a.TokenExpiresAt}, {last, &a.LastRefreshAt}, {coolingUntil, &a.QuotaCoolingUntil}, {checked, &a.LastQuotaCheckedAt}} {
+		name string
+		src  sql.NullString
+		dst  **domain.DbTime
+	}{
+		{"TokenExpiresAt", expires, &a.TokenExpiresAt}, {"LastRefreshAt", last, &a.LastRefreshAt},
+		{"QuotaCoolingUntil", coolingUntil, &a.QuotaCoolingUntil}, {"LastQuotaCheckedAt", checked, &a.LastQuotaCheckedAt},
+	} {
 		var src any
 		if pair.src.Valid {
 			src = pair.src.String
 		}
 		if err := domain.ScanNullableDbTime(pair.dst, src); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("%s绑定到GoogleAccount失败: %w", pair.name, err)
 		}
 	}
 	createdDb, err := domain.ParseDbStoredText(created.String)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("CreatedAt绑定到GoogleAccount失败: %w", err)
 	}
 	a.CreatedAt = createdDb
 	return &a, nil

@@ -77,7 +77,8 @@ func (r *CredentialRefresher) RefreshForAccount(ctx context.Context, accountID, 
 	if account == nil || isBlankPtr(account.RefreshToken) {
 		return "", nil
 	}
-	if deref(account.AccessToken) == staleAccessToken {
+	// 令牌已被其他请求刷新 → 直接复用新令牌，避免重复轮换。
+	if deref(account.AccessToken) != staleAccessToken {
 		return deref(account.AccessToken), nil
 	}
 	return r.refreshCore(ctx, account.LinkedSiteId, staleAccessToken, accountID)
@@ -98,6 +99,7 @@ func (r *CredentialRefresher) RefreshAccountSnapshot(ctx context.Context, accoun
 		return nil, nil
 	}
 	if deref(account.AccessToken) == staleAccessToken {
+		// 仍是指纹里的旧令牌才刷新；已轮换则直接返回最新快照。
 		refreshed, err := r.refreshCore(ctx, account.LinkedSiteId, staleAccessToken, accountID)
 		if err != nil || isBlank(refreshed) {
 			return nil, err
