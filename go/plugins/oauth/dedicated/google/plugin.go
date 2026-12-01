@@ -43,6 +43,8 @@ type PluginDeps struct {
 	Network netpolicy.BoundClientFactory
 	// Operations 登录 / 导入的操作级网络上下文构造方；同时实现 PolicyStore 时供给器用它落 / 校验网络策略。
 	Operations netpolicy.OperationPreparer
+	// StateWriter 配额启停与复查排程写入器（nil = 按库默认构造）。
+	StateWriter *oauthcore.StateWriter
 	// Cache 配置变更后的缓存失效（可空）。
 	Cache  CacheInvalidator
 	Logger *slog.Logger
@@ -158,7 +160,10 @@ func (p *Plugin) build() *services {
 	}
 	client := func(timeout time.Duration) *http.Client { return &http.Client{Transport: transport, Timeout: timeout} }
 	invalidator := &oauthcore.InvalidationService{Writer: d.Writer}
-	state := oauthcore.NewStateWriter(d.Writer, d.Reader)
+	state := d.StateWriter
+	if state == nil {
+		state = oauthcore.NewStateWriter(d.Writer, d.Reader)
+	}
 	oauth := NewOAuthClient(client(30*time.Second), d.Profiles)
 	models := &ModelFetcher{HTTP: client(30 * time.Second), Profiles: d.Profiles}
 	refresher := &CredentialRefresher{Writer: d.Writer, Reader: d.Reader, OAuth: oauth, Cache: d.Cache, Logger: logger, Now: p.now()}

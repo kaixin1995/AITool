@@ -200,7 +200,7 @@ func main() {
 			defer cancel()
 			for _, plugin := range []interface {
 				ApplyFeatureToggle(ctx context.Context, enabled bool) error
-			}{codexPlugin, googlePlugin, kimiPlugin, xaiPlugin} {
+			}{codexPlugin, googlePlugin, kimiPlugin, xaiPlugin, gwWiring.devicePlugin} {
 				if err := plugin.ApplyFeatureToggle(ctx, enabled); err != nil {
 					logger.Error("开关同步: OAuth 总开关 → 账号启停失败", "enabled", enabled, "error", err)
 				}
@@ -211,6 +211,8 @@ func main() {
 	// G3.6：OpenAI 入站 + 代理组件（熔断/并发/转发/遥测）
 	telemetry := coreproxy.NewUsageLogWriter(backend.Writer(), logger)
 	defer telemetry.Close()
+	gwWiring.attachTelemetry(telemetry)
+	gwWiring.buildInspection(codexPlugin, googlePlugin, kimiPlugin, xaiPlugin)
 	inboundDeps := gwWiring.wireInboundDeps(inbound.Deps{Cache: metaCache, Circuits: circuits,
 		Concurrency: limiter, Forwarder: forwarder, Telemetry: telemetry},
 		codexPlugin, googlePlugin, kimiPlugin, xaiPlugin)

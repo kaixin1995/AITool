@@ -216,6 +216,28 @@ func (s *CircuitStore) TryRunQuotaRecovery(token QuotaRestReleaseToken, recovery
 	return true
 }
 
+// ClearQuotaRest 释放指定站点在 captured version 之前创建的配额 Rest（版本推进后作废）。
+func (s *CircuitStore) ClearQuotaRest(token QuotaRestReleaseToken) bool {
+	if token.SiteID == "" {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.quotaVersion[token.SiteID] > token.Version {
+		return false
+	}
+	owner := restOwner{kind: RestQuota, siteID: token.SiteID}
+	for k, rests := range s.rests {
+		if e, ok := rests[owner]; ok && e.version <= token.Version {
+			delete(rests, owner)
+			if len(rests) == 0 {
+				delete(s.rests, k)
+			}
+		}
+	}
+	return true
+}
+
 // Snapshot 面板观测（熔断+冷却全量）。
 type SnapshotEntry struct {
 	Key          [16]byte

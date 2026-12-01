@@ -279,7 +279,7 @@ func (p *CandidatePolicy) OnAccountQuotaRecovered(token QuotaRestReleaseToken) {
 	delete(p.resetCache, token.SiteID)
 	p.mu.Unlock()
 	if p.Circuits != nil {
-		p.Circuits.TryRunQuotaRecovery(token, func() {})
+		p.Circuits.ClearQuotaRest(token)
 	}
 }
 

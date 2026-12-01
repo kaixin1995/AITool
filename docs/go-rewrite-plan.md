@@ -512,20 +512,20 @@ go/
 
 > **阶段目标**：补齐全部 8 类 / 12 个设备码厂商插件、生成式号池插件与跨全部 OAuth 插件的统一巡检调度插件。
 
-- [ ] **G7.1 通用设备 OAuth 托管与管理接口插件（`plugins/oauth/device/host`）**
+- [x] **G7.1 通用设备 OAuth 托管与管理接口插件（`plugins/oauth/device/host`）**
   - 对照：`DeviceOAuthServices.Core.cs`（1,249 行）、`DeviceOAuthQuotaService.cs`、`DeviceOAuthAccountsApiController.cs`。
   - 自动发现全部已注册的设备 OAuth 厂商插件，统一承载 `/api/admin/device-oauth/*`、登录会话池、隐藏站点头同步与后台定时续期。
   - **DoD**：复刻 8 个 `DeviceOAuth*Tests` 测试集。
-- [ ] **G7.2 8 个设备厂商插件分批实现（`plugins/oauth/device/vendors/`）**
+- [x] **G7.2 8 个设备厂商插件分批实现（`plugins/oauth/device/vendors/`）**
   - **批次 A**：`workbuddy`（`workbuddy-cn`/`workbuddy-global`，`wb_credits`/`wb_extra`/`wb_total` 三进度条且排除自动禁用）、`claude`、`copilot`。
   - **批次 B**：`kiro`、`trae`（`trae-cn`/`trae-global`，标准库 `crypto/ecdsa` + `elliptic.P256()` DeviceProof）。
   - **批次 C**：`minimax`、`qoder`、`zcode`。
   - **DoD**：复刻 `WorkBuddyVendorTests`、`WorkBuddyModelWhitelistTests`、`KiroTraeVendorTests`、`ZCodeDeepChainTests`、`DeviceVendorModelFetchTests` 等全部厂商测试集。
-- [ ] **G7.3 生成式号池插件（`plugins/pools`）**
+- [x] **G7.3 生成式号池插件（`plugins/pools`）**
   - 对照：`AccountPoolSyncService.cs`、`AccountPoolReconciliationService.cs`、`AccountPoolsApiController.cs`。
   - 订阅 `EventBus` 账号变更自动对账、扇出托管路由、保护手工路由不覆写并返回 `SkippedModels`、`ClaimLegacyEntry`。
   - **DoD**：复刻 `AccountPoolsApiTests`、`AccountPoolSyncTests`、`AccountPoolForwardE2eTests`、`PoolQueueEditingTests`。
-- [ ] **G7.4 统一额度巡检与随机复查调度插件（`plugins/oauth/core/inspection`）**
+- [x] **G7.4 统一额度巡检与随机复查调度插件（`plugins/oauth/core/inspection`）**
   - 对照：`AccountQuotaInspectionService.cs`、`QuotaRecheckScheduleStore.cs`、`QuotaCachePolicy.cs`。
   - 遍历 `ExtensionRegistry` 中所有活跃 `OAuthQuotaProvider` 插件执行每 10s 调度、40–60 分钟持久化随机复查、8% 滞回恢复、已达阈值窗口最早重置唤醒边界。
   - **DoD**：复刻 `AccountQuotaInspectionTests`、`AccountQuotaInspectionScheduleTests`、`QuotaRecheckScheduleStoreTests`、`ProviderQuotaRecoveryTests`、`QuotaRecoveryRouteRestTests`、`ProxyForwardAutoDisableTests`。

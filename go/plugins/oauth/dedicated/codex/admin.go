@@ -56,6 +56,14 @@ const (
 	clrNullableGuid = "System.Nullable`1[System.Guid]"
 )
 
+// InspectionHandler 账号额度巡检 HTTP 处理器接口（Phase 7 巡检插件注入）。
+type InspectionHandler interface {
+	Run(w http.ResponseWriter, r *http.Request)
+	Status(w http.ResponseWriter, r *http.Request)
+	LastRun(w http.ResponseWriter, r *http.Request)
+	Logs(w http.ResponseWriter, r *http.Request)
+}
+
 // AdminDeps 管理端点依赖。
 type AdminDeps struct {
 	Writer *sql.DB
@@ -83,8 +91,10 @@ type AdminDeps struct {
 	FeatureEnabled func(ctx context.Context) (bool, error)
 	// InspectionEnabled 账号额度巡检开关（Phase 7 巡检插件接入后生效）。
 	InspectionEnabled func(ctx context.Context) (bool, error)
-	Now               func() time.Time
-	Logger            *slog.Logger
+	// Inspection 巡检端点处理器（nil → 501）。
+	Inspection InspectionHandler
+	Now        func() time.Time
+	Logger     *slog.Logger
 }
 
 // AdminAPI Codex OAuth 账号管理端点。
@@ -137,10 +147,10 @@ func (a *AdminAPI) Mount(r chi.Router) {
 	r.Get("/accounts/"+guidRoute+"/quota-usage", a.quotaUsage)
 	// 巡检（Phase 7 统一巡检调度插件）
 	r.Route("/inspection", func(sr chi.Router) {
-		sr.Post("/run", a.inspection)
-		sr.Get("/status", a.inspection)
-		sr.Get("/last-run", a.inspection)
-		sr.Get("/logs", a.inspection)
+		sr.Post("/run", a.dispatchInspection(func(h InspectionHandler, w http.ResponseWriter, r *http.Request) { h.Run(w, r) }))
+		sr.Get("/status", a.dispatchInspection(func(h InspectionHandler, w http.ResponseWriter, r *http.Request) { h.Status(w, r) }))
+		sr.Get("/last-run", a.dispatchInspection(func(h InspectionHandler, w http.ResponseWriter, r *http.Request) { h.LastRun(w, r) }))
+		sr.Get("/logs", a.dispatchInspection(func(h InspectionHandler, w http.ResponseWriter, r *http.Request) { h.Logs(w, r) }))
 	})
 }
 
@@ -162,24 +172,29 @@ func (a *AdminAPI) featureOn(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
-// inspection 巡检端点：AccountInspectionToggleAttribute（OAuth 功能或巡检开关关闭 → 404）。
-func (a *AdminAPI) inspection(w http.ResponseWriter, r *http.Request) {
-	if !a.featureOn(w, r) {
-		return
-	}
-	if a.d.InspectionEnabled != nil {
-		enabled, err := a.d.InspectionEnabled(r.Context())
-		if err != nil {
-			a.internalError(w, err)
+// dispatchInspection 巡检端点：AccountInspectionToggleAttribute（OAuth 功能或巡检开关关闭 → 404）。
+func (a *AdminAPI) dispatchInspection(fn func(InspectionHandler, http.ResponseWriter, *http.Request)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !a.featureOn(w, r) {
 			return
 		}
-		if !enabled {
-			notFoundMessage(w, "账号额度巡检未启用")
+		if a.d.InspectionEnabled != nil {
+			enabled, err := a.d.InspectionEnabled(r.Context())
+			if err != nil {
+				a.internalError(w, err)
+				return
+			}
+			if !enabled {
+				notFoundMessage(w, "账号额度巡检未启用")
+				return
+			}
+		}
+		if a.d.Inspection == nil {
+			mvcbind.WriteJSON(w, http.StatusNotImplemented, mvcbind.JSONContentType, bareMessage{"账号额度巡检尚未实现（Phase 7）"})
 			return
 		}
+		fn(a.d.Inspection, w, r)
 	}
-	// 巡检服务在 Phase 7（统一巡检调度插件）接入；在此之前明确告知未实现。
-	mvcbind.WriteJSON(w, http.StatusNotImplemented, mvcbind.JSONContentType, bareMessage{"账号额度巡检尚未实现（Phase 7）"})
 }
 
 // ---- 响应辅助 ----

@@ -331,3 +331,15 @@ func (a *HeaderProfilesAdapter) GetActiveHeaders(key string) (map[string]string,
 	}
 	return nil, false
 }
+
+// GetByKey 实现 vendors.HeaderProfileLookup 按 Key 查询单个桌面/CLI 请求头档案。
+func (a *HeaderProfilesAdapter) GetByKey(key string) (headerprofile.Profile, bool) {
+	if a == nil || a.Catalog == nil || strings.TrimSpace(key) == "" {
+		return headerprofile.Profile{}, false
+	}
+	p, err := a.Catalog.GetByKey(key)
+	if err != nil || p == nil {
+		return headerprofile.Profile{}, false
+	}
+	return *p, true
+}

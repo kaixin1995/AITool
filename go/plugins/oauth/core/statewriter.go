@@ -90,6 +90,13 @@ func NewStateWriter(writer, reader *sql.DB) *StateWriter {
 	return &StateWriter{Writer: writer, Reader: reader, Now: time.Now}
 }
 
+// txLeaseValidator 可选扩展：复用 StateWriter 已持有的单写连接完成租约校验，避免 MaxOpenConns(1) 池自死锁。
+type txLeaseValidator interface {
+	ValidateLeaseOn(ctx context.Context, q interface {
+		QueryRowContext(context.Context, string, ...any) *sql.Row
+	}, providerKey, accountID, leaseToken string) (bool, error)
+}
+
 // Change 配额启用/禁用（租约校验 + 资格条件写 + 关联站点同步 + 禁用后排程）。
 func (w *StateWriter) Change(ctx context.Context, providerKey, accountID string, enabled bool, leaseToken string) (bool, error) {
 	cfg, ok := providerConfigs[providerKey]
@@ -100,23 +107,38 @@ func (w *StateWriter) Change(ctx context.Context, providerKey, accountID string,
 	if err != nil {
 		return false, err
 	}
-	defer conn.Close()
-	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
-		return false, err
-	}
 	committed := false
+	closed := false
+	closeConn := func() {
+		if !closed {
+			closed = true
+			_ = conn.Close()
+		}
+	}
 	defer func() {
 		if !committed {
 			_, _ = conn.ExecContext(context.WithoutCancel(ctx), "ROLLBACK")
 		}
+		closeConn()
 	}()
+	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		return false, err
+	}
 
 	// 首语句条件写（租约校验在写锁内完成，避免等待致截止期过期）。
 	if leaseToken != "" {
 		if w.Lease == nil {
 			return false, errors.New("租约校验器未装配")
 		}
-		valid, verr := w.Lease.ValidateLease(ctx, providerKey, accountID, leaseToken)
+		var (
+			valid bool
+			verr  error
+		)
+		if tv, ok := w.Lease.(txLeaseValidator); ok {
+			valid, verr = tv.ValidateLeaseOn(ctx, conn, providerKey, accountID, leaseToken)
+		} else {
+			valid, verr = w.Lease.ValidateLease(ctx, providerKey, accountID, leaseToken)
+		}
 		if verr != nil {
 			return false, verr
 		}
@@ -162,6 +184,8 @@ func (w *StateWriter) Change(ctx context.Context, providerKey, accountID string,
 		return false, err
 	}
 	committed = true
+	// 归还单写连接后再回调外部租约排程，避免单连接池（SetMaxOpenConns(1)）自死锁。
+	closeConn()
 
 	// 禁用已提交：调用方取消不得丢弃排程事件；排程写失败由协调器对账修复。
 	if !enabled && w.Lease != nil {
@@ -172,10 +196,12 @@ func (w *StateWriter) Change(ctx context.Context, providerKey, accountID string,
 		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
 		defer cancel()
 		var lastSuccess *time.Time
-		var last sql.NullTime
-		if lerr := w.Reader.QueryRowContext(sctx, fmt.Sprintf("SELECT LastQuotaCheckedAt FROM %s WHERE Id=?", cfg.table), accountID).Scan(&last); lerr == nil && last.Valid {
-			t := last.Time
-			lastSuccess = &t
+		var lastStr sql.NullString
+		if lerr := w.Reader.QueryRowContext(sctx, fmt.Sprintf("SELECT LastQuotaCheckedAt FROM %s WHERE Id=?", cfg.table), accountID).Scan(&lastStr); lerr == nil && lastStr.Valid {
+			if dt, perr := domain.ParseDbTime(lastStr.String); perr == nil && !dt.Time.IsZero() {
+				t := dt.Time
+				lastSuccess = &t
+			}
 		}
 		if serr := w.Lease.EnsureScheduled(sctx, providerKey, accountID, lastSuccess); serr != nil {
 			// 不作为配额结果失败：对账会重试。
@@ -195,16 +221,23 @@ func (w *StateWriter) Enable(ctx context.Context, providerKey, accountID string,
 	if err != nil {
 		return false, err
 	}
-	defer conn.Close()
-	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
-		return false, err
-	}
 	committed := false
+	closed := false
+	closeConn := func() {
+		if !closed {
+			closed = true
+			_ = conn.Close()
+		}
+	}
 	defer func() {
 		if !committed {
 			_, _ = conn.ExecContext(context.WithoutCancel(ctx), "ROLLBACK")
 		}
+		closeConn()
 	}()
+	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		return false, err
+	}
 
 	eligibility := cfg.enableEligibility
 	setClause := "IsEnabled=1"

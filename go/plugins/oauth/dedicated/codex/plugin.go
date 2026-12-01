@@ -49,6 +49,10 @@ type PluginDeps struct {
 	Network netpolicy.BoundClientFactory
 	// Operations 登录 / 导入的操作级网络上下文构造方；同时实现 PolicyStore 时供给器用它落网络策略。
 	Operations netpolicy.OperationPreparer
+	// StateWriter 配额启停与复查排程写入器（nil = 按库默认构造）。
+	StateWriter *oauthcore.StateWriter
+	// Inspection 巡检端点处理器（nil = /inspection/* 返回 501）。
+	Inspection InspectionHandler
 	// Cache 配置变更后的缓存失效（可空）。
 	Cache  oauthcore.CacheInvalidator
 	Logger *slog.Logger
@@ -200,7 +204,10 @@ func (p *Plugin) build() *services {
 	// ICodexModelFetcher：30s。
 	models := NewModelFetcher(client(30*time.Second), versions)
 	invalidator := &oauthcore.InvalidationService{Writer: d.Writer}
-	state := oauthcore.NewStateWriter(d.Writer, d.Reader)
+	state := d.StateWriter
+	if state == nil {
+		state = oauthcore.NewStateWriter(d.Writer, d.Reader)
+	}
 	refresher := &CredentialRefresher{Writer: d.Writer, Reader: d.Reader, OAuth: oauth, Now: p.now(), Invalidate: invalidate}
 	renewal := NewTokenRefresher(d.Writer, d.Reader, oauth, logger)
 	renewal.Now, renewal.Invalidate = p.now(), invalidate
@@ -224,6 +231,7 @@ func (p *Plugin) build() *services {
 		Pricing: d.Pricing, Cache: d.Cache, Network: d.Network, Operations: d.Operations,
 		FeatureEnabled:    p.settingEnabled("CodexFeaturesEnabled"),
 		InspectionEnabled: p.settingEnabled("CodexInspectionEnabled"),
+		Inspection:        d.Inspection,
 		Now:               p.now(), Logger: logger,
 	})
 	return &services{oauth: oauth, models: models, refresher: refresher, renewal: renewal, quota: quota, cooldown: cooldown,

@@ -26,6 +26,7 @@ type PluginDeps struct {
 	HTTP           *http.Client
 	Operations     netpolicy.OperationPreparer
 	NetworkFactory netpolicy.BoundClientFactory
+	StateWriter    *oauthcore.StateWriter
 	Cache          CacheInvalidator
 	Logger         *slog.Logger
 	Now            func() time.Time
@@ -76,6 +77,9 @@ func NewPlugin(d PluginDeps) *Plugin {
 	quota := NewQuotaService(d.Writer, d.Reader, d.Logger)
 	quota.HTTP = httpClient
 	quota.Now = d.Now
+	if d.StateWriter != nil {
+		quota.stateWriter = d.StateWriter
+	}
 	quota.Invalidate = func() {
 		if d.Cache != nil {
 			d.Cache.InvalidateRouteTargets()

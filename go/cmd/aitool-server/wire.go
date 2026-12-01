@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"log/slog"
+	"net/http"
 	"path/filepath"
 	"strings"
 
@@ -10,16 +11,20 @@ import (
 	"github.com/kaixin1995/AITool/go/internal/headerprofile"
 	"github.com/kaixin1995/AITool/go/internal/kernel"
 	"github.com/kaixin1995/AITool/go/internal/metadata"
+	"github.com/kaixin1995/AITool/go/internal/netpolicy"
 	"github.com/kaixin1995/AITool/go/internal/proxywiring"
 	admincore "github.com/kaixin1995/AITool/go/plugins/admin/core"
 	"github.com/kaixin1995/AITool/go/plugins/guards/session_isolation"
 	"github.com/kaixin1995/AITool/go/plugins/guards/upstream_reference"
 	"github.com/kaixin1995/AITool/go/plugins/network/egress"
 	oauthcore "github.com/kaixin1995/AITool/go/plugins/oauth/core"
+	"github.com/kaixin1995/AITool/go/plugins/oauth/core/inspection"
 	"github.com/kaixin1995/AITool/go/plugins/oauth/dedicated/codex"
 	"github.com/kaixin1995/AITool/go/plugins/oauth/dedicated/google"
 	"github.com/kaixin1995/AITool/go/plugins/oauth/dedicated/kimi"
 	"github.com/kaixin1995/AITool/go/plugins/oauth/dedicated/xai"
+	devicehost "github.com/kaixin1995/AITool/go/plugins/oauth/device/host"
+	"github.com/kaixin1995/AITool/go/plugins/pools"
 	"github.com/kaixin1995/AITool/go/plugins/protocols/composite"
 	"github.com/kaixin1995/AITool/go/plugins/protocols/workbuddy"
 	coreproxy "github.com/kaixin1995/AITool/go/plugins/proxy/core"
@@ -27,21 +32,30 @@ import (
 	"github.com/kaixin1995/AITool/go/plugins/storage/sqlite"
 )
 
-// gatewayWiring 封装 Milestone 2+ 跨插件基础设施与宿主适配器装配（G3.x~G6.x）。
+// gatewayWiring 封装 Milestone 2+ 跨插件基础设施与宿主适配器装配（G3.x~G7.x）。
 type gatewayWiring struct {
-	egressPlugin  *egress.Plugin
-	egressAdapter *proxywiring.EgressAdapter
-	headerCatalog *headerprofile.Catalog
-	headerAdapter *proxywiring.HeaderProfilesAdapter
-	sessionSvc    *session_isolation.Service
-	sessionAdapt  *proxywiring.SessionAdapter
-	refGuard      *upstream_reference.Guard
-	refAdapt      *proxywiring.ReferenceAdapter
-	backend       *sqlite.Backend
-	metaCache     *metadata.Cache
-	circuits      *coreproxy.CircuitStore
-	policy        *coreproxy.CandidatePolicy
-	logger        *slog.Logger
+	egressPlugin      *egress.Plugin
+	egressAdapter     *proxywiring.EgressAdapter
+	headerCatalog     *headerprofile.Catalog
+	headerAdapter     *proxywiring.HeaderProfilesAdapter
+	sessionSvc        *session_isolation.Service
+	sessionAdapt      *proxywiring.SessionAdapter
+	refGuard          *upstream_reference.Guard
+	refAdapt          *proxywiring.ReferenceAdapter
+	backend           *sqlite.Backend
+	metaCache         *metadata.Cache
+	circuits          *coreproxy.CircuitStore
+	policy            *coreproxy.CandidatePolicy
+	scheduleStore     *inspection.RecheckScheduleStore
+	stateWriter       *oauthcore.StateWriter
+	invalidator       *oauthcore.InvalidationService
+	cacheAdapter      *proxywiring.CacheInvalidatorAdapter
+	usageTracker      *inspection.SiteUsageTracker
+	devicePlugin      *devicehost.Plugin
+	poolsPlugin       *pools.Plugin
+	inspectionHandler inspection.HTTPHandler
+	inspectionPlugin  *inspection.Plugin
+	logger            *slog.Logger
 }
 
 func newGatewayWiring(
@@ -101,11 +115,55 @@ func newGatewayWiring(
 		}
 	}
 
+	headerAdapter := &proxywiring.HeaderProfilesAdapter{Catalog: catalog}
+	scheduleStore := inspection.NewRecheckScheduleStore(backend.Writer(), backend.Reader(), nil)
+	stateWriter := oauthcore.NewStateWriter(backend.Writer(), backend.Reader())
+	stateWriter.Lease = scheduleStore
+	invalidator := &oauthcore.InvalidationService{
+		Writer:          backend.Writer(),
+		InvalidateCache: metaCache.Invalidate,
+	}
+	cacheAdapter := &proxywiring.CacheInvalidatorAdapter{Cache: metaCache}
+	usageTracker := inspection.NewSiteUsageTracker()
+	featureEnabled := func(fctx context.Context) (bool, error) {
+		return proxywiring.LoadOAuthFeaturesEnabled(fctx, backend.Reader())
+	}
+	devPlugin := devicehost.NewPlugin(devicehost.PluginDeps{
+		Writer:         backend.Writer(),
+		Reader:         backend.Reader(),
+		HTTPClient:     http.DefaultClient,
+		Profiles:       headerAdapter,
+		Policies:       egPlugin.Store(),
+		Operations:     egPlugin.Store(),
+		NetworkFactory: egPlugin.Factory(),
+		ResolveOp: func(rctx context.Context, op netpolicy.NetworkOperationContext) error {
+			_, rerr := egPlugin.Store().Resolve(rctx, op)
+			return rerr
+		},
+		ResolveAccount: func(rctx context.Context, acct netpolicy.AccountIdentity) error {
+			_, rerr := egPlugin.Store().ResolveForAccount(rctx, acct)
+			return rerr
+		},
+		StateWriter:    stateWriter,
+		Invalidator:    invalidator,
+		Cache:          cacheAdapter,
+		FeatureEnabled: featureEnabled,
+		Logger:         logger,
+	})
+	poolsPlugin := pools.NewPlugin(pools.PluginDeps{
+		Writer:         backend.Writer(),
+		Reader:         backend.Reader(),
+		Cache:          cacheAdapter,
+		DeviceVendors:  proxywiring.DeviceVendorsForPools(devPlugin),
+		FeatureEnabled: featureEnabled,
+		Logger:         logger,
+	})
+
 	return &gatewayWiring{
 		egressPlugin:  egPlugin,
 		egressAdapter: egAdapter,
 		headerCatalog: catalog,
-		headerAdapter: &proxywiring.HeaderProfilesAdapter{Catalog: catalog},
+		headerAdapter: headerAdapter,
 		sessionSvc:    sessionSvc,
 		sessionAdapt:  &proxywiring.SessionAdapter{Service: sessionSvc},
 		refGuard:      upstream_reference.NewGuard(ownerStore),
@@ -114,6 +172,13 @@ func newGatewayWiring(
 		metaCache:     metaCache,
 		circuits:      circuits,
 		policy:        coreproxy.NewCandidatePolicy(backend.Reader(), circuits, coreproxy.NewSessionAffinity()),
+		scheduleStore: scheduleStore,
+		stateWriter:   stateWriter,
+		invalidator:   invalidator,
+		cacheAdapter:  cacheAdapter,
+		usageTracker:  usageTracker,
+		devicePlugin:  devPlugin,
+		poolsPlugin:   poolsPlugin,
 		logger:        logger,
 	}, nil
 }
@@ -122,6 +187,8 @@ func (w *gatewayWiring) wireCodexDeps(d codex.PluginDeps) codex.PluginDeps {
 	d.Operations = w.egressPlugin.Store()
 	d.Network = w.egressPlugin.Factory()
 	d.Versions = &codex.ClientVersionResolver{Profiles: w.headerCatalog}
+	d.StateWriter = w.stateWriter
+	d.Inspection = &w.inspectionHandler
 	return d
 }
 
@@ -129,19 +196,61 @@ func (w *gatewayWiring) wireGoogleDeps(d google.PluginDeps) google.PluginDeps {
 	d.Operations = w.egressPlugin.Store()
 	d.Network = w.egressPlugin.Factory()
 	d.Profiles = w.headerCatalog
+	d.StateWriter = w.stateWriter
 	return d
 }
 
 func (w *gatewayWiring) wireKimiDeps(d kimi.PluginDeps) kimi.PluginDeps {
 	d.Operations = w.egressPlugin.Store()
 	d.NetworkFactory = w.egressPlugin.Factory()
+	d.StateWriter = w.stateWriter
 	return d
 }
 
 func (w *gatewayWiring) wireXaiDeps(d xai.PluginDeps) xai.PluginDeps {
 	d.Operations = w.egressPlugin.Store()
 	d.NetworkFactory = w.egressPlugin.Factory()
+	d.StateWriter = w.stateWriter
 	return d
+}
+
+func (w *gatewayWiring) attachTelemetry(t *coreproxy.UsageLogWriter) {
+	if t != nil && w.usageTracker != nil {
+		t.SetSiteUsageHook(w.usageTracker.Record)
+	}
+}
+
+func (w *gatewayWiring) buildInspection(
+	codexP *codex.Plugin,
+	googleP *google.Plugin,
+	kimiP *kimi.Plugin,
+	xaiP *xai.Plugin,
+) {
+	providers := proxywiring.BuildQuotaProviders(
+		w.backend.Reader(),
+		w.stateWriter,
+		w.metaCache,
+		codexP.Quota(),
+		googleP.Quota(),
+		kimiP.Quota(),
+		xaiP.Quota(),
+		w.devicePlugin.Quota(),
+	)
+	svc := inspection.NewService(
+		providers,
+		w.scheduleStore,
+		w.usageTracker,
+		&proxywiring.RoutePolicyAdapter{Policy: w.policy},
+		func(ctx context.Context) (inspection.InspectionSettings, error) {
+			return proxywiring.LoadInspectionSettings(ctx, w.backend.Reader())
+		},
+		w.logger,
+	)
+	w.inspectionHandler.Svc = svc
+	w.inspectionPlugin = inspection.NewPlugin(inspection.PluginDeps{
+		Service: svc,
+		Logger:  w.logger,
+	})
 }
 
 func (w *gatewayWiring) wireAdminDeps(d admincore.Deps) admincore.Deps {
@@ -168,15 +277,13 @@ func (w *gatewayWiring) wireInboundDeps(
 			Reader:     w.backend.Reader(),
 			DeviceLock: oauthcore.CredentialLocks,
 		},
-		Invalidator: &oauthcore.InvalidationService{
-			Writer:          w.backend.Writer(),
-			InvalidateCache: w.metaCache.Invalidate,
-		},
+		Invalidator: w.invalidator,
 		Refreshers: map[string]oauthcore.RefreshProvider{
-			"codex":  codexP.Refresher(),
-			"google": googleP.Refresher(),
-			"kimi":   kimiP.Refresher(),
-			"xai":    xaiP.Refresher(),
+			"codex":                   codexP.Refresher(),
+			"google":                  googleP.Refresher(),
+			"kimi":                    kimiP.Refresher(),
+			"xai":                     xaiP.Refresher(),
+			devicehost.ProviderKey:    w.devicePlugin.Refresher(),
 		},
 		GoogleDisabler: googleP.Refresher().Disable,
 	}
@@ -186,6 +293,17 @@ func (w *gatewayWiring) wireInboundDeps(
 func (w *gatewayWiring) registerExtendedPlugins(k *kernel.Kernel, inDeps inbound.Deps) error {
 	if err := k.Register(w.egressPlugin); err != nil {
 		return err
+	}
+	if err := k.Register(w.devicePlugin); err != nil {
+		return err
+	}
+	if err := k.Register(w.poolsPlugin); err != nil {
+		return err
+	}
+	if w.inspectionPlugin != nil {
+		if err := k.Register(w.inspectionPlugin); err != nil {
+			return err
+		}
 	}
 	if err := k.Register(inbound.NewAnthropic(inDeps)); err != nil {
 		return err

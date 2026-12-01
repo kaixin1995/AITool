@@ -49,8 +49,15 @@ func metaOf(t reflect.Type) *typeMeta {
 	return m
 }
 
+// DBTX 数据库执行接口（*sql.DB / *sql.Tx / *sql.Conn 均满足）。
+type DBTX interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
 // Insert 生成并执行 INSERT（全字段；nil 指针 → NULL）。
-func Insert(ctx context.Context, db *sql.DB, entity any) error {
+func Insert(ctx context.Context, db DBTX, entity any) error {
 	m, rv := metaAndValue(entity)
 	table := tableOf(entity)
 	placeholders := make([]string, len(m.cols))
@@ -68,7 +75,7 @@ func Insert(ctx context.Context, db *sql.DB, entity any) error {
 }
 
 // Update 按 WHERE 条件全列更新（不含 WHERE 中的列也一并 SET——对齐 SqlSugar Updateable 全量语义）。
-func Update(ctx context.Context, db *sql.DB, entity any, whereSQL string, args ...any) error {
+func Update(ctx context.Context, db DBTX, entity any, whereSQL string, args ...any) error {
 	m := metaOf(typeOf(entity))
 	table := tableOf(entity)
 	sets := make([]string, len(m.cols))
@@ -84,7 +91,7 @@ func Update(ctx context.Context, db *sql.DB, entity any, whereSQL string, args .
 }
 
 // Delete 按 WHERE 删除。
-func Delete(ctx context.Context, db *sql.DB, entity any, whereSQL string, args ...any) (int64, error) {
+func Delete(ctx context.Context, db DBTX, entity any, whereSQL string, args ...any) (int64, error) {
 	q := fmt.Sprintf(`DELETE FROM "%s" WHERE %s`, tableOf(entity), whereSQL)
 	res, err := db.ExecContext(ctx, q, args...)
 	if err != nil {
@@ -94,7 +101,7 @@ func Delete(ctx context.Context, db *sql.DB, entity any, whereSQL string, args .
 }
 
 // QueryAll 查询列表到 []T（dest 须为指针切片）。
-func QueryAll(ctx context.Context, db *sql.DB, dest any, whereSQL string, args ...any) error {
+func QueryAll(ctx context.Context, db DBTX, dest any, whereSQL string, args ...any) error {
 	sliceVal := reflect.ValueOf(dest).Elem()
 	elemT := sliceVal.Type().Elem()
 	m := metaOf(elemT)
@@ -118,7 +125,7 @@ func QueryAll(ctx context.Context, db *sql.DB, dest any, whereSQL string, args .
 }
 
 // QueryFirst 查询单行；无行返回 false,nil。dest 为 *T（结构体指针）。
-func QueryFirst(ctx context.Context, db *sql.DB, dest any, whereSQL string, args ...any) (bool, error) {
+func QueryFirst(ctx context.Context, db DBTX, dest any, whereSQL string, args ...any) (bool, error) {
 	structVal := reflect.ValueOf(dest).Elem()
 	elemT := structVal.Type()
 	m := metaOf(elemT)
@@ -141,7 +148,7 @@ func QueryFirst(ctx context.Context, db *sql.DB, dest any, whereSQL string, args
 }
 
 // Count 计数。
-func Count(ctx context.Context, db *sql.DB, entity any, whereSQL string, args ...any) (int, error) {
+func Count(ctx context.Context, db DBTX, entity any, whereSQL string, args ...any) (int, error) {
 	q := fmt.Sprintf(`SELECT COUNT(*) FROM "%s"`, tableOf(entity))
 	if whereSQL != "" {
 		q += " WHERE " + whereSQL

@@ -76,6 +76,12 @@ func TestRestTieredAndQuotaSerialization(t *testing.T) {
 	if !s.TryRunQuotaRecovery(tok2, func() {}) {
 		t.Fatal("未超越应执行恢复")
 	}
+	if !s.ClearQuotaRest(tok2) {
+		t.Fatal("ClearQuotaRest 应成功清理未超越版本的配额 Rest")
+	}
+	if s.IsBlocked(keyOf(3)) {
+		t.Fatal("ClearQuotaRest 后 keyOf(3) 不应继续阻塞")
+	}
 	// Reset 全清
 	s.Reset(k)
 	if s.IsBlocked(k) {
