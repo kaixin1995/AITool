@@ -9,6 +9,60 @@ import (
 	"strings"
 )
 
+// ResponsesToChatStreamState 导出别名。
+type ResponsesToChatStreamState = responsesToChatStreamState
+
+// NewResponsesToChatState 创建 Responses → Chat 流式状态。
+func NewResponsesToChatState(modelName string, requestBody []byte) *ResponsesToChatStreamState {
+	state := &ResponsesToChatStreamState{
+		Model:                   modelName,
+		MessageItemDeltaByID:    map[string]bool{},
+		MessageItemDeltaByIdx:   map[int]bool{},
+		MessageItemDoneByID:     map[string]bool{},
+		MessageItemDoneByIdx:    map[int]bool{},
+		ReasoningItemDeltaByID:  map[string]bool{},
+		ReasoningItemDeltaByIdx: map[int]bool{},
+		ReasoningItemDoneByID:   map[string]bool{},
+		ReasoningItemDoneByIdx:  map[int]bool{},
+		ToolCalls:               map[int]*responsesToolCallState{},
+		ToolCallChatIndices:     map[int]int{},
+		ReverseToolNames:        extractReverseToolNames(requestBody),
+	}
+	return state
+}
+
+// ConvertEvent 把单条 Responses SSE 事件实时转为 OpenAI Chat SSE 片段。
+func (s *ResponsesToChatStreamState) ConvertEvent(eventName, payloadJSON string) string {
+	return convertResponsesStreamingToChat("event: "+eventName+"\ndata: "+payloadJSON+"\n\n", s)
+}
+
+func extractReverseToolNames(requestBody []byte) map[string]string {
+	out := map[string]string{}
+	if len(requestBody) == 0 {
+		return out
+	}
+	var root map[string]any
+	if json.Unmarshal(requestBody, &root) != nil {
+		return out
+	}
+	for _, item := range arrOf(root["tools"]) {
+		tool := mapOf(item)
+		if tool == nil {
+			continue
+		}
+		fn := mapOf(tool["function"])
+		if fn == nil {
+			continue
+		}
+		if name, ok := fn["name"].(string); ok && name != "" {
+			if _, ok2 := out[name]; !ok2 {
+				out[name] = name
+			}
+		}
+	}
+	return out
+}
+
 // responsesToChatStreamState 流式聚合共享状态。
 type responsesToChatStreamState struct {
 	RoleChunkSent            bool

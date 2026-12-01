@@ -9,8 +9,8 @@ import (
 	"time"
 )
 
-// geminiToAnthropicStreamState Gemini → Anthropic 流式状态。
-type geminiToAnthropicStreamState struct {
+// GeminiToAnthropicStreamState Gemini → Anthropic 流式状态。
+type GeminiToAnthropicStreamState struct {
 	MessageID                string
 	MessageStartSent         bool
 	CurrentBlockType         string // thinking / text / ""（无打开块）
@@ -29,12 +29,19 @@ type geminiToAnthropicStreamState struct {
 	ConversionFailed         bool
 }
 
-func newGeminiToAnthropicStreamState() *geminiToAnthropicStreamState {
-	return &geminiToAnthropicStreamState{MessageID: "msg_" + newRandHex(32), CurrentBlockIndex: -1}
+type geminiToAnthropicStreamState = GeminiToAnthropicStreamState
+
+// NewGeminiToAnthropicStreamState 创建 Gemini → Anthropic 流式状态。
+func NewGeminiToAnthropicStreamState() *GeminiToAnthropicStreamState {
+	return &GeminiToAnthropicStreamState{MessageID: "msg_" + newRandHex(32), CurrentBlockIndex: -1}
 }
 
-// geminiToOpenAiStreamState Gemini → OpenAI 流式共享状态。
-type geminiToOpenAiStreamState struct {
+func newGeminiToAnthropicStreamState() *geminiToAnthropicStreamState {
+	return NewGeminiToAnthropicStreamState()
+}
+
+// GeminiToOpenAiStreamState Gemini → OpenAI 流式共享状态。
+type GeminiToOpenAiStreamState struct {
 	InputTokens       int
 	PromptTokens      *int
 	HasUsage          bool
@@ -49,8 +56,15 @@ type geminiToOpenAiStreamState struct {
 	ConversionFailed  bool
 }
 
+type geminiToOpenAiStreamState = GeminiToOpenAiStreamState
+
+// NewGeminiToOpenAiStreamState 创建 Gemini → OpenAI 流式共享状态。
+func NewGeminiToOpenAiStreamState() *GeminiToOpenAiStreamState {
+	return &GeminiToOpenAiStreamState{}
+}
+
 func newGeminiToOpenAiStreamState() *geminiToOpenAiStreamState {
-	return &geminiToOpenAiStreamState{}
+	return NewGeminiToOpenAiStreamState()
 }
 
 // ConvertGeminiSseChunkToAnthropic 单个 Gemini SSE data 负载 → Anthropic SSE 事件文本。

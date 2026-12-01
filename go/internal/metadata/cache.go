@@ -14,6 +14,7 @@ import (
 	"golang.org/x/sync/singleflight"
 
 	"github.com/kaixin1995/AITool/go/internal/domain"
+	"github.com/kaixin1995/AITool/go/internal/netpolicy"
 	"github.com/kaixin1995/AITool/go/internal/storage"
 )
 
@@ -83,6 +84,13 @@ type RouteTarget struct {
 	ParentAvailabilityMode  string
 	ParentTimeRangesJson    string
 	MaxConcurrency          int
+	GoogleProjectId         string
+	AccountIdentity         *netpolicy.AccountIdentity
+}
+
+// ResolveProtocolForClient 按客户端入站协议挑选当前候选最优的上游协议（对齐 ProxyProtocolResolver）。
+func (t *RouteTarget) ResolveProtocolForClient(clientProtocol string) string {
+	return ResolveProtocolForClient(clientProtocol, t.ProtocolType, t.SupportsOpenAi, t.SupportsAnthropic, t.SupportsResponses, t.ProtocolType)
 }
 
 // Invalidate 显式失效（任何管理写后调用；毫秒级重建）。
@@ -317,6 +325,7 @@ func (c *Cache) expandAll(ctx context.Context) (map[string][]*RouteTarget, map[s
 	if err := storage.QueryAll(ctx, c.reader, &models, `IsEnabled = 1`); err != nil {
 		return nil, nil, nil, err
 	}
+	googleProjectsBySite, accountOwners := loadSiteAccountMetadata(ctx, c.reader)
 
 	siteById := make(map[string]domain.Site, len(sites))
 	for _, s := range sites {
@@ -415,6 +424,8 @@ func (c *Cache) expandAll(ctx context.Context) (map[string][]*RouteTarget, map[s
 				AvailabilityMode:        NormalizeAvailabilityMode(r.AvailabilityMode),
 				TimeRangesJson:          NormalizeTimeRangesJson(r.AvailabilityMode, r.TimeRangesJson),
 				MaxConcurrency:          mapping.MaxConcurrency,
+				GoogleProjectId:         googleProjectsBySite[site.Id],
+				AccountIdentity:         accountOwners[site.Id],
 			})
 		}
 	}
@@ -619,6 +630,52 @@ func derefS(s *string) string {
 		return ""
 	}
 	return *s
+}
+
+func loadSiteAccountMetadata(ctx context.Context, reader *sql.DB) (googleProjects map[string]string, owners map[string]*netpolicy.AccountIdentity) {
+	googleProjects = map[string]string{}
+	owners = map[string]*netpolicy.AccountIdentity{}
+	if reader == nil {
+		return googleProjects, owners
+	}
+	if rows, err := reader.QueryContext(ctx, `SELECT Id, LinkedSiteId, ProjectId FROM GoogleAccounts WHERE IsDeleted=0`); err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var id, siteID string
+			var proj sql.NullString
+			if rows.Scan(&id, &siteID, &proj) == nil && siteID != "" {
+				if proj.Valid && strings.TrimSpace(proj.String) != "" {
+					googleProjects[siteID] = strings.TrimSpace(proj.String)
+				}
+				idCopy := &netpolicy.AccountIdentity{ProviderKey: "google", AccountID: id}
+				owners[siteID] = idCopy
+			}
+		}
+	}
+	for _, spec := range []struct {
+		table    string
+		provider string
+	}{
+		{"CodexAccounts", "codex"},
+		{"KimiAccounts", "kimi"},
+		{"XaiAccounts", "xai"},
+		{"DeviceOAuthAccounts", "device-oauth"},
+	} {
+		rows, err := reader.QueryContext(ctx, `SELECT Id, LinkedSiteId FROM `+spec.table+` WHERE IsDeleted=0`)
+		if err != nil {
+			continue
+		}
+		for rows.Next() {
+			var id, siteID string
+			if rows.Scan(&id, &siteID) == nil && siteID != "" {
+				if _, exists := owners[siteID]; !exists {
+					owners[siteID] = &netpolicy.AccountIdentity{ProviderKey: spec.provider, AccountID: id}
+				}
+			}
+		}
+		_ = rows.Close()
+	}
+	return googleProjects, owners
 }
 
 func emulationOf(m *domain.ModelLibraryItem) string {

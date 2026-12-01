@@ -89,6 +89,44 @@ type ConverterRegistry struct {
 	GeminiInnerFromAnthro func(body []byte, model string) ([]byte, error)
 	WrapGeminiUpstream    func(inner []byte, model, projectID string, antigravity bool) ([]byte, error)
 	ApplyGeminiThinking   func(inner []byte, effort, model string) ([]byte, error)
+
+	// NewStreamSession 流式事件转换状态机工厂（G4.2~G4.5 聚合注入；nil = 透传）。
+	NewStreamSession func(clientProtocol, upstreamProtocol, model string, originalRequest []byte) StreamSession
+	// SSEBlockToCompletions Chat SSE 块转 Legacy Completions SSE 块。
+	SSEBlockToCompletions func(block string) string
+	// ChatResponseToComp Chat Completions 非流式响应转 Legacy Text Completion 响应。
+	ChatResponseToComp func(chatRespBody []byte) []byte
+	// Compact Codex 本地/远程压缩钩子（G4.6 注入；解耦 proxy/inbound 与 codextools）。
+	Compact *CompactHooks
+}
+
+// StreamSession 跨协议流式事件状态机统一契约（解耦 proxy/inbound 与具体协议插件）。
+type StreamSession interface {
+	// Start 发送流首部（如 Anthropic message_start）；无首部时返回空串。
+	Start(model string) string
+	// Feed 消费单条上游 SSE 事件并输出 0..N 个客户端 SSE 块（已含 event:/data:/\n\n）。
+	Feed(eventName, payloadJSON string) string
+	// Complete 上游流结束时刷写收尾事件（未发送完成的收尾块）。
+	Complete() string
+	// Usage 返回累计四元组分量（in 不含 cached）。
+	Usage() (inTokens, cachedTokens, outTokens int64)
+	// ConversionFailed 是否在首字节写出前发生不可恢复的转换失败。
+	ConversionFailed() bool
+	// Completed 是否已观测到终端完成事件。
+	Completed() bool
+}
+
+// CompactHooks Responses 压缩与本地展开钩子集（G4.6 注入）。
+type CompactHooks struct {
+	HasCompactionTrigger  func(requestBody []byte) bool
+	ContainsOpaqueCompact func(requestBody []byte) bool
+	ExpandLocalCompact    func(requestBody []byte) []byte
+	PrepareCompactSummary func(requestBody []byte) ([]byte, error)
+	PreparePlainSummary   func(requestBody []byte) ([]byte, error)
+	BuildCompactResponse  func(responseBody []byte) ([]byte, error)
+	BuildLocalCompactResp func(requestBody []byte) ([]byte, error)
+	CompactResponseAsSse  func(responseBody []byte) ([]byte, error)
+	ShortenCallID         func(id string) string
 }
 
 // PrepareRequestBody 请求转换分发矩阵（对齐 .NET 后处理链顺序：

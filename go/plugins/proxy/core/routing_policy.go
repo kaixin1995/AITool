@@ -1,0 +1,749 @@
+package proxycore
+
+// G3.2 可插拔路由候选策略：
+//   - SessionAffinity（会话亲和：5 分钟 TTL、上限 512、O(n) 最久未用淘汰）
+//   - RouteQuotaOrdering（配额感知排序：60s 批量缓存、按最早未来重置优先、尊重 FallbackGroupId 边界）
+//   - TieredRouteCooldown（分级冷却：402/429 配额休到重置点封顶 8 天、429 限流封顶 1 小时、其余走熔断）
+//   - StrictClientErrorFallback（400/413/422 严谨词表判定）
+//   - AttemptTracker（FallbackGroup 感知候选推进）
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/kaixin1995/AITool/go/internal/domain"
+	"github.com/kaixin1995/AITool/go/internal/metadata"
+)
+
+const (
+	affinityMaxEntries   = 512
+	affinityEntryTTL     = 5 * time.Minute
+	quotaResetCacheTTL   = 60 * time.Second
+	maxQuotaRestDuration = 8 * 24 * time.Hour
+	minQuotaRestDuration = time.Minute
+	maxRateLimitRest     = time.Hour
+)
+
+type affinityEntry struct {
+	key        metadata.CircuitKey
+	lastUsedAt time.Time
+}
+
+// SessionAffinity 5 分钟会话亲和粘性（避免每请求回退打散上游 prompt cache）。
+type SessionAffinity struct {
+	mu         sync.Mutex
+	entries    map[string]affinityEntry
+	lastPruned time.Time
+	Now        func() time.Time
+}
+
+// NewSessionAffinity 创建会话亲和表。
+func NewSessionAffinity() *SessionAffinity {
+	return &SessionAffinity{
+		entries:    map[string]affinityEntry{},
+		lastPruned: time.Now().UTC(),
+		Now:        func() time.Time { return time.Now().UTC() },
+	}
+}
+
+func (a *SessionAffinity) now() time.Time {
+	if a.Now != nil {
+		return a.Now()
+	}
+	return time.Now().UTC()
+}
+
+// TryResolveConversationKey 解析会话指纹：请求头优先，否则 SHA256(model + "\n" + firstUserMsg[:512])。
+func TryResolveConversationKey(r *http.Request, modelName string, body []byte) string {
+	if r != nil {
+		for _, hdr := range []string{"X-Session-Id", "X-Conversation-Id", "Session-Id", "Thread-Id"} {
+			if v := strings.TrimSpace(r.Header.Get(hdr)); v != "" {
+				return "h:" + v
+			}
+		}
+	}
+	firstUser := extractFirstUserMessage(body)
+	if strings.TrimSpace(firstUser) == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(modelName + "\n" + firstUser))
+	return "m:" + strings.ToUpper(hex.EncodeToString(sum[:]))
+}
+
+func extractFirstUserMessage(body []byte) string {
+	if len(body) == 0 || len(body) > 2_000_000 {
+		return ""
+	}
+	var root map[string]any
+	if json.Unmarshal(body, &root) != nil || root == nil {
+		return ""
+	}
+	// 1) OpenAI / Anthropic messages
+	if msgs, ok := root["messages"].([]any); ok {
+		for _, item := range msgs {
+			m, _ := item.(map[string]any)
+			if m == nil {
+				continue
+			}
+			role, _ := m["role"].(string)
+			if !strings.EqualFold(role, "user") {
+				continue
+			}
+			if txt := readMessageText(m["content"]); txt != "" {
+				return trunc512(txt)
+			}
+		}
+	}
+	// 2) Responses input（string 或 item 数组）
+	switch inp := root["input"].(type) {
+	case string:
+		if strings.TrimSpace(inp) != "" {
+			return trunc512(inp)
+		}
+	case []any:
+		for _, item := range inp {
+			m, _ := item.(map[string]any)
+			if m == nil {
+				continue
+			}
+			role, _ := m["role"].(string)
+			if role != "" && !strings.EqualFold(role, "user") {
+				continue
+			}
+			if txt := readMessageText(m["content"]); txt != "" {
+				return trunc512(txt)
+			}
+			if t, ok := m["text"].(string); ok && strings.TrimSpace(t) != "" {
+				return trunc512(t)
+			}
+		}
+	}
+	// 3) legacy prompt
+	if p, ok := root["prompt"].(string); ok && strings.TrimSpace(p) != "" {
+		return trunc512(p)
+	}
+	return ""
+}
+
+func readMessageText(c any) string {
+	switch v := c.(type) {
+	case string:
+		return strings.TrimSpace(v)
+	case []any:
+		var b strings.Builder
+		for _, p := range v {
+			pm, _ := p.(map[string]any)
+			if pm == nil {
+				continue
+			}
+			if t, ok := pm["text"].(string); ok && t != "" {
+				b.WriteString(t)
+			}
+		}
+		return strings.TrimSpace(b.String())
+	}
+	return ""
+}
+
+func trunc512(s string) string {
+	s = strings.TrimSpace(s)
+	runes := []rune(s)
+	if len(runes) > 512 {
+		return string(runes[:512])
+	}
+	return s
+}
+
+// TryOrderForConversation 把亲和命中的候选挪到切片首部。
+func (a *SessionAffinity) TryOrderForConversation(routes []*metadata.RouteTarget, conversationKey string) bool {
+	if a == nil || strings.TrimSpace(conversationKey) == "" || len(routes) == 0 {
+		return false
+	}
+	now := a.now()
+	a.mu.Lock()
+	entry, ok := a.entries[conversationKey]
+	if !ok {
+		a.mu.Unlock()
+		return false
+	}
+	if now.Sub(entry.lastUsedAt) > affinityEntryTTL {
+		delete(a.entries, conversationKey)
+		a.mu.Unlock()
+		return false
+	}
+	a.mu.Unlock()
+
+	idx := -1
+	for i, r := range routes {
+		if r.CircuitKey == entry.key {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return false
+	}
+	if idx == 0 {
+		return true
+	}
+	pinned := routes[idx]
+	copy(routes[1:idx+1], routes[0:idx])
+	routes[0] = pinned
+	return true
+}
+
+// RecordSuccess 记录本次成功应答的候选，维持 <=512 条并按最久未用淘汰。
+func (a *SessionAffinity) RecordSuccess(conversationKey string, circuitKey metadata.CircuitKey) {
+	if a == nil || strings.TrimSpace(conversationKey) == "" {
+		return
+	}
+	now := a.now()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if now.Sub(a.lastPruned) >= time.Hour {
+		a.lastPruned = now
+		for k, v := range a.entries {
+			if now.Sub(v.lastUsedAt) > affinityEntryTTL {
+				delete(a.entries, k)
+			}
+		}
+	}
+	for len(a.entries) >= affinityMaxEntries {
+		var oldestKey string
+		var oldestAt time.Time
+		first := true
+		for k, v := range a.entries {
+			if first || v.lastUsedAt.Before(oldestAt) {
+				oldestKey = k
+				oldestAt = v.lastUsedAt
+				first = false
+			}
+		}
+		if oldestKey == "" {
+			break
+		}
+		delete(a.entries, oldestKey)
+	}
+	a.entries[conversationKey] = affinityEntry{key: circuitKey, lastUsedAt: now}
+}
+
+type quotaResetCacheEntry struct {
+	fetchedAt     time.Time
+	earliestReset *time.Time
+}
+
+// CandidatePolicy 候选排序 + 分级冷却 + 严格回退策略集合。
+type CandidatePolicy struct {
+	Reader   *sql.DB
+	Circuits *CircuitStore
+	Affinity *SessionAffinity
+	Now      func() time.Time
+
+	mu         sync.Mutex
+	resetCache map[string]quotaResetCacheEntry // siteKeyId or siteId -> entry
+}
+
+// NewCandidatePolicy 构造候选策略服务。
+func NewCandidatePolicy(reader *sql.DB, circuits *CircuitStore, affinity *SessionAffinity) *CandidatePolicy {
+	if affinity == nil {
+		affinity = NewSessionAffinity()
+	}
+	return &CandidatePolicy{
+		Reader:     reader,
+		Circuits:   circuits,
+		Affinity:   affinity,
+		Now:        func() time.Time { return time.Now().UTC() },
+		resetCache: map[string]quotaResetCacheEntry{},
+	}
+}
+
+func (p *CandidatePolicy) now() time.Time {
+	if p.Now != nil {
+		return p.Now()
+	}
+	return time.Now().UTC()
+}
+
+// OnAccountQuotaRecovered 配额恢复时释放站点级配额休息与缓存。
+func (p *CandidatePolicy) OnAccountQuotaRecovered(token QuotaRestReleaseToken) {
+	p.mu.Lock()
+	delete(p.resetCache, token.SiteID)
+	p.mu.Unlock()
+	if p.Circuits != nil {
+		p.Circuits.TryRunQuotaRecovery(token, func() {})
+	}
+}
+
+// PreorderCandidates 候选预排序（保持 FallbackGroupId 分组边界；会话亲和优先于配额重置排序）。
+func (p *CandidatePolicy) PreorderCandidates(ctx context.Context, routes []*metadata.RouteTarget, quotaOrderingEnabled bool, scopedConversationKey string) []*metadata.RouteTarget {
+	if len(routes) == 0 {
+		return nil
+	}
+	hasGroups := false
+	for _, r := range routes {
+		if r.FallbackGroupId != "" {
+			hasGroups = true
+			break
+		}
+	}
+	if !hasGroups {
+		if scopedConversationKey == "" && !quotaOrderingEnabled {
+			out := make([]*metadata.RouteTarget, len(routes))
+			copy(out, routes)
+			return out
+		}
+		list := make([]*metadata.RouteTarget, len(routes))
+		copy(list, routes)
+		if scopedConversationKey != "" && p.Affinity.TryOrderForConversation(list, scopedConversationKey) {
+			return list
+		}
+		if !quotaOrderingEnabled || len(list) < 2 {
+			return list
+		}
+		resets := p.loadResetsBatch(ctx, list)
+		sortByEarliestReset(list, resets)
+		return list
+	}
+
+	var resets map[*metadata.RouteTarget]*time.Time
+	if quotaOrderingEnabled {
+		resets = p.loadResetsBatch(ctx, routes)
+	}
+	type grp struct {
+		id       string
+		minOrder int
+		members  []*metadata.RouteTarget
+	}
+	order := []string{}
+	byGroup := map[string]*grp{}
+	for _, r := range routes {
+		gid := r.FallbackGroupId
+		g, ok := byGroup[gid]
+		if !ok {
+			g = &grp{id: gid, minOrder: r.FallbackGroupOrder}
+			byGroup[gid] = g
+			order = append(order, gid)
+		}
+		if r.FallbackGroupOrder < g.minOrder {
+			g.minOrder = r.FallbackGroupOrder
+		}
+		g.members = append(g.members, r)
+	}
+	groups := make([]*grp, 0, len(order))
+	for _, gid := range order {
+		groups = append(groups, byGroup[gid])
+	}
+	sort.SliceStable(groups, func(i, j int) bool { return groups[i].minOrder < groups[j].minOrder })
+
+	out := make([]*metadata.RouteTarget, 0, len(routes))
+	for _, g := range groups {
+		members := make([]*metadata.RouteTarget, len(g.members))
+		copy(members, g.members)
+		if scopedConversationKey != "" && p.Affinity.TryOrderForConversation(members, scopedConversationKey) {
+			out = append(out, members...)
+			continue
+		}
+		if quotaOrderingEnabled && len(members) > 1 {
+			sortByEarliestReset(members, resets)
+		}
+		out = append(out, members...)
+	}
+	return out
+}
+
+func sortByEarliestReset(list []*metadata.RouteTarget, resets map[*metadata.RouteTarget]*time.Time) {
+	type indexed struct {
+		r   *metadata.RouteTarget
+		t   *time.Time
+		idx int
+	}
+	items := make([]indexed, len(list))
+	for i, r := range list {
+		items[i] = indexed{r: r, t: resets[r], idx: i}
+	}
+	sort.SliceStable(items, func(i, j int) bool {
+		hi, hj := items[i].t != nil, items[j].t != nil
+		if hi != hj {
+			return hi
+		}
+		if hi && hj && !items[i].t.Equal(*items[j].t) {
+			return items[i].t.Before(*items[j].t)
+		}
+		return items[i].idx < items[j].idx
+	})
+	for i := range items {
+		list[i] = items[i].r
+	}
+}
+
+func (p *CandidatePolicy) loadResetsBatch(ctx context.Context, routes []*metadata.RouteTarget) map[*metadata.RouteTarget]*time.Time {
+	out := make(map[*metadata.RouteTarget]*time.Time, len(routes))
+	if p.Reader == nil || len(routes) == 0 {
+		return out
+	}
+	now := p.now()
+	var misses []*metadata.RouteTarget
+	p.mu.Lock()
+	for _, r := range routes {
+		key := r.SiteKeyId
+		if key == "" {
+			key = r.SiteId
+		}
+		if entry, ok := p.resetCache[key]; ok && now.Sub(entry.fetchedAt) < quotaResetCacheTTL {
+			out[r] = entry.earliestReset
+		} else {
+			misses = append(misses, r)
+		}
+	}
+	p.mu.Unlock()
+	if len(misses) == 0 {
+		return out
+	}
+
+	// 批量查询 SiteKeys 与 OAuth 账号最早重置时间
+	keyResets := map[string]*time.Time{}
+	siteResets := map[string]*time.Time{}
+	p.queryKeyResetMap(ctx, misses, keyResets, siteResets)
+	oauthResets := p.queryOAuthResetMap(ctx, misses, now)
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, r := range misses {
+		var earliest *time.Time
+		if r.SiteKeyId != "" {
+			earliest = keyResets[r.SiteKeyId]
+		} else if t, ok := siteResets[r.SiteId]; ok {
+			earliest = t
+		} else if r.AccountIdentity != nil {
+			earliest = oauthResets[r.SiteId]
+		}
+		key := r.SiteKeyId
+		if key == "" {
+			key = r.SiteId
+		}
+		p.resetCache[key] = quotaResetCacheEntry{fetchedAt: now, earliestReset: earliest}
+		out[r] = earliest
+	}
+	return out
+}
+
+func (p *CandidatePolicy) queryKeyResetMap(ctx context.Context, misses []*metadata.RouteTarget, byKey, bySite map[string]*time.Time) {
+	keyIDs := map[string]struct{}{}
+	siteIDs := map[string]struct{}{}
+	for _, r := range misses {
+		if r.SiteKeyId != "" {
+			keyIDs[r.SiteKeyId] = struct{}{}
+		} else if r.SiteId != "" {
+			siteIDs[r.SiteId] = struct{}{}
+		}
+	}
+	if len(keyIDs) > 0 {
+		ph, args := sqlInSet(keyIDs)
+		rows, err := p.Reader.QueryContext(ctx, `SELECT Id, SiteId, LastQuotaRawJson FROM SiteKeys WHERE Id IN (`+ph+`)`, args...)
+		if err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var id, siteID string
+				var raw sql.NullString
+				if rows.Scan(&id, &siteID, &raw) == nil && raw.Valid {
+					if t := extractEarliestFutureResetFromJSON(raw.String, p.now()); t != nil {
+						byKey[id] = minTimePtr(byKey[id], t)
+					}
+				}
+			}
+		}
+	}
+	if len(siteIDs) > 0 {
+		ph, args := sqlInSet(siteIDs)
+		rows, err := p.Reader.QueryContext(ctx, `SELECT SiteId, LastQuotaRawJson FROM SiteKeys WHERE SiteId IN (`+ph+`) AND IsEnabled=1`, args...)
+		if err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var siteID string
+				var raw sql.NullString
+				if rows.Scan(&siteID, &raw) == nil && raw.Valid {
+					if t := extractEarliestFutureResetFromJSON(raw.String, p.now()); t != nil {
+						bySite[siteID] = minTimePtr(bySite[siteID], t)
+					}
+				}
+			}
+		}
+	}
+}
+
+func (p *CandidatePolicy) queryOAuthResetMap(ctx context.Context, misses []*metadata.RouteTarget, now time.Time) map[string]*time.Time {
+	out := map[string]*time.Time{}
+	siteIDs := map[string]struct{}{}
+	for _, r := range misses {
+		if r.SiteId != "" {
+			siteIDs[r.SiteId] = struct{}{}
+		}
+	}
+	if len(siteIDs) == 0 {
+		return out
+	}
+	ph, args := sqlInSet(siteIDs)
+	// Codex: PrimaryResetAt / SecondaryResetAt Unix 秒
+	if rows, err := p.Reader.QueryContext(ctx, `SELECT LinkedSiteId, PrimaryResetAt, SecondaryResetAt FROM CodexAccounts WHERE IsDeleted=0 AND LinkedSiteId IN (`+ph+`)`, args...); err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var sid string
+			var r1, r2 sql.NullInt64
+			if rows.Scan(&sid, &r1, &r2) == nil {
+				for _, r := range []sql.NullInt64{r1, r2} {
+					if r.Valid && r.Int64 > 0 {
+						t := time.Unix(r.Int64, 0).UTC()
+						if t.After(now) {
+							out[sid] = minTimePtr(out[sid], &t)
+						}
+					}
+				}
+			}
+		}
+	}
+	for _, table := range []string{"GoogleAccounts", "KimiAccounts", "XaiAccounts", "DeviceOAuthAccounts"} {
+		if rows, err := p.Reader.QueryContext(ctx, `SELECT LinkedSiteId, LastQuotaRawJson FROM `+table+` WHERE IsDeleted=0 AND LinkedSiteId IN (`+ph+`)`, args...); err == nil {
+			for rows.Next() {
+				var sid string
+				var raw sql.NullString
+				if rows.Scan(&sid, &raw) == nil && raw.Valid {
+					if t := extractEarliestFutureResetFromJSON(raw.String, now); t != nil {
+						out[sid] = minTimePtr(out[sid], t)
+					}
+				}
+			}
+			_ = rows.Close()
+		}
+	}
+	return out
+}
+
+// extractEarliestFutureResetFromJSON 从任意缓存配额 JSON 中提取未来最早的 resetAt / reset_at / resets_at。
+func extractEarliestFutureResetFromJSON(raw string, now time.Time) *time.Time {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || !strings.HasPrefix(raw, "{") && !strings.HasPrefix(raw, "[") {
+		return nil
+	}
+	var doc any
+	if json.Unmarshal([]byte(raw), &doc) != nil {
+		return nil
+	}
+	var best *time.Time
+	var walk func(v any)
+	walk = func(v any) {
+		switch x := v.(type) {
+		case map[string]any:
+			for k, val := range x {
+				lk := strings.ToLower(k)
+				if lk == "resetat" || lk == "reset_at" || lk == "resets_at" || lk == "resettime" || lk == "reset_at_utc" || lk == "resetatutc" {
+					switch tv := val.(type) {
+					case string:
+						if parsed, err := domain.ParseDbTime(tv); err == nil && parsed.Time.After(now) {
+							t := parsed.Time.UTC()
+							best = minTimePtr(best, &t)
+						}
+					case float64:
+						if tv > 1_600_000_000 {
+							t := time.Unix(int64(tv), 0).UTC()
+							if t.After(now) {
+								best = minTimePtr(best, &t)
+							}
+						}
+					}
+				}
+				walk(val)
+			}
+		case []any:
+			for _, item := range x {
+				walk(item)
+			}
+		}
+	}
+	walk(doc)
+	return best
+}
+
+func minTimePtr(a, b *time.Time) *time.Time {
+	if b == nil {
+		return a
+	}
+	if a == nil || b.Before(*a) {
+		return b
+	}
+	return a
+}
+
+func sqlInSet(set map[string]struct{}) (string, []any) {
+	ph := make([]string, 0, len(set))
+	args := make([]any, 0, len(set))
+	for k := range set {
+		ph = append(ph, "?")
+		args = append(args, k)
+	}
+	return strings.Join(ph, ","), args
+}
+
+// RecordFailure 根据状态码、错误体与分级冷却开关决定 Rest 或 Block（对齐 .NET RecordRouteFailureAsync）。
+func (p *CandidatePolicy) RecordFailure(ctx context.Context, route *metadata.RouteTarget, statusCode int, errorBody string, retryAfterSec int, tieredCooldown bool) {
+	if p == nil || p.Circuits == nil || route == nil {
+		return
+	}
+	meta := &CircuitRouteMeta{
+		SiteId:        route.SiteId,
+		SiteName:      route.SiteName,
+		SiteModel:     route.SiteModelName,
+		UpstreamModel: route.UpstreamModelName,
+	}
+	if !tieredCooldown {
+		p.Circuits.Block(route.CircuitKey, meta)
+		return
+	}
+	if statusCode == http.StatusPaymentRequired || (statusCode == http.StatusTooManyRequests && LooksLikeQuotaExhaustion(errorBody)) {
+		now := p.now()
+		resets := p.loadResetsBatch(ctx, []*metadata.RouteTarget{route})
+		until := now.Add(30 * time.Minute)
+		if r := resets[route]; r != nil && r.After(now) {
+			until = *r
+		}
+		if until.Before(now.Add(minQuotaRestDuration)) {
+			until = now.Add(minQuotaRestDuration)
+		}
+		if until.After(now.Add(maxQuotaRestDuration)) {
+			until = now.Add(maxQuotaRestDuration)
+		}
+		p.Circuits.Rest(route.CircuitKey, until, fmt.Sprintf("配额耗尽，休息至 %s", until.Local().Format("01-02 15:04")), meta, RestQuota, route.SiteId)
+		return
+	}
+	if statusCode == http.StatusTooManyRequests {
+		secs := retryAfterSec
+		if secs <= 0 {
+			secs = 120
+		}
+		if secs > int(maxRateLimitRest.Seconds()) {
+			secs = int(maxRateLimitRest.Seconds())
+		}
+		rest := time.Duration(secs) * time.Second
+		p.Circuits.Rest(route.CircuitKey, p.now().Add(rest), fmt.Sprintf("限流，休息 %d 分钟", int(rest.Minutes()+0.5)), meta, RestLimit, route.SiteId)
+		return
+	}
+	p.Circuits.Block(route.CircuitKey, meta)
+}
+
+var quotaExhaustionWords = []string{
+	"usage_limit_reached", "usage limit", "quota_exceeded", "insufficient_quota",
+	"insufficient quota", "billing", "credit exhausted", "余额不足", "额度不足", "配额不足", "欠费", "用完",
+}
+
+var rateLimitOnlyWords = []string{
+	"rate limit", "rate_limit", "ratelimit", "too many requests", "per minute", "per_second",
+	"try again", "slow down", "请求过于频繁", "稍后重试",
+}
+
+// LooksLikeQuotaExhaustion 区分「没额度」与「太快了」两类 429（配额词优先于限流词）。
+func LooksLikeQuotaExhaustion(errorBody string) bool {
+	if errorBody == "" {
+		return false
+	}
+	lower := strings.ToLower(errorBody)
+	for _, w := range quotaExhaustionWords {
+		if strings.Contains(lower, w) {
+			return true
+		}
+	}
+	for _, w := range rateLimitOnlyWords {
+		if strings.Contains(lower, w) {
+			return false
+		}
+	}
+	return false
+}
+
+// ClientErrorBlocksFallback 开启严格回退且为 400/413/422 且未命中可回退词表 → true（直接回给客户端）。
+func ClientErrorBlocksFallback(strictEnabled bool, statusCode int, errorBody string) bool {
+	if !strictEnabled {
+		return false
+	}
+	if statusCode != 400 && statusCode != 413 && statusCode != 422 {
+		return false
+	}
+	return !IsClientErrorFallbackWorthy(errorBody)
+}
+
+var fallbackWorthyWords = []string{
+	"model", "not_found", "no such", "unserved", "unsupported",
+	"unavailable", "deprecated", "region", "permission", "invalid_api_key",
+	"authentication", "不存在", "不支持", "未开通",
+}
+
+// IsClientErrorFallbackWorthy 判断 400/413/422 是否可能是站点侧限制（值得切换下一候选）。
+func IsClientErrorFallbackWorthy(errorBody string) bool {
+	if strings.TrimSpace(errorBody) == "" {
+		return true
+	}
+	if LooksLikeQuotaExhaustion(errorBody) {
+		return true
+	}
+	lower := strings.ToLower(errorBody)
+	for _, w := range fallbackWorthyWords {
+		if strings.Contains(lower, w) {
+			return true
+		}
+	}
+	return false
+}
+
+// AttemptTracker 支持 FallbackGroup 语义的候选迭代跟踪器（对齐 .NET RouteAttemptTracker）。
+type AttemptTracker struct {
+	UsesGroupedFallback bool
+	startedKeys         map[metadata.CircuitKey]bool
+	failedGroups        map[string]bool
+}
+
+// NewAttemptTracker 从候选序列创建尝试跟踪器。
+func NewAttemptTracker(routes []*metadata.RouteTarget) *AttemptTracker {
+	grouped := false
+	for _, r := range routes {
+		if r.FallbackGroupId != "" {
+			grouped = true
+			break
+		}
+	}
+	return &AttemptTracker{
+		UsesGroupedFallback: grouped,
+		startedKeys:         map[metadata.CircuitKey]bool{},
+		failedGroups:        map[string]bool{},
+	}
+}
+
+func (t *AttemptTracker) CanAttempt(route *metadata.RouteTarget) bool {
+	if t.startedKeys[route.CircuitKey] {
+		return false
+	}
+	if route.FallbackGroupId != "" && t.failedGroups[route.FallbackGroupId] {
+		return false
+	}
+	return true
+}
+
+func (t *AttemptTracker) TryStart(route *metadata.RouteTarget) bool {
+	if !t.CanAttempt(route) {
+		return false
+	}
+	t.startedKeys[route.CircuitKey] = true
+	return true
+}
+
+func (t *AttemptTracker) MarkGroupExhausted(route *metadata.RouteTarget) {
+	if route != nil && route.FallbackGroupId != "" {
+		t.failedGroups[route.FallbackGroupId] = true
+	}
+}

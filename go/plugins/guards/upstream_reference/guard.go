@@ -641,14 +641,15 @@ func parseStrict(raw string) (map[string]any, error) {
 	return root, nil
 }
 
-// rejectDuplicates token 流逐对象键唯一性检查。
+// rejectDuplicates token 流逐对象键唯一性检查（严格追踪 expectKey，避免把字符串字段值误判为属性名）。
 func rejectDuplicates(raw string) error {
 	dec := json.NewDecoder(strings.NewReader(raw))
 	dec.UseNumber()
 
 	type frame struct {
-		isObject bool
-		keys     map[string]bool
+		isObject  bool
+		expectKey bool
+		keys      map[string]bool
 	}
 	stack := []*frame{}
 	for {
@@ -659,25 +660,32 @@ func rejectDuplicates(raw string) error {
 		if delim, isDelim := tok.(json.Delim); isDelim {
 			switch delim {
 			case '{':
-				stack = append(stack, &frame{isObject: true, keys: map[string]bool{}})
+				stack = append(stack, &frame{isObject: true, expectKey: true, keys: map[string]bool{}})
 			case '[':
 				stack = append(stack, &frame{isObject: false})
 			case '}', ']':
 				stack = stack[:len(stack)-1]
+				if len(stack) > 0 && stack[len(stack)-1].isObject {
+					stack[len(stack)-1].expectKey = true
+				}
 			}
 			continue
 		}
 		if len(stack) > 0 && stack[len(stack)-1].isObject {
-			// 对象内的第一个 token 是键名（值 token 已在下一轮 Decode 被消费）。
-			key, isStr := tok.(string)
-			if !isStr {
+			top := stack[len(stack)-1]
+			if !top.expectKey {
+				top.expectKey = true
 				continue
 			}
-			top := stack[len(stack)-1]
+			key, isStr := tok.(string)
+			if !isStr {
+				return invalidRef("json: expected property name")
+			}
 			if top.keys[key] {
 				return invalidRef("json: duplicate property")
 			}
 			top.keys[key] = true
+			top.expectKey = false
 		}
 	}
 }

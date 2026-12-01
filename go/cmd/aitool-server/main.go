@@ -150,32 +150,48 @@ func main() {
 	pricingSvc.SetEmbeddedTemplate(pricing.DefaultTemplate)
 	vendorSvc := vendorcatalog.NewDefault(".")
 	vendorSvc.SetEmbeddedTemplate(vendorcatalog.DefaultTemplate)
-	// Phase 6：OAuth 专用栈插件——Codex（管理端点 + 5 分钟续期 + 2 分钟冷却恢复）、
-	// Google Antigravity（5 分钟续期）、Kimi（5 分钟续期）；网络绑定（egress）接入后注入 Network / Operations。
-	codexPlugin := codex.NewPlugin(codex.PluginDeps{
+	circuits := coreproxy.NewCircuitStore(0, 0)
+	limiter := coreproxy.NewConcurrencyLimiter()
+	forwarder := coreproxy.NewForwarder()
+	gwWiring, err := newGatewayWiring(
+		context.Background(),
+		resolvePath(*dbPath),
+		resolvePath("client-header-profiles.json"),
+		resolvePath(*wwwroot),
+		backend,
+		metaCache,
+		circuits,
+		forwarder,
+		logger,
+	)
+	if err != nil {
+		logger.Error("宿主: 构建网关装配器失败", "error", err)
+		os.Exit(1)
+	}
+	// OAuth 专用栈插件（网络绑定 + 请求头模板库均已接入）。
+	codexPlugin := codex.NewPlugin(gwWiring.wireCodexDeps(codex.PluginDeps{
 		Writer: backend.Writer(), Reader: backend.Reader(), HTTP: http.DefaultClient,
-		// 版本解析：请求头模板库装配后注入 Profiles（当前走配置兜底版本）。
 		Versions: &codex.ClientVersionResolver{},
 		Pricing:  pricingSvc,
 		Cache:    oauthcore.InvalidateAll(metaCache.Invalidate),
 		Logger:   logger,
-	})
-	googlePlugin := google.NewPlugin(google.PluginDeps{
+	}))
+	googlePlugin := google.NewPlugin(gwWiring.wireGoogleDeps(google.PluginDeps{
 		Writer: backend.Writer(), Reader: backend.Reader(), HTTP: http.DefaultClient,
 		Cache:  google.NewCacheAdapter(metaCache.Invalidate),
 		Logger: logger,
-	})
-	kimiPlugin := kimi.NewPlugin(kimi.PluginDeps{
+	}))
+	kimiPlugin := kimi.NewPlugin(gwWiring.wireKimiDeps(kimi.PluginDeps{
 		Writer: backend.Writer(), Reader: backend.Reader(), HTTP: http.DefaultClient,
 		Cache:  kimi.NewCacheAdapter(metaCache.Invalidate),
 		Logger: logger,
-	})
-	xaiPlugin := xai.NewPlugin(xai.PluginDeps{
+	}))
+	xaiPlugin := xai.NewPlugin(gwWiring.wireXaiDeps(xai.PluginDeps{
 		Writer: backend.Writer(), Reader: backend.Reader(), HTTP: http.DefaultClient,
 		Cache:  xai.NewCacheAdapter(metaCache.Invalidate),
 		Logger: logger,
-	})
-	adminCore := admincore.New(admincore.Deps{
+	}))
+	adminCore := admincore.New(gwWiring.wireAdminDeps(admincore.Deps{
 		Reader: backend.Reader(), Writer: backend.Writer(), Cache: metaCache,
 		Pricing: pricingSvc, VendorCatalog: vendorSvc,
 		OnOAuthFeatureToggle: func(enabled bool) {
@@ -191,17 +207,20 @@ func main() {
 			}
 			logger.Info("开关同步: OAuth 总开关", "enabled", enabled)
 		},
-	})
+	}))
 	// G3.6：OpenAI 入站 + 代理组件（熔断/并发/转发/遥测）
-	circuits := coreproxy.NewCircuitStore(0, 0)
-	limiter := coreproxy.NewConcurrencyLimiter()
-	forwarder := coreproxy.NewForwarder()
 	telemetry := coreproxy.NewUsageLogWriter(backend.Writer(), logger)
 	defer telemetry.Close()
-	inboundPlugin := inbound.New(inbound.Deps{Cache: metaCache, Circuits: circuits,
-		Concurrency: limiter, Forwarder: forwarder, Telemetry: telemetry})
+	inboundDeps := gwWiring.wireInboundDeps(inbound.Deps{Cache: metaCache, Circuits: circuits,
+		Concurrency: limiter, Forwarder: forwarder, Telemetry: telemetry},
+		codexPlugin, googlePlugin, kimiPlugin, xaiPlugin)
+	inboundPlugin := inbound.New(inboundDeps)
 	if err := k.Register(inboundPlugin); err != nil {
 		logger.Error("宿主: 注册入站插件失败", "error", err)
+		os.Exit(1)
+	}
+	if err := gwWiring.registerExtendedPlugins(k, inboundDeps); err != nil {
+		logger.Error("宿主: 注册扩展入站/出口插件失败", "error", err)
 		os.Exit(1)
 	}
 	if err := k.Register(adminCore); err != nil {

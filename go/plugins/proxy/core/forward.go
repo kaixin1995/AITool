@@ -9,6 +9,7 @@ package proxycore
 import (
 	"bufio"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -44,7 +45,9 @@ type ForwardRequest struct {
 	RetryCount            int
 	RateLimitRetryCount   int
 	ForwardHeaders        http.Header
-	ManagedSource         string
+	ManagedSource            string
+	IsGoogleAccount          bool
+	StreamIdleTimeoutSeconds int
 	// Client 出口客户端（nil = 默认；出口网络/测试注入）。
 	Client *http.Client
 	// RefreshAPIKey 401 时刷新凭据回调（nil = 不刷新）。
@@ -78,6 +81,8 @@ type ForwardResult struct {
 // Forwarder 转发器（默认客户端禁自动重定向、禁 Cookie）。
 type Forwarder struct {
 	Client *http.Client
+	// ChannelRewrite 按 X-AITool-Rewrite-Channel（如 workbuddy）对即将发出的请求体做渠道适配。
+	ChannelRewrite func(channel string, body []byte) []byte
 }
 
 // NewForwarder 构建默认转发器。
@@ -94,9 +99,12 @@ func defaultClient() *http.Client {
 	}
 }
 
-// ResolveEndpointPath 端点路径（对齐 .NET SiteEndpointPathResolver）。
+// ResolveEndpointPath 端点路径（对齐 .NET SiteEndpointPathResolver；v1internal:* 保持根相对）。
 func ResolveEndpointPath(mode, endpoint string) string {
 	normalized := strings.Trim(endpoint, "/")
+	if strings.HasPrefix(strings.ToLower(normalized), "v1internal:") {
+		return "/" + normalized
+	}
 	if strings.EqualFold(strings.TrimSpace(mode), "versioned-base") {
 		return "/" + normalized
 	}
@@ -119,8 +127,10 @@ func (f *Forwarder) Forward(ctx context.Context, req *ForwardRequest) *ForwardRe
 	currentAPIKey := req.TargetAPIKey
 	rateLimit429Count, rateLimit429Retries := 0, 0
 	body, bodyIsPrepared := prepareRequestBody(req)
+	body = f.applyChannelRewrite(req, body)
 	isStreaming := req.EnableStreaming || (!bodyIsPrepared && isStreamingRequest(req.RequestBody))
-	forceUpstreamStream := !isStreaming && strings.EqualFold(strings.TrimSpace(req.ForwardHeaders.Get(ForceStreamHeader)), "true")
+	fsHdr := strings.TrimSpace(req.ForwardHeaders.Get(ForceStreamHeader))
+	forceUpstreamStream := !isStreaming && (strings.EqualFold(fsHdr, "true") || fsHdr == "1")
 	if forceUpstreamStream {
 		body = forceStreamTrue(body)
 	}
@@ -270,12 +280,17 @@ func (f *Forwarder) consumeStreaming(ctx context.Context, resp *http.Response, r
 	scanner.Buffer(make([]byte, 64*1024), 8*1024*1024) // SSE 行缓冲红线：64KB 起步 8MB 封顶
 	firstAt := int64(-1)
 	var sawDone bool
+	var sseBuf bytes.Buffer
 	for scanner.Scan() {
 		if ctx.Err() != nil {
 			res.IsCanceled = true
 			break
 		}
 		line := scanner.Bytes()
+		if forceStream && sseBuf.Len() < maxResponseBody {
+			sseBuf.Write(line)
+			sseBuf.WriteByte('\n')
+		}
 		if len(line) == 0 {
 			continue
 		}
@@ -285,10 +300,16 @@ func (f *Forwarder) consumeStreaming(ctx context.Context, resp *http.Response, r
 			res.HasStartedStreaming = true
 		}
 		res.StreamDurationMs = msSince(start)
-		if strings.HasPrefix(string(line), "data:") {
-			payload := strings.TrimSpace(string(line[5:]))
-			if payload == "[DONE]" {
+		lineStr := string(line)
+		if strings.HasPrefix(lineStr, "event:") && strings.EqualFold(strings.TrimSpace(lineStr[6:]), "message_stop") {
+			sawDone = true
+		}
+		if strings.HasPrefix(lineStr, "data:") {
+			payload := strings.TrimSpace(lineStr[5:])
+			if payload == "[DONE]" || strings.Contains(payload, `"type":"response.completed"`) || strings.Contains(payload, `"type": "response.completed"`) || strings.Contains(payload, `"finishReason"`) {
 				sawDone = true
+			}
+			if payload == "[DONE]" {
 				break
 			}
 			if in, cached, out, ok := extractUsageFromSSEPayload(payload, req.ProtocolType); ok {
@@ -308,14 +329,32 @@ func (f *Forwarder) consumeStreaming(ctx context.Context, resp *http.Response, r
 	}
 	res.TotalDurationMs = msSince(totalStart)
 	if forceStream && !res.IsCanceled {
+		rawSSE := sseBuf.Bytes()
+		if strings.EqualFold(req.ProtocolType, "Gemini") {
+			if geminiSSEHasFinishReason(string(rawSSE)) {
+				res.Body = rawSSE
+				res.IsStreamInterrupted = false
+			} else {
+				res.IsStreamInterrupted = true
+			}
+		} else if agg := aggregateIfSSE(req.ProtocolType, &http.Response{Header: http.Header{"Content-Type": []string{"text/event-stream"}}}, rawSSE); agg != nil {
+			res.Body = agg
+			res.IsStreamInterrupted = false
+			in, cached, out := ExtractUsage(agg, req.ProtocolType)
+			if in+cached+out > 0 {
+				res.InputTokens, res.CachedTokens, res.OutputTokens = in, cached, out
+			}
+		}
 		// 强制流式聚合失败即失败（非流式语义）
-		if res.IsStreamInterrupted {
+		if res.IsStreamInterrupted || len(res.Body) == 0 {
 			res.Success = false
 			if res.ErrorMessage == "" {
 				res.ErrorMessage = "上游流未完整收尾"
 			}
 			return res
 		}
+		res.Success = true
+		return res
 	}
 	if res.IsCanceled {
 		res.Success = false
@@ -331,20 +370,93 @@ func (f *Forwarder) consumeStreaming(ctx context.Context, resp *http.Response, r
 // Send 暴露给入站流式直连（返回未读响应体，调用方负责关闭）。
 func (f *Forwarder) Send(ctx context.Context, req *ForwardRequest) (*http.Response, error) {
 	body, _ := prepareRequestBody(req)
+	body = f.applyChannelRewrite(req, body)
 	return f.send(ctx, req, body, req.TargetAPIKey, req.EnableStreaming)
 }
 
+// SendWithRetry 流式转发前建连阶段支持 401 刷新/吊销、403 禁用、429 退避与连接级重试。
+// 成功返回 2xx *http.Response + resolvedKey；非 2xx/网络失败返回 nil resp + *ForwardResult（可直接记录遥测与熔断）。
+func (f *Forwarder) SendWithRetry(ctx context.Context, req *ForwardRequest) (*http.Response, *ForwardResult, string) {
+	attempts := maxInt(0, req.RetryCount) + 1
+	maxAttempts := attempts
+	if req.RefreshAPIKey != nil {
+		maxAttempts++
+	}
+	tokenRefreshAttempted := false
+	currentAPIKey := req.TargetAPIKey
+	rateLimit429Count, rateLimit429Retries := 0, 0
+	body, _ := prepareRequestBody(req)
+	body = f.applyChannelRewrite(req, body)
+	totalStart := time.Now()
+
+	for attempt := 0; attempt < maxAttempts; {
+		resp, err := f.send(ctx, req, body, currentAPIKey, req.EnableStreaming)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, &ForwardResult{IsCanceled: true, IsStreaming: req.EnableStreaming,
+					TotalDurationMs: msSince(totalStart), ErrorMessage: err.Error()}, currentAPIKey
+			}
+			if attempt >= maxAttempts-1 {
+				return nil, &ForwardResult{Success: false, StatusCode: 502, IsStreaming: req.EnableStreaming,
+					TotalDurationMs: msSince(totalStart), ErrorMessage: upstreamError(err), RateLimitRetryCount: rateLimit429Retries}, currentAPIKey
+			}
+			attempt++
+			continue
+		}
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			return resp, nil, currentAPIKey
+		}
+		res, advance, nextKey := f.handleUpstreamError(ctx, resp, req, currentAPIKey, &tokenRefreshAttempted,
+			&rateLimit429Count, &rateLimit429Retries, req.EnableStreaming, totalStart)
+		_ = resp.Body.Close()
+		currentAPIKey = nextKey
+		if res != nil {
+			return nil, res, currentAPIKey
+		}
+		if advance {
+			attempt++
+		}
+	}
+	return nil, &ForwardResult{Success: false, StatusCode: 502, IsStreaming: req.EnableStreaming,
+		TotalDurationMs: msSince(totalStart), ErrorMessage: "转发尝试耗尽", RateLimitRetryCount: rateLimit429Retries}, currentAPIKey
+}
+
+// applyChannelRewrite 渠道内容改写（WorkBuddy 11128 等）。
+func (f *Forwarder) applyChannelRewrite(req *ForwardRequest, body []byte) []byte {
+	if f.ChannelRewrite == nil || req.ForwardHeaders == nil {
+		return body
+	}
+	ch := strings.TrimSpace(req.ForwardHeaders.Get(RewriteChannelHeader))
+	if ch == "" {
+		return body
+	}
+	return f.ChannelRewrite(ch, body)
+}
+
 // send 构建并发送上游请求（认证头对齐 .NET BuildRequestMessage：Anthropic x-api-key
-// 默认 / bearer 模式切换；Gemini x-goog-api-key；其余 Bearer）。
+// 默认 / bearer 模式切换；Gemini x-goog-api-key 或 Google Antigravity Bearer + chunked + gzip）。
 
 func (f *Forwarder) send(ctx context.Context, req *ForwardRequest, body []byte, apiKey string, streaming bool) (*http.Response, error) {
 	url := BuildUpstreamURL(req.TargetBaseURL, req.EndpointPathMode, req.TargetPath)
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+	googleAccount := req.IsGoogleAccount || strings.EqualFold(req.ManagedSource, "Google")
+	var reqBody io.Reader
+	if googleAccount {
+		// 隐藏 Content-Length 触发 Transfer-Encoding: chunked（对齐官方 Antigravity CLI 抓包）
+		reqBody = struct{ io.Reader }{bytes.NewReader(body)}
+	} else {
+		reqBody = bytes.NewReader(body)
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, reqBody)
 	if err != nil {
 		return nil, err
 	}
+	if googleAccount {
+		httpReq.ContentLength = -1
+	}
 	proto := req.ProtocolType
 	switch {
+	case googleAccount:
+		httpReq.Header.Set("Authorization", "Bearer "+apiKey)
 	case strings.EqualFold(proto, "Anthropic"):
 		if strings.EqualFold(strings.TrimSpace(req.ForwardHeaders.Get(AuthModeHeader)), "bearer") {
 			httpReq.Header.Set("Authorization", "Bearer "+apiKey)
@@ -362,8 +474,9 @@ func (f *Forwarder) send(ctx context.Context, req *ForwardRequest, body []byte, 
 	for k, vs := range req.ForwardHeaders {
 		lk := strings.ToLower(k)
 		switch lk {
-		case "authorization", "x-api-key", "anthropic-version", "host", "content-length":
-			continue // 保留上文设置的鉴权头；禁透传 hop 头
+		case "authorization", "x-api-key", "x-goog-api-key", "anthropic-version", "host", "content-length",
+			"x-aitool-rewrite-channel", "x-aitool-force-stream", "x-aitool-auth-mode":
+			continue // 保留上文设置的鉴权头；禁透传 hop 与内部标记头
 		}
 		for _, v := range vs {
 			httpReq.Header.Add(k, v)
@@ -372,12 +485,38 @@ func (f *Forwarder) send(ctx context.Context, req *ForwardRequest, body []byte, 
 	if httpReq.Header.Get("Content-Type") == "" {
 		httpReq.Header.Set("Content-Type", "application/json")
 	}
-	httpReq.Header.Set("Accept", "text/event-stream")
+	if httpReq.Header.Get("Accept") == "" {
+		httpReq.Header.Set("Accept", "text/event-stream")
+	}
 	client := f.Client
 	if req.Client != nil {
 		client = req.Client
 	}
-	return client.Do(httpReq)
+	resp, err := client.Do(httpReq)
+	if err != nil {
+		return nil, err
+	}
+	if strings.Contains(strings.ToLower(resp.Header.Get("Content-Encoding")), "gzip") {
+		gz, gerr := gzip.NewReader(resp.Body)
+		if gerr == nil {
+			resp.Body = &gzipReadCloser{gz: gz, raw: resp.Body}
+			resp.Header.Del("Content-Encoding")
+			resp.Header.Del("Content-Length")
+			resp.ContentLength = -1
+		}
+	}
+	return resp, nil
+}
+
+type gzipReadCloser struct {
+	gz  *gzip.Reader
+	raw io.ReadCloser
+}
+
+func (g *gzipReadCloser) Read(p []byte) (int, error) { return g.gz.Read(p) }
+func (g *gzipReadCloser) Close() error {
+	_ = g.gz.Close()
+	return g.raw.Close()
 }
 
 // ---- 请求体准备 ----
@@ -486,9 +625,13 @@ func readBodyLimited(r io.Reader, max int64) ([]byte, error) {
 }
 
 func msSince(t time.Time) int64 {
-	d := time.Since(t).Milliseconds()
-	if d < 0 {
-		return 0
+	elapsed := time.Since(t)
+	if elapsed <= 0 {
+		return 1
+	}
+	d := elapsed.Milliseconds()
+	if d <= 0 {
+		return 1
 	}
 	return d
 }

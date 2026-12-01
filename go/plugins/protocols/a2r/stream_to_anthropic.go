@@ -17,6 +17,9 @@ type responsesOutputItemState struct {
 	HasReasoningDelta bool
 }
 
+// ResponsesToAnthropicStreamState 逐事件直转状态（导出别名）。
+type ResponsesToAnthropicStreamState = responsesToAnthropicStreamState
+
 // responsesToAnthropicStreamState 逐事件直转状态。
 type responsesToAnthropicStreamState struct {
 	Core                  *anthropicCoreState

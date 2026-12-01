@@ -406,27 +406,27 @@ go/
 
 > **阶段目标**：建成读取 `atomic.Pointer[CompiledPipeline]` 的代理执行内核，挂入客户端模拟、路由策略、流式守护与批量日志插件，端到端跑通 OpenAI 同协议转发。
 
-- [ ] **G3.1 客户端模拟、头模板与 Antigravity 发送边界插件（`plugins/network/egress`）**
+- [x] **G3.1 客户端模拟、头模板与 Antigravity 发送边界插件（`plugins/network/egress`）**
   - 对照：`ClientEmulationEngine.cs`、`HeaderProfileCatalogService.cs`、`AntigravityDesktopHeaders.cs`、`ClientVersionText.cs`、`client-header-profiles.json`。
   - 覆盖全部内置预设、占位符求值、控制字符校验、`AntigravityDesktopHeaders` 旧头清理 + `v1internal:` chunked（`ContentLength = -1`）+ 流式 gzip 解码。
   - **DoD**：复刻 `ClientEmulationEngineTests`、`HeaderProfileCatalogUpgradeTests`、`AntigravityDesktopHeaderTests`、`ClientVersionTextTests`。
-- [ ] **G3.2 可插拔路由过滤、评分与故障分类插件集（`plugins/proxy/core/routing`）**
+- [x] **G3.2 可插拔路由过滤、评分与故障分类插件集（`plugins/proxy/core/routing`）**
   - 对照：`ProxyProtocolResolver.cs`、`RouteCircuitStateStore.cs`、`ModelConcurrencyLimiter.cs`、`RouteCandidatePolicyService.cs`、`RouteAttemptTracker.cs`、`SiteKeySelector.cs`、`SiteEndpointPathResolver.cs`。
   - 拆分为独立可插拔的 Filter / Scorer / Classifier：熔断分级冷却（配额 8 天 / 429 1 小时）、模型并发限流（`SkipOnFull` / `WaitForSlot`）、5 分钟会话亲和（512 项 O(n) 淘汰）、配额最快重置排序（60s 批量缓存）、严格 400/413/422 关键词判定。
   - **DoD**：复刻全部 6 个路由与限流测试集（`go test -race` 全绿）。
-- [ ] **G3.3 流式守护钩子插件（`SseHeadBuffer` + `ReplyLoopDetector` + `SseTerminatorWriter`）**
+- [x] **G3.3 流式守护钩子插件（`SseHeadBuffer` + `ReplyLoopDetector` + `SseTerminatorWriter`）**
   - 对照：`SseHeadBuffer`、`ReplyLoopDetector.cs`、`SseTerminatorWriter.cs`、`HttpErrorBodyReader.cs`。
   - 以 `ProxyLifecycleHook` (`OnStreamChunk`) 接入，配合 `sync.Pool` 复用读缓冲并封顶上限。
   - **DoD**：复刻 `SseHeadBufferTests`、`SseTerminatorWriterTests`。
-- [ ] **G3.4 核心转发执行循环（`plugins/proxy/core/forward.go`）**
+- [x] **G3.4 核心转发执行循环（`plugins/proxy/core/forward.go`）**
   - 对照：`ProxyForwardService.cs`（2,453 行）。
   - 驱动 7 阶段 `ProxyLifecycleHook`、候选故障转移、强制流式聚合（`X-AITool-Force-Stream`）、429 `Retry-After` 退避（1.5s / 封顶 10s）、连接/首字节/流式空闲超时、客户端取消即止不回退。
   - **DoD**：复刻 `ProxyForwardServiceRealHttpTests`、`ProxyForwardServiceResponseTests`、`RateLimitRetryTests`、`StreamingTimeoutBoundaryTests`、`ForceStreamTests`、`ForceStreamForwardE2eTests`。
-- [ ] **G3.5 用量日志批写与站点使用追踪插件（`TelemetrySinkPlugin` + `BackgroundJobPlugin`）**
+- [x] **G3.5 用量日志批写与站点使用追踪插件（`TelemetrySinkPlugin` + `BackgroundJobPlugin`）**
   - 对照：`ProxyUsageLogBatchWriter.cs`、`UsageLogService.cs`、`SiteUsageTracker.cs`、`UsageLogErrorClassifier.cs`。
   - 有界 `chan` 4096（批量 100 条或 800ms 经 `writerDB` 刷盘，优雅停机排空），精确四元组 Token 计费。
   - **DoD**：复刻 `UsageLogServiceTests`、`SiteUsageTrackerTests`、`UsageLogErrorClassifierTests`。
-- [ ] **G3.6 OpenAI 入站插件（`plugins/inbound/openai`）端到端打通**
+- [x] **G3.6 OpenAI 入站插件（`plugins/inbound/openai`）端到端打通**
   - 对照：`OpenAiProxyController.cs`、`.Helpers.cs`、`.Streaming.cs`。
   - 挂载 `GET /v1/models`、`GET /v1/models/{modelId}`、`POST /v1/chat/completions`、`POST /v1/completions`、`POST /v1/embeddings`。
   - **DoD**：复刻 `ProxyFallbackFlowTests`、`ProxyResilienceTests`、`ProxyRoutingSwitchE2eTests`；此时已拥有一个可跑真实流式代理的 **~20–30 MB 极简 Go 插件化网关**！
@@ -437,27 +437,27 @@ go/
 
 > **阶段目标**：将 `src/AITool.Protocol/`（16,526 行）拆为 **6 个高内聚 Go 协议插件**，每个子阶段先固化 `.NET` 导出的黄金 JSON/SSE 样本集，要求语义 100% 逐项一致。
 
-- [ ] **G4.1 协议公共底座、兼容规则集与 WorkBuddy 渠道改写插件（`protocols/core` + `protocols/workbuddy`）**
+- [x] **G4.1 协议公共底座、兼容规则集与 WorkBuddy 渠道改写插件（`protocols/core` + `protocols/workbuddy`）**
   - 对照：`ProxyProtocolBridge.Core.cs`、`Helpers.cs`、`WorkBuddyChatAdapter.cs`。
   - 覆盖 `ResolveReasoningEffort`、兼容规则集执行器（`strip`/`rename`/`default`/`keep_reasoning`）、四元组 Usage 提取、`WorkBuddyChatAdapter`（11128 改写、`developer` 归一、`max_completion_tokens`、首条 system 补齐）。
   - **DoD**：复刻 `ReasoningEffortPriorityTests`、`WorkBuddyChatAdapterTests`。
-- [ ] **G4.2 OpenAI ↔ Anthropic 桥接与 Anthropic 入站插件（`inbound/anthropic` + `protocols/openai_anthropic`）**
+- [x] **G4.2 OpenAI ↔ Anthropic 桥接与 Anthropic 入站插件（`inbound/anthropic` + `protocols/openai_anthropic`）**
   - 对照：`ProxyProtocolBridge.RequestConvert.cs`、`ResponseConvert.cs`、`StreamToAnthropic.cs`、`AnthropicProxyController.cs`。
   - 挂载 `POST /v1/messages`、`POST /v1/messages/count_tokens`；覆盖多模态、thinking、并发工具调用、双向 SSE 状态机与 legacy `/v1/completions`。
   - **DoD**：复刻 `AnthropicProxyControllerTests`、`OpenAiCrossProtocolProxyTests`、`ProxyProtocolBridgeResponseConversionTests`、`ProxyProtocolBridgeStreamStateTests`、`ProxyProtocolBridgeThinkingTests`。
-- [ ] **G4.3 OpenAI Chat ↔ Responses 桥接与 Responses 入站插件（`inbound/responses` + `protocols/responses`）**
+- [x] **G4.3 OpenAI Chat ↔ Responses 桥接与 Responses 入站插件（`inbound/responses` + `protocols/responses`）**
   - 对照：`ProxyProtocolBridge.Responses.cs`（3,892 行）、`OpenAiProxyController.Responses.cs`（1,405 行）、`GatewayWebSocketTurn.cs`。
   - 挂载 `POST /v1/responses`、**WebSocket `GET /v1/responses`**（`coder/websocket`）、`POST /v1/responses/compact`；覆盖全部 item 类型与双向实时 SSE 状态机。
   - **DoD**：复刻 `ResponsesProxyTests`、`ProtocolConversionRepairTests`。
-- [ ] **G4.4 Anthropic ↔ Responses 直转插件（`protocols/anthropic_responses`）**
+- [x] **G4.4 Anthropic ↔ Responses 直转插件（`protocols/anthropic_responses`）**
   - 对照：`ProxyProtocolBridge.BridgeAnthropicResponses.cs`（3,032 行）。
   - 保留 `aitool-anthropic-thinking-v1:` 签名、服务端 `web_search`、`document ↔ input_file`、4 桶 usage、并发 `tool_use`、billings 剥离、SSE 终态补全。
   - **DoD**：复刻 `ProxyProtocolBridgeDirectBridgeTests`。
-- [ ] **G4.5 Gemini / Antigravity 桥接插件（`protocols/gemini`）**
+- [x] **G4.5 Gemini / Antigravity 桥接插件（`protocols/gemini`）**
   - 对照：`ProxyProtocolBridge.Gemini.cs`（1,973 行）、`GeminiResponse.cs`（1,469 行）、`OpenAiProxyController.GeminiStreaming.cs`（449 行）。
   - 覆盖 `v1internal` 封套、Schema 递归清洗、`thinkingConfig`、`alt=sse` `finishReason` 预检与 `usageMetadata` 字段级最后非零合并、转出 OpenAI/Anthropic/Responses。
   - **DoD**：复刻 `ProxyProtocolBridgeGeminiTests`、`GeminiSchemaCrashTests`、`GeminiForwardPipelineTests`、`GeminiProxyEndToEndTests` 协议部分。
-- [ ] **G4.6 Codex 工具规范化与本地压缩插件（`protocols/codex_tools`）**
+- [x] **G4.6 Codex 工具规范化与本地压缩插件（`protocols/codex_tools`）**
   - 对照：`ProxyProtocolBridge.CodexTools.cs`（1,466 行）。
   - 覆盖 `additional_tools`、命名空间、`custom_tool_call`、`tool_search`、Schema 清洗、`call_id`/`item_id` 规范化、孤儿工具输出修复、`aitool-compact-v1:` / `magpie1:` 本地压缩。
   - **DoD**：复刻 `CodexProtocolCompatibilityTests`、`CodexSessionReliabilityRegressionTests`，通过 `ProtocolSyncCheck` 覆盖核对。
@@ -468,15 +468,15 @@ go/
 
 > **阶段目标**：将三大账号风控防线以高优先级插件接入微内核，零静默直连回退、零跨账号串上下文。
 
-- [ ] **G5.1 账号三态出口网络插件（`plugins/network/egress` + 管理接口）**
+- [x] **G5.1 账号三态出口网络插件（`plugins/network/egress` + 管理接口）**
   - 对照：`ProxyProfileSecretService.cs`、`EgressProxyValidator.cs`、`AccountNetworkPolicyStore.cs`、`AccountNetworkClientFactory.cs`、`NetworkTransport.cs`、`ForwardNetworkPolicyResolver.cs`、`ProxyProfilesApiController.cs`、`AccountNetworkPoliciesApiController.cs`。
   - 实现 64 池 LRU 隔离 `http.Client`/`http.Transport`（按 Identity/Purpose/Mode/ProfileId/Revision 分池，30 分钟宽限回收，禁 Cookie，显式代理凭据，Fail-Closed 不回退直连）+ 测试 `RoundTripper` 注入。
   - **DoD**：复刻全部 11 个网络隔离测试集（`EgressProxyValidatorTests` ～ `NetworkSecurityStartupTests`）。
-- [ ] **G5.2 衍生会话隔离钩子插件（`plugins/guards/session_isolation`）**
+- [x] **G5.2 衍生会话隔离钩子插件（`plugins/guards/session_isolation`）**
   - 对照：`SessionIsolationKeyStore.cs`、`SessionIsolationDeriver.cs`、`AccountSessionIsolationService.cs`、`AuxiliarySessionPreparation.cs`。
   - 挂载于 `BeforeUpstreamSend`，256-bit 主密钥 + `HMAC-SHA256` 派生全会话字段，同主密钥输出与 `.NET` 逐字节一致。
   - **DoD**：复刻 `SessionIsolationKeyTests`、`AccountSessionIsolationTests`。
-- [ ] **G5.3 Responses 引用归属守卫插件（`plugins/guards/upstream_reference`）**
+- [x] **G5.3 Responses 引用归属守卫插件（`plugins/guards/upstream_reference`）**
   - 对照：`UpstreamReferenceOwnerStore.cs`、`UpstreamReferenceGuard.cs`。
   - 挂载于 `BeforeRouteSelect`（剥离前提取）、`RouteCandidateFilter`（强制绑定同 owner+origin+protocol）与 `BeforeClientExpose`（暴露 ID 前原子提交 24h TTL）。
   - **DoD**：复刻 `UpstreamReferenceOwnerTests`、`ProxyForwardServiceReferenceGuardTests`、`OrdinaryReferenceHeaderRegressionTests`。

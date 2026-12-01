@@ -16,6 +16,14 @@ type responsesToolCallState struct {
 	Arguments strings.Builder
 }
 
+// ChatToResponsesStreamState 导出别名（Anthropic → Responses 流式状态）。
+type ChatToResponsesStreamState = chatToResponsesStreamState
+
+// NewChatToResponsesStreamState 构造 Anthropic → Responses 流式状态。
+func NewChatToResponsesStreamState() *ChatToResponsesStreamState {
+	return newChatToResponsesStreamState()
+}
+
 // chatToResponsesStreamState 流式状态（对齐 .NET ChatToResponsesStreamState 本方向使用面）。
 type chatToResponsesStreamState struct {
 	CacheCreationTokens       int

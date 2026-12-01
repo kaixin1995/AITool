@@ -6,6 +6,7 @@ package inbound
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -17,16 +18,26 @@ import (
 	"github.com/kaixin1995/AITool/go/internal/domain"
 	"github.com/kaixin1995/AITool/go/internal/metadata"
 	"github.com/kaixin1995/AITool/go/pkg/pluginsdk"
+	protocore "github.com/kaixin1995/AITool/go/plugins/protocols/core"
 	core "github.com/kaixin1995/AITool/go/plugins/proxy/core"
 )
 
 // Deps 入站依赖（宿主装配）。
 type Deps struct {
-	Cache       *metadata.Cache
-	Circuits    *core.CircuitStore
-	Concurrency *core.ConcurrencyLimiter
-	Forwarder   *core.Forwarder
-	Telemetry   *core.UsageLogWriter
+	Cache          *metadata.Cache
+	Circuits       *core.CircuitStore
+	Concurrency    *core.ConcurrencyLimiter
+	Forwarder      *core.Forwarder
+	Telemetry      *core.UsageLogWriter
+	Reader         *sql.DB
+	Policy         *core.CandidatePolicy
+	Converters     *protocore.ConverterRegistry
+	Egress         EgressResolver
+	SessionGuard   SessionGuard
+	RefGuard       ReferenceGuard
+	OAuth          OAuthCoordinator
+	HeaderProfiles HeaderProfileSource
+	TraceHook      UsageTraceHook
 }
 
 // Plugin 入站协议插件（扩展点 2）。
@@ -59,9 +70,9 @@ var _ pluginsdk.Plugin = (*Plugin)(nil)
 func (p *Plugin) mountRoutes(r chi.Router) {
 	r.Get("/models", p.handleModels)
 	r.Get("/models/{modelId}", p.handleModelDetail)
-	r.Post("/chat/completions", p.handleChatCompletions)
-	r.Post("/completions", p.handleCompletions)
-	r.Post("/embeddings", p.handleEmbeddings)
+	r.Post("/chat/completions", p.handleChatCompletionsV2)
+	r.Post("/completions", p.handleCompletionsV2)
+	r.Post("/embeddings", p.handleEmbeddingsV2)
 }
 
 // ---- 工具 ----
