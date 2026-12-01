@@ -225,6 +225,10 @@ func main() {
 		logger.Error("宿主: 注册扩展入站/出口插件失败", "error", err)
 		os.Exit(1)
 	}
+	if err := gwWiring.registerObservabilityPlugins(k, pricingSvc, metaCache, inboundPlugin, circuits, telemetry); err != nil {
+		logger.Error("宿主: 注册管理可观测性插件失败", "error", err)
+		os.Exit(1)
+	}
 	if err := k.Register(adminCore); err != nil {
 		logger.Error("宿主: 注册管理核心失败", "error", err)
 		os.Exit(1)

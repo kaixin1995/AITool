@@ -25,6 +25,12 @@ import (
 	"github.com/kaixin1995/AITool/go/pkg/pluginsdk"
 )
 
+// SiteQuotaHandler 站点额度供应商适配器（Phase 8 sitequota 插件注入）。
+type SiteQuotaHandler interface {
+	GetOverview(ctx context.Context) (any, error)
+	RefreshSite(ctx context.Context, siteID string) (res any, found bool, err error)
+}
+
 // Deps 插件依赖（宿主装配时注入）。
 type Deps struct {
 	Reader *sql.DB
@@ -41,6 +47,8 @@ type Deps struct {
 	CatalogHTTP func(ctx context.Context, egressProxyURL string) (*http.Client, func(), error)
 	// CatalogTaskLimit 并发批量抓取最大任务数（<=0 默认 16）。
 	CatalogTaskLimit int
+	// SiteQuota 站点额度服务适配器（nil = /quota/overview 返回空、/quota/refresh 返回 501）。
+	SiteQuota SiteQuotaHandler
 }
 
 type busIface interface {
@@ -167,9 +175,10 @@ type sitePayload struct {
 	SupportsAnthropic bool   `json:"supportsAnthropic"`
 	SupportsResponses bool   `json:"supportsResponses"`
 	ClientEmulation   string `json:"clientEmulation"`
-	ExtraHeadersJson  string `json:"extraHeadersJson"`
-	EgressProxyUrl    string `json:"egressProxyUrl"`
-	IsEnabled         *bool  `json:"isEnabled"`
+	ExtraHeadersJson  string  `json:"extraHeadersJson"`
+	EgressProxyUrl    string  `json:"egressProxyUrl"`
+	QuotaBalanceJson  *string `json:"quotaBalanceJson"`
+	IsEnabled         *bool   `json:"isEnabled"`
 	Keys              []struct {
 		KeyValue  string `json:"keyValue"`
 		Remark    string `json:"remark"`
@@ -201,6 +210,11 @@ func normalizeSitePayload(in *sitePayload) domain.Site {
 	}
 	if in.EgressProxyUrl != "" {
 		s.EgressProxyUrl = &in.EgressProxyUrl
+	}
+	if in.QuotaBalanceJson != nil {
+		if t := strings.TrimSpace(*in.QuotaBalanceJson); t != "" {
+			s.QuotaBalanceJson = &t
+		}
 	}
 	s.IsEnabled = in.IsEnabled == nil || *in.IsEnabled
 	return s
@@ -235,6 +249,7 @@ func (p *Plugin) listSites(w http.ResponseWriter, r *http.Request) {
 			"supportsResponses": s.SupportsResponses, "protocolType": s.ProtocolType,
 			"clientEmulation":  s.ClientEmulation,
 			"extraHeadersJson": deref(s.ExtraHeadersJson), "egressProxyUrl": deref(s.EgressProxyUrl),
+			"quotaBalanceJson": deref(s.QuotaBalanceJson),
 			"isEnabled": s.IsEnabled, "createdAt": domain.FormatDbTimeJSON(s.CreatedAt.Time),
 		})
 	}
@@ -315,7 +330,7 @@ func (p *Plugin) getSite(w http.ResponseWriter, r *http.Request) {
 		"supportsOpenAi": s.SupportsOpenAi, "supportsAnthropic": s.SupportsAnthropic,
 		"supportsResponses": s.SupportsResponses, "protocolType": s.ProtocolType,
 		"clientEmulation": s.ClientEmulation, "extraHeadersJson": deref(s.ExtraHeadersJson),
-		"egressProxyUrl": deref(s.EgressProxyUrl), "isEnabled": s.IsEnabled,
+		"egressProxyUrl": deref(s.EgressProxyUrl), "quotaBalanceJson": deref(s.QuotaBalanceJson), "isEnabled": s.IsEnabled,
 		"createdAt": domain.FormatDbTimeJSON(s.CreatedAt.Time),
 		"keys":      keyItems,
 	}, "")
@@ -337,7 +352,15 @@ func (p *Plugin) updateSite(w http.ResponseWriter, r *http.Request) {
 	updated.Id = s.Id
 	updated.CreatedAt = s.CreatedAt
 	updated.ManagedSource = s.ManagedSource
-	updated.QuotaBalanceJson = s.QuotaBalanceJson
+	if in.QuotaBalanceJson != nil {
+		if t := strings.TrimSpace(*in.QuotaBalanceJson); t != "" {
+			updated.QuotaBalanceJson = &t
+		} else {
+			updated.QuotaBalanceJson = nil
+		}
+	} else {
+		updated.QuotaBalanceJson = s.QuotaBalanceJson
+	}
 	// 编辑不直接改 ApiKey（密钥经 keys 子端点管理；兼容保留原值）
 	updated.ApiKey = s.ApiKey
 	if err := storage.Update(r.Context(), p.d.Writer, &updated, `Id = ?`, id); err != nil {
@@ -651,14 +674,37 @@ func (p *Plugin) toggleSiteKey(w http.ResponseWriter, r *http.Request) {
 	ok(w, map[string]any{"isEnabled": k.IsEnabled}, "")
 }
 
-// ---- 站点额度（占位：Phase 8 sitequota 插件接入后返回真实数据） ----
+// ---- 站点额度（Phase 8 sitequota 插件接入后返回真实数据） ----
 
 func (p *Plugin) quotaOverview(w http.ResponseWriter, r *http.Request) {
-	ok(w, []map[string]any{}, "")
+	if p.d.SiteQuota == nil {
+		ok(w, []map[string]any{}, "")
+		return
+	}
+	overview, err := p.d.SiteQuota.GetOverview(r.Context())
+	if err != nil {
+		fail(w, http.StatusInternalServerError, err.Error(), domain.ErrInternal)
+		return
+	}
+	writeJSON(w, http.StatusOK, overview)
 }
 
 func (p *Plugin) quotaRefresh(w http.ResponseWriter, r *http.Request) {
-	fail(w, http.StatusNotImplemented, "站点余额供应商将在 Phase 8 提供", "not_implemented")
+	if p.d.SiteQuota == nil {
+		fail(w, http.StatusNotImplemented, "站点余额供应商将在 Phase 8 提供", "not_implemented")
+		return
+	}
+	id := chi.URLParam(r, "id")
+	res, found, err := p.d.SiteQuota.RefreshSite(r.Context(), id)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, err.Error(), domain.ErrInternal)
+		return
+	}
+	if !found {
+		fail(w, http.StatusNotFound, "站点不存在或不支持额度查询", "site_not_found")
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func sortKeysByPriority(keys []domain.SiteKey) {

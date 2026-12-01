@@ -12,8 +12,14 @@ import (
 	"github.com/kaixin1995/AITool/go/internal/kernel"
 	"github.com/kaixin1995/AITool/go/internal/metadata"
 	"github.com/kaixin1995/AITool/go/internal/netpolicy"
+	"github.com/kaixin1995/AITool/go/internal/pricing"
 	"github.com/kaixin1995/AITool/go/internal/proxywiring"
 	admincore "github.com/kaixin1995/AITool/go/plugins/admin/core"
+	"github.com/kaixin1995/AITool/go/plugins/admin/observability/analytics"
+	"github.com/kaixin1995/AITool/go/plugins/admin/observability/chat"
+	"github.com/kaixin1995/AITool/go/plugins/admin/observability/detection"
+	"github.com/kaixin1995/AITool/go/plugins/admin/observability/health"
+	"github.com/kaixin1995/AITool/go/plugins/admin/observability/usagelogs"
 	"github.com/kaixin1995/AITool/go/plugins/guards/session_isolation"
 	"github.com/kaixin1995/AITool/go/plugins/guards/upstream_reference"
 	"github.com/kaixin1995/AITool/go/plugins/network/egress"
@@ -29,6 +35,7 @@ import (
 	"github.com/kaixin1995/AITool/go/plugins/protocols/workbuddy"
 	coreproxy "github.com/kaixin1995/AITool/go/plugins/proxy/core"
 	"github.com/kaixin1995/AITool/go/plugins/proxy/inbound"
+	"github.com/kaixin1995/AITool/go/plugins/sitequota"
 	"github.com/kaixin1995/AITool/go/plugins/storage/sqlite"
 )
 
@@ -53,6 +60,7 @@ type gatewayWiring struct {
 	usageTracker      *inspection.SiteUsageTracker
 	devicePlugin      *devicehost.Plugin
 	poolsPlugin       *pools.Plugin
+	siteQuotaPlugin   *sitequota.Plugin
 	inspectionHandler inspection.HTTPHandler
 	inspectionPlugin  *inspection.Plugin
 	logger            *slog.Logger
@@ -158,28 +166,35 @@ func newGatewayWiring(
 		FeatureEnabled: featureEnabled,
 		Logger:         logger,
 	})
+	siteQuotaPlugin := sitequota.NewPlugin(sitequota.Deps{
+		Writer:        backend.Writer(),
+		Reader:        backend.Reader(),
+		ResolveClient: proxywiring.NewSiteQuotaClientResolver(egAdapter),
+		Logger:        logger,
+	})
 
 	return &gatewayWiring{
-		egressPlugin:  egPlugin,
-		egressAdapter: egAdapter,
-		headerCatalog: catalog,
-		headerAdapter: headerAdapter,
-		sessionSvc:    sessionSvc,
-		sessionAdapt:  &proxywiring.SessionAdapter{Service: sessionSvc},
-		refGuard:      upstream_reference.NewGuard(ownerStore),
-		refAdapt:      &proxywiring.ReferenceAdapter{Guard: upstream_reference.NewGuard(ownerStore)},
-		backend:       backend,
-		metaCache:     metaCache,
-		circuits:      circuits,
-		policy:        coreproxy.NewCandidatePolicy(backend.Reader(), circuits, coreproxy.NewSessionAffinity()),
-		scheduleStore: scheduleStore,
-		stateWriter:   stateWriter,
-		invalidator:   invalidator,
-		cacheAdapter:  cacheAdapter,
-		usageTracker:  usageTracker,
-		devicePlugin:  devPlugin,
-		poolsPlugin:   poolsPlugin,
-		logger:        logger,
+		egressPlugin:    egPlugin,
+		egressAdapter:   egAdapter,
+		headerCatalog:   catalog,
+		headerAdapter:   headerAdapter,
+		sessionSvc:      sessionSvc,
+		sessionAdapt:    &proxywiring.SessionAdapter{Service: sessionSvc},
+		refGuard:        upstream_reference.NewGuard(ownerStore),
+		refAdapt:        &proxywiring.ReferenceAdapter{Guard: upstream_reference.NewGuard(ownerStore)},
+		backend:         backend,
+		metaCache:       metaCache,
+		circuits:        circuits,
+		policy:          coreproxy.NewCandidatePolicy(backend.Reader(), circuits, coreproxy.NewSessionAffinity()),
+		scheduleStore:   scheduleStore,
+		stateWriter:     stateWriter,
+		invalidator:     invalidator,
+		cacheAdapter:    cacheAdapter,
+		usageTracker:    usageTracker,
+		devicePlugin:    devPlugin,
+		poolsPlugin:     poolsPlugin,
+		siteQuotaPlugin: siteQuotaPlugin,
+		logger:          logger,
 	}, nil
 }
 
@@ -255,6 +270,9 @@ func (w *gatewayWiring) buildInspection(
 
 func (w *gatewayWiring) wireAdminDeps(d admincore.Deps) admincore.Deps {
 	d.CatalogHTTP = w.egressAdapter.ResolveCatalogClient
+	if w.siteQuotaPlugin != nil {
+		d.SiteQuota = w.siteQuotaPlugin.Service()
+	}
 	return d
 }
 
@@ -300,6 +318,11 @@ func (w *gatewayWiring) registerExtendedPlugins(k *kernel.Kernel, inDeps inbound
 	if err := k.Register(w.poolsPlugin); err != nil {
 		return err
 	}
+	if w.siteQuotaPlugin != nil {
+		if err := k.Register(w.siteQuotaPlugin); err != nil {
+			return err
+		}
+	}
 	if w.inspectionPlugin != nil {
 		if err := k.Register(w.inspectionPlugin); err != nil {
 			return err
@@ -309,6 +332,64 @@ func (w *gatewayWiring) registerExtendedPlugins(k *kernel.Kernel, inDeps inbound
 		return err
 	}
 	if err := k.Register(inbound.NewResponses(inDeps)); err != nil {
+		return err
+	}
+	return nil
+}
+
+// registerObservabilityPlugins 注册 Phase 8 管理可观测性与调试对话五大插件（用量日志/分析/健康/探测/对话）。
+func (w *gatewayWiring) registerObservabilityPlugins(
+	k *kernel.Kernel,
+	pricingSvc *pricing.Service,
+	metaCache *metadata.Cache,
+	inPlugin *inbound.Plugin,
+	circuits *coreproxy.CircuitStore,
+	telemetry *coreproxy.UsageLogWriter,
+) error {
+	recordUsage := proxywiring.NewUsageRecorder(telemetry)
+	ulPlugin := usagelogs.NewPlugin(usagelogs.Deps{
+		Writer:  w.backend.Writer(),
+		Reader:  w.backend.Reader(),
+		Pricing: pricingSvc,
+		Logger:  w.logger,
+	})
+	anPlugin := analytics.NewPlugin(analytics.Deps{
+		Reader:  w.backend.Reader(),
+		Pricing: pricingSvc,
+		Logger:  w.logger,
+	})
+	hlPlugin := health.NewPlugin(health.Deps{
+		Writer: w.backend.Writer(),
+		Reader: w.backend.Reader(),
+	})
+	detPlugin := detection.NewPlugin(detection.Deps{
+		Writer:    w.backend.Writer(),
+		Reader:    w.backend.Reader(),
+		Forwarder: &proxywiring.ProbeForwarderAdapter{Inbound: inPlugin},
+		RecordLog: recordUsage,
+		Logger:    w.logger,
+	})
+	chatPlugin := chat.NewPlugin(chat.Deps{
+		Metadata:       metaCache,
+		Executor:       &proxywiring.ChatExecutorAdapter{Inbound: inPlugin},
+		Circuit:        &proxywiring.ChatCircuitAdapter{Store: circuits},
+		SessionFactory: proxywiring.NewChatStreamSessionFactory(),
+		RecordLog:      recordUsage,
+		Logger:         w.logger,
+	})
+	if err := k.Register(ulPlugin); err != nil {
+		return err
+	}
+	if err := k.Register(anPlugin); err != nil {
+		return err
+	}
+	if err := k.Register(hlPlugin); err != nil {
+		return err
+	}
+	if err := k.Register(detPlugin); err != nil {
+		return err
+	}
+	if err := k.Register(chatPlugin); err != nil {
 		return err
 	}
 	return nil

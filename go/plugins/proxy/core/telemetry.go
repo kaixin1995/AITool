@@ -193,7 +193,7 @@ func (w *UsageLogWriter) Close() {
 // SanitizeSource 来源归一（对齐 .NET ResolveRequestSource 白名单）。
 func SanitizeSource(source string) string {
 	switch strings.ToLower(strings.TrimSpace(source)) {
-	case "claude-code", "codex", "open-code", "zcode", "deepseek-harness", "chat", "detection-task":
+	case "claude-code", "codex", "open-code", "zcode", "deepseek-harness", "chat", "detection-task", "detection-manual":
 		return strings.ToLower(strings.TrimSpace(source))
 	default:
 		return "proxy"

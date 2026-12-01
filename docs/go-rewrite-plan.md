@@ -536,22 +536,22 @@ go/
 
 > **阶段目标**：补齐前端所有运营观测与测试视图对应的独立管理插件。
 
-- [ ] **G8.1 使用日志、回退统计与日志保留清理插件（`plugins/admin/observability/usagelogs`）**
+- [x] **G8.1 使用日志、回退统计与日志保留清理插件（`plugins/admin/observability/usagelogs`）**
   - 对照：`UsageLogsApiController.cs`、`RouteFallbackApiController.cs`、`LogRetentionService.cs`、`LogRetentionPruneService.cs`。
   - 全量 SQL 分页汇总 + 每日本地 03:00 定时清理（防跨午夜重复）。
   - **DoD**：复刻 `UsageLogsApiTests`、`LogRetentionServiceTests`、`LogRetentionPruneLogicTests`。
-- [ ] **G8.2 多维统计分析插件（`plugins/admin/observability/analytics`）**
+- [x] **G8.2 多维统计分析插件（`plugins/admin/observability/analytics`）**
   - 对照：`AnalyticsApiController.cs`（1,790 行）、`AnalyticsBackgroundQueryExecutor.cs`、`PercentileCalculator.cs`。
   - SQLite 下推聚合 + 有界后台 worker + 专用 64 条 / 20s 限容 LRU 缓存（供 Antigravity 卡片与分析页使用）。
   - **DoD**：复刻 `AnalyticsApiTests`、`AnalyticsBackgroundQueryExecutorTests`、`AnalyticsPricingApiTests`、`PercentileCalculatorTests`。
-- [ ] **G8.3 模型可用性检测、Cron 任务与健康监控插件（`plugins/admin/observability/{detection,health}`）**
+- [x] **G8.3 模型可用性检测、Cron 任务与健康监控插件（`plugins/admin/observability/{detection,health}`）**
   - 对照：`DetectionApiController.cs`、`DetectionTasksApiController.cs`、`DetectionTaskSchedulerService.cs`、`ModelHealthApiController.cs`、`ModelHealthRequestService.cs`、`AdminBackgroundTaskQueue.cs`。
   - **严守业务规则**：`/api/admin/detection/matrix` 与所有探测接口必须允许探测**已禁用站点**（仅排除禁用模型或禁用映射）。
   - **DoD**：复刻 `DetectionPageDisabledSiteTests`、`DetectionTaskSchedulerLogicTests`、`ModelHealthRequestServiceTests`、`ModelHealthDashboardTests`、`AdminBackgroundTaskQueueTests`。
-- [ ] **G8.4 站点余额查询插件族（`plugins/sitequota/{zhipu,deepseek,customexpr}`）**
+- [x] **G8.4 站点余额查询插件族（`plugins/sitequota/{zhipu,deepseek,customexpr}`）**
   - 对照：`SiteQuotaService.cs`、`Zhipu*`、`DeepSeek*`、`CustomBalance*`。
   - **DoD**：复刻全部 7 个站点余额测试集。
-- [ ] **G8.5 后台在线对话测试插件（`plugins/admin/observability/chat`）**
+- [x] **G8.5 后台在线对话测试插件（`plugins/admin/observability/chat`）**
   - 对照：`ChatApiController.cs`（2,185 行）。
   - **DoD**：复刻 `ChatApiTests`、`ChatRealForwardResponsesTests`；前端 `/chat` 全通。
 
