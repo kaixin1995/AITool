@@ -71,8 +71,15 @@ func (f *ModelFetcher) Fetch(ctx context.Context, accountKind, accessToken strin
 		return nil, oauthcore.ModelAccessTokenUnauthorized{}
 	}
 	body, err := io.ReadAll(resp.Body)
-	if err != nil && resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		return nil, err
+	if err != nil {
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			return nil, err
+		}
+		// Error body is best-effort diagnostic info; only caller cancellation (ctx) should abort.
+		// Internal timeouts must not swallow the status code (e.g. 403 drives auto-disabling).
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		// Retain the diagnostic body when available, but preserve the actual status even if the body cannot be read.
