@@ -85,7 +85,7 @@ func prepareCandidateRequest(
 		RequestBody:             bodyForBridge,
 		TargetModelName:         cand.SiteModelName,
 		EnableStreaming:         upstreamStreaming,
-		OverrideReasoningEffort: firstNonEmptyStr(cand.OverrideReasoningEffort, reasoningEffort),
+		OverrideReasoningEffort: strings.TrimSpace(cand.OverrideReasoningEffort),
 		TargetBaseURL:           cand.BaseUrl,
 		CompatibilityRules:      append(protocore.RulesFromJSON(cand.CompatibilityRulesJson), extraCompat...),
 		IsPassthrough:           isPassthrough,

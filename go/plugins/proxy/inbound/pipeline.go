@@ -413,7 +413,7 @@ func (p *pipeline) runSingleAttempt(
 				ErrorMessage: "forward_credential_invalid: " + lerr.Error(),
 			}
 			convertedAttempt := !strings.EqualFold(req.ClientProtocol, actualProto)
-			p.recordUsage(ak, req, cand, actualProto, reqID, attemptIdx, hasMoreAfter, false, failRes)
+			p.recordUsage(ak, req, cand, actualProto, reqID, attemptIdx, hasMoreAfter, convertedAttempt, failRes)
 			p.notifyAttemptHooks(ctx, hc, enteredHooks, cand, actualProto, convertedAttempt, req.EnableStreaming, req.RawBody, req.IncomingHeaders, "", "", "application/json", failRes)
 			return failRes, true, nil, "", "", 0
 		}
@@ -435,7 +435,7 @@ func (p *pipeline) runSingleAttempt(
 				ErrorMessage: "egress policy failed: " + egErr.Error(),
 			}
 			convertedAttempt := !strings.EqualFold(req.ClientProtocol, actualProto)
-			p.recordUsage(ak, req, cand, actualProto, reqID, attemptIdx, hasMoreAfter, false, failRes)
+			p.recordUsage(ak, req, cand, actualProto, reqID, attemptIdx, hasMoreAfter, convertedAttempt, failRes)
 			p.notifyAttemptHooks(ctx, hc, enteredHooks, cand, actualProto, convertedAttempt, req.EnableStreaming, req.RawBody, req.IncomingHeaders, "", "", "application/json", failRes)
 			if p.d.Policy != nil {
 				p.d.Policy.RecordFailure(ctx, cand, failRes.StatusCode, failRes.ErrorMessage, 0, rt.TieredRouteCooldownEnabled)
@@ -877,7 +877,7 @@ func (p *pipeline) recordUsage(
 		FirstTokenLatencyMs: int(res.FirstTokenMs),
 		StreamDurationMs:    int(res.StreamDurationMs),
 		TotalDurationMs:     int(res.TotalDurationMs),
-		ReasoningEffort:     req.ReasoningEffort,
+		ReasoningEffort:     firstNonEmptyStr(cand.OverrideReasoningEffort, req.ReasoningEffort),
 		RequestedAt:         domain.DbTime{Time: time.Now().UTC()},
 	}
 	if p.d.Telemetry != nil {

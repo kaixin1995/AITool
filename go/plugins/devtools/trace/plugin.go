@@ -3,6 +3,7 @@ package trace
 import (
 	"context"
 	"encoding/json"
+	"time"
 
 	"github.com/kaixin1995/AITool/go/pkg/pluginsdk"
 )
@@ -43,6 +44,7 @@ func (p *Plugin) Manifest() pluginsdk.PluginManifest {
 			pluginsdk.CapStorageRead,
 			pluginsdk.CapAdminRoutes,
 			pluginsdk.CapProxyHooks,
+			pluginsdk.CapBackgroundJobs,
 		},
 		DefaultEnabled: true,
 		Description:    "40 条 20 分钟滑动调用追踪（128K 截断+敏感头脱敏）、并发占有及熔断管理。",
@@ -55,7 +57,20 @@ func (p *Plugin) Register(reg pluginsdk.Registrar) error {
 	return nil
 }
 
-func (p *Plugin) Start(context.Context, pluginsdk.Runtime) error { return nil }
+func (p *Plugin) Start(_ context.Context, rt pluginsdk.Runtime) error {
+	if rt != nil && p.store != nil {
+		_ = rt.ScheduleJob(pluginsdk.JobSpec{
+			ID:       "trace-purge",
+			Kind:     pluginsdk.JobInterval,
+			Interval: 5 * time.Minute,
+			Run: func(context.Context) error {
+				p.store.PurgeExpired()
+				return nil
+			},
+		})
+	}
+	return nil
+}
 func (p *Plugin) Reload(context.Context, json.RawMessage) error  { return nil }
 func (p *Plugin) Stop(context.Context) error                     { return nil }
 

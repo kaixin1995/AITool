@@ -47,48 +47,82 @@ type bucketRange struct {
 	Label string
 }
 
+// usageRow 精简分析投影行：只保留图表与统计必需字段，扫描期立即分类错误并丢弃 ErrorMessage，
+// 配合低基数字段驻留（intern），消除 7 万+ 日志分析时的多份全实体拷贝与内存尖峰。
+type usageRow struct {
+	RequestID           string
+	AccessKeyID         string
+	ProtocolType        string
+	AttemptedModel      string
+	TargetSiteID        string
+	Status              string
+	Source              string
+	ErrorCategory       string
+	HttpStatusCode      int
+	HasHttpStatusCode   bool
+	AttemptIndex        int
+	IsFinalResult       bool
+	FallbackTriggered   bool
+	InputTokens         int
+	CachedTokens        int
+	OutputTokens        int
+	TotalTokens         int
+	FirstTokenLatencyMs int
+	TotalDurationMs     int
+	RequestedAt         time.Time
+
+	// 聚合期补齐的请求级元数据（免建额外 finalByID / fallbackSet 大 map）
+	HasFallback     bool
+	FirstSiteID     string
+	HasFirst        bool
+	MaxAttemptIndex int
+}
+
 type requestAggregate struct {
-	RequestID         string
-	FinalLog          domain.ProxyUsageLog
+	Final             usageRow
 	HasFinal          bool
-	FirstAttempt      domain.ProxyUsageLog
+	FirstSiteID       string
+	FirstAttemptIndex int
+	FirstRequestedAt  time.Time
 	HasFirst          bool
 	MaxAttemptIndex   int
 	FallbackTriggered bool
 }
 
-func (a *requestAggregate) add(log domain.ProxyUsageLog) {
-	if !a.HasFinal || isPreferredFinal(log, a.FinalLog) {
-		a.FinalLog = log
+func (a *requestAggregate) add(row usageRow) {
+	if !a.HasFinal || isPreferredFinal(row, a.Final) {
+		a.Final = row
 		a.HasFinal = true
 	}
-	if !a.HasFirst || isEarlierAttempt(log, a.FirstAttempt) {
-		a.FirstAttempt = log
+	if !a.HasFirst || isEarlierAttempt(row, a.FirstAttemptIndex, a.FirstRequestedAt) {
+		a.FirstSiteID = row.TargetSiteID
+		a.FirstAttemptIndex = row.AttemptIndex
+		a.FirstRequestedAt = row.RequestedAt
 		a.HasFirst = true
 	}
-	if log.AttemptIndex > a.MaxAttemptIndex {
-		a.MaxAttemptIndex = log.AttemptIndex
+	if row.AttemptIndex > a.MaxAttemptIndex {
+		a.MaxAttemptIndex = row.AttemptIndex
 	}
-	if log.FallbackTriggered {
+	if row.FallbackTriggered {
 		a.FallbackTriggered = true
 	}
 }
 
-func isPreferredFinal(cand, cur domain.ProxyUsageLog) bool {
+func isPreferredFinal(cand, cur usageRow) bool {
 	if cand.IsFinalResult != cur.IsFinalResult {
 		return cand.IsFinalResult
 	}
 	if cand.AttemptIndex != cur.AttemptIndex {
 		return cand.AttemptIndex > cur.AttemptIndex
 	}
-	return cand.RequestedAt.Time.After(cur.RequestedAt.Time)
+	return cand.RequestedAt.After(cur.RequestedAt)
 }
 
-func isEarlierAttempt(cand, cur domain.ProxyUsageLog) bool {
-	if cand.AttemptIndex != cur.AttemptIndex {
-		return cand.AttemptIndex < cur.AttemptIndex
+func isEarlierAttempt(cand usageRow, curAttempt int, curAt time.Time) bool {
+	if cand.AttemptIndex != curAttempt {
+		return cand.AttemptIndex < curAttempt
 	}
-	return cand.RequestedAt.Time.Before(cur.RequestedAt.Time)
+	return cand.RequestedAt.Before(curAt)
 }
 
 // Service 分析统计服务。
@@ -224,66 +258,141 @@ func (s *Service) buildDashboard(ctx context.Context, q queryParams) (map[string
 	bucketType := resolveBucketType(q.BucketType, q.RangeType, startTime, endTime)
 
 	aggMap := map[string]*requestAggregate{}
-	offset := 0
-	for {
-		var batch []domain.ProxyUsageLog
-		if err := storage.QueryAll(ctx, s.Reader, &batch,
-			`RequestedAt >= ? AND RequestedAt < ? ORDER BY RequestedAt ASC, Id ASC LIMIT ? OFFSET ?`,
-			domain.FormatDbTime(startTime), domain.FormatDbTime(endTime), analyticsLogBatchSize, offset,
-		); err != nil {
-			return nil, err
+	internPool := map[string]string{}
+	intern := func(v string) string {
+		if v == "" {
+			return ""
 		}
-		if len(batch) == 0 {
-			break
+		if s, ok := internPool[v]; ok {
+			return s
 		}
-		for _, log := range batch {
-			key := strings.ToLower(log.RequestId)
-			agg := aggMap[key]
-			if agg == nil {
-				agg = &requestAggregate{RequestID: log.RequestId}
-				aggMap[key] = agg
-			}
-			agg.add(log)
-		}
-		offset += len(batch)
-		if len(batch) < analyticsLogBatchSize {
-			break
-		}
+		internPool[v] = v
+		return v
 	}
 
-	var finalLogs []domain.ProxyUsageLog
-	fallbackSet := map[string]struct{}{}
-	var matchedAggs []*requestAggregate
+	rows, err := s.Reader.QueryContext(ctx, `
+		SELECT RequestId, AccessKeyId, ProtocolType, AttemptedModel, TargetSiteId,
+		       Status, Source, AttemptIndex, IsFinalResult, FallbackTriggered,
+		       HttpStatusCode, ErrorCategory,
+		       CASE WHEN LOWER(Status) = 'success' THEN '' ELSE ErrorMessage END,
+		       InputTokens, CachedTokens, OutputTokens, TotalTokens,
+		       IsStreamInterrupted, FirstTokenLatencyMs, TotalDurationMs, RequestedAt
+		FROM ProxyUsageLogs
+		WHERE RequestedAt >= ? AND RequestedAt < ?
+		ORDER BY RequestedAt ASC, Id ASC`,
+		domain.FormatDbTime(startTime), domain.FormatDbTime(endTime),
+	)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var reqID, akID, proto, model, siteID, status, src, errMsg string
+		var errCat sql.NullString
+		var httpCode sql.NullInt64
+		var attIdx, inTok, caTok, outTok, totTok, firstMs, durMs int
+		var isFinal, fbTrig, streamInt bool
+		var reqAt domain.DbTime
+		if scanErr := rows.Scan(
+			&reqID, &akID, &proto, &model, &siteID,
+			&status, &src, &attIdx, &isFinal, &fbTrig,
+			&httpCode, &errCat, &errMsg,
+			&inTok, &caTok, &outTok, &totTok,
+			&streamInt, &firstMs, &durMs, &reqAt,
+		); scanErr != nil {
+			_ = rows.Close()
+			return nil, scanErr
+		}
+		cat := ""
+		if !strings.EqualFold(status, "success") {
+			if errCat.Valid && strings.TrimSpace(errCat.String) != "" {
+				cat = strings.TrimSpace(errCat.String)
+			} else {
+				var codePtr *int
+				if httpCode.Valid {
+					c := int(httpCode.Int64)
+					codePtr = &c
+				}
+				if c := ClassifyError(status, codePtr, errMsg, streamInt); c != "" {
+					cat = c
+				} else {
+					cat = "other"
+				}
+			}
+		}
+		row := usageRow{
+			RequestID:           reqID,
+			AccessKeyID:         intern(akID),
+			ProtocolType:        intern(proto),
+			AttemptedModel:      intern(model),
+			TargetSiteID:        intern(siteID),
+			Status:              intern(status),
+			Source:              intern(src),
+			ErrorCategory:       intern(cat),
+			HttpStatusCode:      int(httpCode.Int64),
+			HasHttpStatusCode:   httpCode.Valid,
+			AttemptIndex:        attIdx,
+			IsFinalResult:       isFinal,
+			FallbackTriggered:   fbTrig,
+			InputTokens:         inTok,
+			CachedTokens:        caTok,
+			OutputTokens:        outTok,
+			TotalTokens:         totTok,
+			FirstTokenLatencyMs: firstMs,
+			TotalDurationMs:     durMs,
+			RequestedAt:         reqAt.Time,
+		}
+		key := strings.ToLower(reqID)
+		agg := aggMap[key]
+		if agg == nil {
+			agg = &requestAggregate{}
+			aggMap[key] = agg
+		}
+		agg.add(row)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, err
+	}
+	_ = rows.Close()
+	internPool = nil
+
+	finalLogs := make([]usageRow, 0, len(aggMap))
+	fallbackCount := 0
 	for _, agg := range aggMap {
 		if !agg.HasFinal {
 			continue
 		}
-		fl := agg.FinalLog
+		fl := agg.Final
 		if !matchesFilters(fl, q) {
 			continue
 		}
-		finalLogs = append(finalLogs, fl)
-		matchedAggs = append(matchedAggs, agg)
-		if agg.FallbackTriggered || agg.MaxAttemptIndex > 1 {
-			fallbackSet[strings.ToLower(agg.RequestID)] = struct{}{}
+		fl.HasFallback = agg.FallbackTriggered || agg.MaxAttemptIndex > 1
+		fl.FirstSiteID = agg.FirstSiteID
+		fl.HasFirst = agg.HasFirst
+		fl.MaxAttemptIndex = agg.MaxAttemptIndex
+		if fl.HasFallback {
+			fallbackCount++
 		}
+		finalLogs = append(finalLogs, fl)
 	}
+	aggMap = nil
 
 	buckets := buildBuckets(startTime, endTime, bucketType)
-	bucketed := make([][]domain.ProxyUsageLog, len(buckets))
-	for _, fl := range finalLogs {
-		if idx := findBucketIndex(buckets, fl.RequestedAt.Time); idx >= 0 {
-			bucketed[idx] = append(bucketed[idx], fl)
+	bucketed := make([][]int, len(buckets))
+	for i := range finalLogs {
+		if idx := findBucketIndex(buckets, finalLogs[i].RequestedAt); idx >= 0 {
+			bucketed[idx] = append(bucketed[idx], i)
 		}
 	}
 
 	if s.Pricing != nil {
 		_ = s.Pricing.Catalog(ctx)
 	}
-	costs := make(map[string]pricing.UsageCost, len(finalLogs))
-	for _, fl := range finalLogs {
-		if s.Pricing != nil {
-			costs[fl.Id] = s.Pricing.CalculateCostUsd(fl.AttemptedModel, fl.RequestedAt.Time, int64(fl.InputTokens), int64(fl.CachedTokens), int64(fl.OutputTokens))
+	costs := make([]pricing.UsageCost, len(finalLogs))
+	if s.Pricing != nil {
+		for i := range finalLogs {
+			fl := &finalLogs[i]
+			costs[i] = s.Pricing.CalculateCostUsd(fl.AttemptedModel, fl.RequestedAt, int64(fl.InputTokens), int64(fl.CachedTokens), int64(fl.OutputTokens))
 		}
 	}
 
@@ -299,32 +408,33 @@ func (s *Service) buildDashboard(ctx context.Context, q queryParams) (map[string
 			"siteId":       q.SiteID,
 			"accessKeyId":  q.AccessKeyID,
 		},
-		"summary":                     buildSummary(finalLogs, len(fallbackSet), costs),
+		"summary":                     buildSummary(finalLogs, fallbackCount, costs),
 		"requestTrend":                buildRequestTrend(buckets, bucketed),
-		"resultTrend":                 buildResultTrend(buckets, bucketed),
-		"tokenTrend":                  buildTokenTrend(buckets, bucketed, costs),
-		"durationTrend":               buildDurationTrend(buckets, bucketed),
-		"fallbackTrend":               buildFallbackTrend(buckets, bucketed, fallbackSet),
+		"resultTrend":                 buildResultTrend(buckets, bucketed, finalLogs),
+		"tokenTrend":                  buildTokenTrend(buckets, bucketed, finalLogs, costs),
+		"durationTrend":               buildDurationTrend(buckets, bucketed, finalLogs),
+		"fallbackTrend":               buildFallbackTrend(buckets, bucketed, finalLogs),
 		"siteDistribution":            buildSiteDistribution(finalLogs, siteNames, costs),
 		"modelDistribution":           buildModelDistribution(finalLogs, costs),
 		"modelCacheRatioDistribution": buildModelCacheRatio(finalLogs),
-		"sourceBreakdown":             buildBreakdown(finalLogs, fallbackSet, costs, func(l domain.ProxyUsageLog) string { if strings.TrimSpace(l.Source) == "" { return "-" }; return strings.ToLower(strings.TrimSpace(l.Source)) }, resolveSourceLabel),
-		"accessKeyBreakdown":          buildBreakdown(finalLogs, fallbackSet, costs, func(l domain.ProxyUsageLog) string { return strings.ToLower(l.AccessKeyId) }, func(k string) string { if v, ok := accessKeyNames[strings.ToLower(k)]; ok && strings.TrimSpace(v) != "" { return strings.TrimSpace(v) }; return "-" }),
-		"protocolBreakdown":           buildBreakdown(finalLogs, fallbackSet, costs, func(l domain.ProxyUsageLog) string { return normalizeLabel(l.ProtocolType) }, func(k string) string { return k }),
-		"failureReasonBreakdown":      buildFailureReasonBreakdown(finalLogs, fallbackSet, costs),
-		"statusCodeBreakdown":         buildStatusCodeBreakdown(finalLogs, fallbackSet, costs),
-		"fallbackChainDistribution":   buildFallbackChains(finalLogs, matchedAggs, fallbackSet, siteNames),
+		"sourceBreakdown":             buildBreakdown(finalLogs, costs, nil, func(l *usageRow) string { if strings.TrimSpace(l.Source) == "" { return "-" }; return strings.ToLower(strings.TrimSpace(l.Source)) }, resolveSourceLabel),
+		"accessKeyBreakdown":          buildBreakdown(finalLogs, costs, nil, func(l *usageRow) string { return strings.ToLower(l.AccessKeyID) }, func(k string) string { if v, ok := accessKeyNames[strings.ToLower(k)]; ok && strings.TrimSpace(v) != "" { return strings.TrimSpace(v) }; return "-" }),
+		"protocolBreakdown":           buildBreakdown(finalLogs, costs, nil, func(l *usageRow) string { return normalizeLabel(l.ProtocolType) }, func(k string) string { return k }),
+		"failureReasonBreakdown":      buildFailureReasonBreakdown(finalLogs, costs),
+		"statusCodeBreakdown":         buildStatusCodeBreakdown(finalLogs, costs),
+		"fallbackChainDistribution":   buildFallbackChains(finalLogs, siteNames),
 		"latencyPercentiles":          buildLatencyPercentiles(finalLogs),
 	}, nil
 }
 
-func buildSummary(finalLogs []domain.ProxyUsageLog, fallbackCount int, costs map[string]pricing.UsageCost) map[string]any {
+func buildSummary(finalLogs []usageRow, fallbackCount int, costs []pricing.UsageCost) map[string]any {
 	total := len(finalLogs)
 	var succ, fail int
 	var inTok, cachedTok, outTok, totTok int64
 	var sumDur, sumFirst int64
 	totalCost := decimal.Zero
-	for _, l := range finalLogs {
+	for i := range finalLogs {
+		l := &finalLogs[i]
 		if strings.EqualFold(l.Status, "success") {
 			succ++
 		} else {
@@ -336,7 +446,7 @@ func buildSummary(finalLogs []domain.ProxyUsageLog, fallbackCount int, costs map
 		totTok += int64(l.TotalTokens)
 		sumDur += int64(l.TotalDurationMs)
 		sumFirst += int64(l.FirstTokenLatencyMs)
-		if c, ok := costs[l.Id]; ok && c.CostUsd != nil {
+		if c := costs[i]; c.CostUsd != nil {
 			if sum, err := decimal.Add(totalCost, *c.CostUsd); err == nil {
 				totalCost = sum
 			}
@@ -366,7 +476,7 @@ func buildSummary(finalLogs []domain.ProxyUsageLog, fallbackCount int, costs map
 	}
 }
 
-func buildRequestTrend(buckets []bucketRange, bucketed [][]domain.ProxyUsageLog) []map[string]any {
+func buildRequestTrend(buckets []bucketRange, bucketed [][]int) []map[string]any {
 	out := make([]map[string]any, len(buckets))
 	for i, b := range buckets {
 		out[i] = map[string]any{"label": b.Label, "requestCount": len(bucketed[i])}
@@ -374,14 +484,14 @@ func buildRequestTrend(buckets []bucketRange, bucketed [][]domain.ProxyUsageLog)
 	return out
 }
 
-func buildResultTrend(buckets []bucketRange, bucketed [][]domain.ProxyUsageLog) []map[string]any {
+func buildResultTrend(buckets []bucketRange, bucketed [][]int, logs []usageRow) []map[string]any {
 	out := make([]map[string]any, len(buckets))
 	for i, b := range buckets {
-		logs := bucketed[i]
-		tot := len(logs)
+		idxs := bucketed[i]
+		tot := len(idxs)
 		succ := 0
-		for _, l := range logs {
-			if strings.EqualFold(l.Status, "success") {
+		for _, idx := range idxs {
+			if strings.EqualFold(logs[idx].Status, "success") {
 				succ++
 			}
 		}
@@ -396,31 +506,31 @@ func buildResultTrend(buckets []bucketRange, bucketed [][]domain.ProxyUsageLog) 
 	return out
 }
 
-func buildTokenTrend(buckets []bucketRange, bucketed [][]domain.ProxyUsageLog, costs map[string]pricing.UsageCost) []map[string]any {
+func buildTokenTrend(buckets []bucketRange, bucketed [][]int, logs []usageRow, costs []pricing.UsageCost) []map[string]any {
 	out := make([]map[string]any, len(buckets))
 	for i, b := range buckets {
 		var inT, caT, outT, totT int64
 		tc, ic, cc, oc := decimal.Zero, decimal.Zero, decimal.Zero, decimal.Zero
-		for _, l := range bucketed[i] {
+		for _, idx := range bucketed[i] {
+			l := &logs[idx]
 			inT += int64(l.InputTokens)
 			caT += int64(l.CachedTokens)
 			outT += int64(l.OutputTokens)
 			totT += int64(l.TotalTokens)
-			if c, ok := costs[l.Id]; ok {
-				if c.CostUsd != nil {
-					if s, err := decimal.Add(tc, *c.CostUsd); err == nil {
-						tc = s
-					}
+			c := costs[idx]
+			if c.CostUsd != nil {
+				if s, err := decimal.Add(tc, *c.CostUsd); err == nil {
+					tc = s
 				}
-				if s, err := decimal.Add(ic, c.InputCostUsd); err == nil {
-					ic = s
-				}
-				if s, err := decimal.Add(cc, c.CachedCostUsd); err == nil {
-					cc = s
-				}
-				if s, err := decimal.Add(oc, c.OutputCostUsd); err == nil {
-					oc = s
-				}
+			}
+			if s, err := decimal.Add(ic, c.InputCostUsd); err == nil {
+				ic = s
+			}
+			if s, err := decimal.Add(cc, c.CachedCostUsd); err == nil {
+				cc = s
+			}
+			if s, err := decimal.Add(oc, c.OutputCostUsd); err == nil {
+				oc = s
 			}
 		}
 		out[i] = map[string]any{
@@ -438,38 +548,38 @@ func buildTokenTrend(buckets []bucketRange, bucketed [][]domain.ProxyUsageLog, c
 	return out
 }
 
-func buildDurationTrend(buckets []bucketRange, bucketed [][]domain.ProxyUsageLog) []map[string]any {
+func buildDurationTrend(buckets []bucketRange, bucketed [][]int, logs []usageRow) []map[string]any {
 	out := make([]map[string]any, len(buckets))
 	for i, b := range buckets {
-		logs := bucketed[i]
+		idxs := bucketed[i]
 		var avgD, avgF float64
-		if len(logs) > 0 {
+		if len(idxs) > 0 {
 			var sd, sf int64
-			for _, l := range logs {
-				sd += int64(l.TotalDurationMs)
-				sf += int64(l.FirstTokenLatencyMs)
+			for _, idx := range idxs {
+				sd += int64(logs[idx].TotalDurationMs)
+				sf += int64(logs[idx].FirstTokenLatencyMs)
 			}
-			avgD = roundF(float64(sd)/float64(len(logs)), 2)
-			avgF = roundF(float64(sf)/float64(len(logs)), 2)
+			avgD = roundF(float64(sd)/float64(len(idxs)), 2)
+			avgF = roundF(float64(sf)/float64(len(idxs)), 2)
 		}
 		out[i] = map[string]any{"label": b.Label, "averageTotalDurationMs": avgD, "averageFirstTokenLatencyMs": avgF}
 	}
 	return out
 }
 
-func buildFallbackTrend(buckets []bucketRange, bucketed [][]domain.ProxyUsageLog, fbSet map[string]struct{}) []map[string]any {
+func buildFallbackTrend(buckets []bucketRange, bucketed [][]int, logs []usageRow) []map[string]any {
 	out := make([]map[string]any, len(buckets))
 	for i, b := range buckets {
-		logs := bucketed[i]
+		idxs := bucketed[i]
 		fb := 0
-		for _, l := range logs {
-			if _, ok := fbSet[strings.ToLower(l.RequestId)]; ok {
+		for _, idx := range idxs {
+			if logs[idx].HasFallback {
 				fb++
 			}
 		}
 		var rate float64
-		if len(logs) > 0 {
-			rate = roundF(float64(fb)*100/float64(len(logs)), 2)
+		if len(idxs) > 0 {
+			rate = roundF(float64(fb)*100/float64(len(idxs)), 2)
 		}
 		out[i] = map[string]any{"label": b.Label, "fallbackCount": fb, "fallbackRate": rate}
 	}
@@ -477,22 +587,23 @@ func buildFallbackTrend(buckets []bucketRange, bucketed [][]domain.ProxyUsageLog
 }
 
 type distItem struct {
-	Key        string
-	Label      string
-	Requests   int
-	Success    int
-	Failed     int
-	TotalTok   int64
-	InputTok   int64
-	CachedTok  int64
-	OutputTok  int64
-	SumDur     int64
-	TotalCost  decimal.Decimal
+	Key       string
+	Label     string
+	Requests  int
+	Success   int
+	Failed    int
+	TotalTok  int64
+	InputTok  int64
+	CachedTok int64
+	OutputTok int64
+	SumDur    int64
+	TotalCost decimal.Decimal
 }
 
-func buildDistribution(logs []domain.ProxyUsageLog, costs map[string]pricing.UsageCost, keyFn func(domain.ProxyUsageLog) string, labelFn func(string) string, limit int) []map[string]any {
+func buildDistribution(logs []usageRow, costs []pricing.UsageCost, keyFn func(*usageRow) string, labelFn func(string) string, limit int) []map[string]any {
 	m := map[string]*distItem{}
-	for _, l := range logs {
+	for i := range logs {
+		l := &logs[i]
 		k := keyFn(l)
 		it := m[k]
 		if it == nil {
@@ -510,7 +621,7 @@ func buildDistribution(logs []domain.ProxyUsageLog, costs map[string]pricing.Usa
 		it.CachedTok += int64(l.CachedTokens)
 		it.OutputTok += int64(l.OutputTokens)
 		it.SumDur += int64(l.TotalDurationMs)
-		if c, ok := costs[l.Id]; ok && c.CostUsd != nil {
+		if c := costs[i]; c.CostUsd != nil {
 			if s, err := decimal.Add(it.TotalCost, *c.CostUsd); err == nil {
 				it.TotalCost = s
 			}
@@ -548,8 +659,8 @@ func buildDistribution(logs []domain.ProxyUsageLog, costs map[string]pricing.Usa
 	return out
 }
 
-func buildSiteDistribution(logs []domain.ProxyUsageLog, sites map[string]string, costs map[string]pricing.UsageCost) []map[string]any {
-	return buildDistribution(logs, costs, func(l domain.ProxyUsageLog) string { return strings.ToLower(l.TargetSiteId) }, func(k string) string {
+func buildSiteDistribution(logs []usageRow, sites map[string]string, costs []pricing.UsageCost) []map[string]any {
+	return buildDistribution(logs, costs, func(l *usageRow) string { return strings.ToLower(l.TargetSiteID) }, func(k string) string {
 		if v, ok := sites[strings.ToLower(k)]; ok {
 			return normalizeLabel(v)
 		}
@@ -557,11 +668,11 @@ func buildSiteDistribution(logs []domain.ProxyUsageLog, sites map[string]string,
 	}, 0)
 }
 
-func buildModelDistribution(logs []domain.ProxyUsageLog, costs map[string]pricing.UsageCost) []map[string]any {
-	return buildDistribution(logs, costs, func(l domain.ProxyUsageLog) string { return l.AttemptedModel }, normalizeLabel, 10)
+func buildModelDistribution(logs []usageRow, costs []pricing.UsageCost) []map[string]any {
+	return buildDistribution(logs, costs, func(l *usageRow) string { return l.AttemptedModel }, normalizeLabel, 10)
 }
 
-func buildModelCacheRatio(logs []domain.ProxyUsageLog) []map[string]any {
+func buildModelCacheRatio(logs []usageRow) []map[string]any {
 	type item struct {
 		label string
 		in    int64
@@ -570,7 +681,8 @@ func buildModelCacheRatio(logs []domain.ProxyUsageLog) []map[string]any {
 		rate  float64
 	}
 	byModel := map[string]*item{}
-	for _, l := range logs {
+	for i := range logs {
+		l := &logs[i]
 		if strings.TrimSpace(l.AttemptedModel) == "" {
 			continue
 		}
@@ -616,10 +728,10 @@ func buildModelCacheRatio(logs []domain.ProxyUsageLog) []map[string]any {
 }
 
 func buildBreakdown(
-	logs []domain.ProxyUsageLog,
-	fbSet map[string]struct{},
-	costs map[string]pricing.UsageCost,
-	keyFn func(domain.ProxyUsageLog) string,
+	logs []usageRow,
+	costs []pricing.UsageCost,
+	filterFn func(*usageRow) bool,
+	keyFn func(*usageRow) string,
 	labelFn func(string) string,
 ) []map[string]any {
 	type bItem struct {
@@ -630,14 +742,18 @@ func buildBreakdown(
 		totTok   int64
 		sumDur   int64
 		cost     decimal.Decimal
-		fbReqIDs map[string]struct{}
+		fbReqCnt int
 	}
 	m := map[string]*bItem{}
-	for _, l := range logs {
+	for i := range logs {
+		l := &logs[i]
+		if filterFn != nil && !filterFn(l) {
+			continue
+		}
 		k := keyFn(l)
 		it := m[k]
 		if it == nil {
-			it = &bItem{key: k, label: labelFn(k), cost: decimal.Zero, fbReqIDs: map[string]struct{}{}}
+			it = &bItem{key: k, label: labelFn(k), cost: decimal.Zero}
 			m[k] = it
 		}
 		it.req++
@@ -646,14 +762,13 @@ func buildBreakdown(
 		}
 		it.totTok += int64(l.TotalTokens)
 		it.sumDur += int64(l.TotalDurationMs)
-		if c, ok := costs[l.Id]; ok && c.CostUsd != nil {
+		if c := costs[i]; c.CostUsd != nil {
 			if s, err := decimal.Add(it.cost, *c.CostUsd); err == nil {
 				it.cost = s
 			}
 		}
-		rk := strings.ToLower(l.RequestId)
-		if _, isFB := fbSet[rk]; isFB {
-			it.fbReqIDs[rk] = struct{}{}
+		if l.HasFallback {
+			it.fbReqCnt++
 		}
 	}
 	list := make([]*bItem, 0, len(m))
@@ -682,55 +797,40 @@ func buildBreakdown(
 			"totalTokens":            it.totTok,
 			"totalCostUsd":           roundF(it.cost.Float64(), 6),
 			"averageTotalDurationMs": roundF(float64(it.sumDur)/float64(it.req), 2),
-			"fallbackRequestCount":   len(it.fbReqIDs),
+			"fallbackRequestCount":   it.fbReqCnt,
 		}
 	}
 	return out
 }
 
-func buildFailureReasonBreakdown(logs []domain.ProxyUsageLog, fbSet map[string]struct{}, costs map[string]pricing.UsageCost) []map[string]any {
-	var failed []domain.ProxyUsageLog
-	for _, l := range logs {
-		if !strings.EqualFold(l.Status, "success") {
-			failed = append(failed, l)
-		}
-	}
-	return buildBreakdown(failed, fbSet, costs, func(l domain.ProxyUsageLog) string {
-		if l.ErrorCategory != nil && strings.TrimSpace(*l.ErrorCategory) != "" {
-			return *l.ErrorCategory
-		}
-		if cat := ClassifyError(l.Status, l.HttpStatusCode, l.ErrorMessage, l.IsStreamInterrupted); cat != "" {
-			return cat
-		}
-		return "other"
-	}, resolveFailureCategoryLabel)
+func buildFailureReasonBreakdown(logs []usageRow, costs []pricing.UsageCost) []map[string]any {
+	return buildBreakdown(logs, costs,
+		func(l *usageRow) bool { return !strings.EqualFold(l.Status, "success") },
+		func(l *usageRow) string {
+			if l.ErrorCategory != "" {
+				return l.ErrorCategory
+			}
+			return "other"
+		}, resolveFailureCategoryLabel)
 }
 
-func buildStatusCodeBreakdown(logs []domain.ProxyUsageLog, fbSet map[string]struct{}, costs map[string]pricing.UsageCost) []map[string]any {
-	var failed []domain.ProxyUsageLog
-	for _, l := range logs {
-		if !strings.EqualFold(l.Status, "success") {
-			failed = append(failed, l)
-		}
-	}
-	return buildBreakdown(failed, fbSet, costs, func(l domain.ProxyUsageLog) string {
-		if l.HttpStatusCode == nil || *l.HttpStatusCode == 0 {
-			return "no-response"
-		}
-		return strconvFormatInt(int64(*l.HttpStatusCode))
-	}, func(k string) string {
-		if k == "no-response" {
-			return "无响应"
-		}
-		return k
-	})
+func buildStatusCodeBreakdown(logs []usageRow, costs []pricing.UsageCost) []map[string]any {
+	return buildBreakdown(logs, costs,
+		func(l *usageRow) bool { return !strings.EqualFold(l.Status, "success") },
+		func(l *usageRow) string {
+			if !l.HasHttpStatusCode || l.HttpStatusCode == 0 {
+				return "no-response"
+			}
+			return strconvFormatInt(int64(l.HttpStatusCode))
+		}, func(k string) string {
+			if k == "no-response" {
+				return "无响应"
+			}
+			return k
+		})
 }
 
-func buildFallbackChains(finalLogs []domain.ProxyUsageLog, aggs []*requestAggregate, fbSet map[string]struct{}, sites map[string]string) []map[string]any {
-	finalByID := map[string]domain.ProxyUsageLog{}
-	for _, l := range finalLogs {
-		finalByID[strings.ToLower(l.RequestId)] = l
-	}
+func buildFallbackChains(finalLogs []usageRow, sites map[string]string) []map[string]any {
 	type pair struct{ first, final string }
 	type stat struct {
 		firstLabel string
@@ -740,30 +840,30 @@ func buildFallbackChains(finalLogs []domain.ProxyUsageLog, aggs []*requestAggreg
 		sumAtt     int
 	}
 	grouped := map[pair]*stat{}
-	for _, agg := range aggs {
-		rk := strings.ToLower(agg.RequestID)
-		if _, ok := fbSet[rk]; !ok || !agg.HasFirst {
+	for i := range finalLogs {
+		fl := &finalLogs[i]
+		if !fl.HasFallback || !fl.HasFirst {
 			continue
 		}
-		p := pair{first: strings.ToLower(agg.FirstAttempt.TargetSiteId), final: strings.ToLower(agg.FinalLog.TargetSiteId)}
+		p := pair{first: strings.ToLower(fl.FirstSiteID), final: strings.ToLower(fl.TargetSiteID)}
 		st := grouped[p]
 		if st == nil {
-			fl := sites[p.first]
-			if fl == "" {
-				fl = "-"
+			flLabel := sites[p.first]
+			if flLabel == "" {
+				flLabel = "-"
 			}
-			nl := sites[p.final]
-			if nl == "" {
-				nl = "-"
+			nlLabel := sites[p.final]
+			if nlLabel == "" {
+				nlLabel = "-"
 			}
-			st = &stat{firstLabel: normalizeLabel(fl), finalLabel: normalizeLabel(nl)}
+			st = &stat{firstLabel: normalizeLabel(flLabel), finalLabel: normalizeLabel(nlLabel)}
 			grouped[p] = st
 		}
 		st.req++
-		if strings.EqualFold(finalByID[rk].Status, "success") {
+		if strings.EqualFold(fl.Status, "success") {
 			st.succ++
 		}
-		att := agg.MaxAttemptIndex
+		att := fl.MaxAttemptIndex
 		if att < 1 {
 			att = 1
 		}
@@ -805,12 +905,12 @@ func buildFallbackChains(finalLogs []domain.ProxyUsageLog, aggs []*requestAggreg
 	return out
 }
 
-func buildLatencyPercentiles(logs []domain.ProxyUsageLog) map[string]any {
+func buildLatencyPercentiles(logs []usageRow) map[string]any {
 	durs := make([]float64, len(logs))
 	firsts := make([]float64, len(logs))
-	for i, l := range logs {
-		durs[i] = float64(l.TotalDurationMs)
-		firsts[i] = float64(l.FirstTokenLatencyMs)
+	for i := range logs {
+		durs[i] = float64(logs[i].TotalDurationMs)
+		firsts[i] = float64(logs[i].FirstTokenLatencyMs)
 	}
 	return map[string]any{
 		"totalDuration":     CalculatePercentiles(durs),
@@ -901,7 +1001,7 @@ func buildDashboardCacheKey(q queryParams) string {
 	return strings.Join([]string{q.RangeType, q.BucketType, st, et, q.ProtocolType, q.ModelName, src, sid, ak}, "|")
 }
 
-func matchesFilters(l domain.ProxyUsageLog, q queryParams) bool {
+func matchesFilters(l usageRow, q queryParams) bool {
 	if !strings.EqualFold(q.ProtocolType, "all") && l.ProtocolType != q.ProtocolType {
 		return false
 	}
@@ -911,10 +1011,10 @@ func matchesFilters(l domain.ProxyUsageLog, q queryParams) bool {
 	if q.Source != nil && !strings.EqualFold(l.Source, *q.Source) {
 		return false
 	}
-	if q.SiteID != nil && !strings.EqualFold(l.TargetSiteId, *q.SiteID) {
+	if q.SiteID != nil && !strings.EqualFold(l.TargetSiteID, *q.SiteID) {
 		return false
 	}
-	if q.AccessKeyID != nil && !strings.EqualFold(l.AccessKeyId, *q.AccessKeyID) {
+	if q.AccessKeyID != nil && !strings.EqualFold(l.AccessKeyID, *q.AccessKeyID) {
 		return false
 	}
 	return true

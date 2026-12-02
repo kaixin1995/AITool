@@ -348,8 +348,10 @@ func (c *Cache) expandAll(ctx context.Context) (map[string][]*RouteTarget, map[s
 		keysBySite[sk] = append(keysBySite[sk], k)
 	}
 	modelById := make(map[string]domain.ModelLibraryItem, len(models))
+	modelByName := make(map[string]domain.ModelLibraryItem, len(models))
 	for _, m := range models {
 		modelById[strings.ToLower(m.Id)] = m
+		modelByName[strings.ToLower(m.ModelName)] = m
 	}
 	profileRules := map[string]string{}
 	{
@@ -384,25 +386,34 @@ func (c *Cache) expandAll(ctx context.Context) (map[string][]*RouteTarget, map[s
 			continue
 		}
 		siteKey := strings.ToLower(site.Id)
-		mapping := mappingBySiteRemote[siteKey+"|"+r.SiteModelName]
 		var modelItem *domain.ModelLibraryItem
+		if mi, okM := modelByName[strings.ToLower(r.UpstreamModelName)]; okM {
+			mCopy := mi
+			modelItem = &mCopy
+		}
+		mapping := mappingBySiteRemote[siteKey+"|"+r.SiteModelName]
+		if mapping.Id == "" && modelItem != nil {
+			mapping = mappingBySiteModel[siteKey+"|"+strings.ToLower(modelItem.Id)]
+		}
 		if mapping.Id == "" {
-			// 经映射模型维度反查（SiteId + ModelLibraryItemId）
+			// 经映射模型维度反查（SiteId + RemoteModelName 兜底）
 			for _, m := range mappings {
 				if strings.EqualFold(m.SiteId, r.SiteId) && m.RemoteModelName == r.SiteModelName {
-					if mi, ok2 := modelById[strings.ToLower(m.ModelLibraryItemId)]; ok2 {
-						modelItem = &mi
-					}
+					mapping = m
 					break
 				}
 			}
-		} else if mi, ok2 := modelById[strings.ToLower(mapping.ModelLibraryItemId)]; ok2 {
-			modelItem = &mi
+		}
+		if modelItem == nil && mapping.Id != "" {
+			if mi, ok2 := modelById[strings.ToLower(mapping.ModelLibraryItemId)]; ok2 {
+				mCopy := mi
+				modelItem = &mCopy
+			}
 		}
 		clientEmulation := ResolveClientEmulation(mapping.ClientEmulation, emulationOf(modelItem), site.ClientEmulation, derefS(site.ManagedSource))
 		override := strings.TrimSpace(derefS(mapping.OverrideReasoningEffort))
 		if override == "" && modelItem != nil {
-			override = modelItem.OverrideReasoningEffort
+			override = strings.TrimSpace(modelItem.OverrideReasoningEffort)
 		}
 		var compatRules string
 		if modelItem != nil && modelItem.CompatibilityProfileId != nil {

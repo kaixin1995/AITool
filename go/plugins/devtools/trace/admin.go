@@ -114,7 +114,7 @@ func (a *AdminAPI) getInit(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 		return
 	}
-	entries := a.d.Store.List()
+	entries := a.d.Store.ListMeta()
 	failed, pending := countSummary(entries)
 
 	var models []metadata.DeveloperDebugModel
@@ -174,7 +174,7 @@ func (a *AdminAPI) getList(w http.ResponseWriter, r *http.Request) {
 		pageSize = 100
 	}
 
-	entries := a.d.Store.List()
+	entries := a.d.Store.ListMeta()
 	failedCount, pendingCount := countSummary(entries)
 	totalPages := 0
 	if len(entries) > 0 {

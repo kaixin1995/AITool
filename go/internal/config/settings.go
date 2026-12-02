@@ -52,7 +52,8 @@ func Defaults() *Settings {
 	s.Jwt.Audience = "AITool"
 	s.Jwt.AccessTokenMinutes = 15
 	s.Jwt.RefreshTokenDays = 7
-	s.NativeMemory.FreeOSMemoryIdleSeconds = 120
+	s.NativeMemory.GOGC = 50
+	s.NativeMemory.FreeOSMemoryIdleSeconds = 60
 	s.Logging.Dir = "logs"
 	s.Logging.Level = "info"
 	return s

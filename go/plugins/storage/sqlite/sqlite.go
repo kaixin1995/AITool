@@ -15,7 +15,7 @@ import (
 
 // Backend 读写分离后端：writer 串行写（杜绝 SQLITE_BUSY 竞争），
 // reader 有界读 + 空闲释放（促发 WAL checkpoint 归还页缓存）。
-// cache 算术红线：cache_size 为每连接值——writer 1×8MB + reader ≤2×4MB ≤ 16MB。
+// cache 算术红线：cache_size 为每连接值——writer 1×2MB + reader ≤2×1MB ≤ 4MB（热页由 OS Page Cache 兜底）。
 type Backend struct {
 	writer *sql.DB
 	reader *sql.DB
@@ -32,13 +32,14 @@ func dsn(path string, cacheKB int) string {
 func Open(path string, logger *slog.Logger) (*Backend, error) {
 	b := &Backend{path: path, logger: logger}
 	var err error
-	if b.writer, err = sql.Open("sqlite", dsn(path, 8192)); err != nil {
+	if b.writer, err = sql.Open("sqlite", dsn(path, 2048)); err != nil {
 		return nil, fmt.Errorf("sqlite: 打开写连接失败: %w", err)
 	}
 	b.writer.SetMaxOpenConns(1) // 写串行：彻底规避 SQLITE_BUSY
 	b.writer.SetMaxIdleConns(1)
+	b.writer.SetConnMaxIdleTime(2 * 60 * 1e9) // 空闲 2 分钟释放写连接页缓存
 
-	if b.reader, err = sql.Open("sqlite", dsn(path, 4096)); err != nil {
+	if b.reader, err = sql.Open("sqlite", dsn(path, 1024)); err != nil {
 		_ = b.writer.Close()
 		return nil, fmt.Errorf("sqlite: 打开读连接失败: %w", err)
 	}
@@ -48,6 +49,20 @@ func Open(path string, logger *slog.Logger) (*Backend, error) {
 
 	// WAL checkpoint 触发：写连接定期被动 checkpoint（PASSIVE，忙时跳过）
 	return b, nil
+}
+
+// ShrinkMemory 空闲期回收 SQLite 内部页缓存并尝试被动 WAL checkpoint（不阻塞读写）。
+func (b *Backend) ShrinkMemory(ctx context.Context) {
+	if b == nil {
+		return
+	}
+	if b.reader != nil {
+		_, _ = b.reader.ExecContext(ctx, "PRAGMA shrink_memory")
+	}
+	if b.writer != nil {
+		_, _ = b.writer.ExecContext(ctx, "PRAGMA wal_checkpoint(PASSIVE)")
+		_, _ = b.writer.ExecContext(ctx, "PRAGMA shrink_memory")
+	}
 }
 
 // Writer 写连接（串行）。

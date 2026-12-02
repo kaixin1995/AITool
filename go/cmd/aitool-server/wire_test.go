@@ -1356,6 +1356,11 @@ func TestOAuthManagementAndCrossProtocolMatrixEndToEnd(t *testing.T) {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = io.WriteString(w, `{"id":"msg_sync","type":"message","role":"assistant","model":"m","content":[{"type":"text","text":"from-anth-sync"}],"stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":5}}`)
 		case r.URL.Path == "/v1/responses":
+			if strings.Contains(bodyStr, `"model":"m-codex-med"`) && !strings.Contains(bodyStr, `"effort":"medium"`) {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = io.WriteString(w, `{"error":{"message":"missing overridden reasoning effort medium"}}`)
+				return
+			}
 			if strings.Contains(bodyStr, `"stream":true`) {
 				w.Header().Set("Content-Type", "text/event-stream")
 				_, _ = io.WriteString(w, "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\",\"status\":\"in_progress\"}}\n\n")
@@ -1436,7 +1441,7 @@ func TestOAuthManagementAndCrossProtocolMatrixEndToEnd(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	// Seed a managed Codex OAuth site + CodexAccount with UPPERCASE .NET GUIDs to verify real OAuth forwarding + Chat->Responses conversion!
+	// Seed a managed Codex OAuth site + ModelLibraryItem(OverrideReasoningEffort="medium") + CodexAccount with UPPERCASE .NET GUIDs!
 	codexManagedSiteID := "AAAA1111-0000-0000-0000-000000000099"
 	codexManagedSource := "Codex"
 	if err := storage.Insert(ctx, backend.Writer(), &domain.Site{
@@ -1447,9 +1452,15 @@ func TestOAuthManagementAndCrossProtocolMatrixEndToEnd(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	if err := storage.Insert(ctx, backend.Writer(), &domain.ModelLibraryItem{
+		Id: "66666666-0000-0000-0000-000000000099", ModelName: "m-codex-med", DisplayName: "m-codex-med",
+		ModelType: "chat", OverrideReasoningEffort: "medium", ClientEmulation: "None", IsEnabled: true, CreatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if err := storage.Insert(ctx, backend.Writer(), &domain.ProxyRouteRule{
-		Id: "33333333-0000-0000-0000-000000000099", ExternalModelName: "codex-oauth-chat", UpstreamModelName: "m",
-		TargetKind: "Site", SiteId: codexManagedSiteID, SiteModelName: "m",
+		Id: "33333333-0000-0000-0000-000000000099", ExternalModelName: "codex-oauth-chat", UpstreamModelName: "m-codex-med",
+		TargetKind: "Site", SiteId: codexManagedSiteID, SiteModelName: "m-codex-med",
 		Priority: 1, IsEnabled: true, AvailabilityMode: "always", TimeRangesJson: "[]",
 	}); err != nil {
 		t.Fatal(err)
@@ -1596,6 +1607,13 @@ func TestOAuthManagementAndCrossProtocolMatrixEndToEnd(t *testing.T) {
 		if c != 200 || !strings.Contains(b, tc.want) {
 			t.Fatalf("matrix %s failed: status=%d want=%q body=%s", tc.name, c, tc.want, b)
 		}
+	}
+	telemetry.Close()
+	var loggedEffort string
+	if err := backend.Reader().QueryRowContext(ctx,
+		`SELECT ReasoningEffort FROM ProxyUsageLogs WHERE RequestModel='codex-oauth-chat' AND Status='success' LIMIT 1`,
+	).Scan(&loggedEffort); err != nil || loggedEffort != "medium" {
+		t.Fatalf("expected overridden ReasoningEffort='medium' in ProxyUsageLogs, got %q (err=%v)", loggedEffort, err)
 	}
 
 	// 3. Disabling OAuth feature toggle hides ALL OAuth surfaces (404 JSON).

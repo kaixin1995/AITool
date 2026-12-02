@@ -144,3 +144,46 @@ func TestTraceStoreCapRedactSummarizeAndAPI(t *testing.T) {
 		t.Fatalf("unknown rejection label must normalize to reference_rejected")
 	}
 }
+
+func TestStoreGzipRoundtripAndPurge(t *testing.T) {
+	now := time.Now().UTC()
+	st := NewStore()
+	st.Now = func() time.Time { return now }
+
+	bigReq := `{"messages":[{"role":"user","content":"` + strings.Repeat("hello-world-", 300) + `"}]}`
+	bigResp := `{"choices":[{"message":{"content":"` + strings.Repeat("reply-chunk-", 300) + `"}}]}`
+	id := st.AddRequest(TraceRequest{
+		RequestID:    "gz-1",
+		ProtocolType: "OpenAI",
+		RequestPath:  "/v1/chat/completions",
+		RequestModel: "gpt-5",
+		RequestBody:  bigReq,
+	})
+	st.CompleteRequest(id, "success", 200, "", bigResp, "application/json", false, 12, 10, 0, 5)
+
+	// 内部已压缩存储（明文置空，gzip 显著小于原文）
+	st.mu.Lock()
+	raw := st.byID[id]
+	if raw.RequestBody != "" || len(raw.reqBodyGz) == 0 || len(raw.reqBodyGz) >= len(bigReq)/2 {
+		st.mu.Unlock()
+		t.Fatalf("expected compressed request body, plain=%d gz=%d orig=%d", len(raw.RequestBody), len(raw.reqBodyGz), len(bigReq))
+	}
+	st.mu.Unlock()
+
+	// Get / List 透明解压还原；ListMeta 不解压正文
+	got, ok := st.Get(id)
+	if !ok || got.RequestBody != bigReq || got.ResponseBody != bigResp {
+		t.Fatalf("gzip roundtrip mismatch: ok=%v reqLen=%d respLen=%d", ok, len(got.RequestBody), len(got.ResponseBody))
+	}
+	meta := st.ListMeta()
+	if len(meta) != 1 || meta[0].RequestBody != "" {
+		t.Fatalf("ListMeta should skip decompressing bodies: len=%d bodyLen=%d", len(meta), len(meta[0].RequestBody))
+	}
+
+	// 超过保留期后 PurgeExpired 主动释放
+	now = now.Add(EntryRetention + time.Minute)
+	st.PurgeExpired()
+	if len(st.ListMeta()) != 0 {
+		t.Fatalf("PurgeExpired did not evict expired entry")
+	}
+}

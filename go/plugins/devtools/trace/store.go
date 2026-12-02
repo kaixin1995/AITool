@@ -2,9 +2,12 @@
 package trace
 
 import (
+	"bytes"
+	"compress/gzip"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -16,6 +19,7 @@ const (
 	MaxEntryCount      = 40
 	EntryRetention     = 20 * time.Minute
 	MaxStoredBodyChars = 128 * 1024
+	bodyCompressMinLen = 2048
 )
 
 // TraceRequest 新增调用追踪请求输入。
@@ -51,6 +55,9 @@ type TraceAttempt struct {
 	CachedTokens           int64             `json:"cachedTokens"`
 	OutputTokens           int64             `json:"outputTokens"`
 	TotalDurationMs        int64             `json:"totalDurationMs"`
+
+	prepBodyGz []byte
+	respBodyGz []byte
 }
 
 // TraceEntry 单次请求完整跟踪条目（保留 20 分钟/最多 40 条）。
@@ -85,6 +92,9 @@ type TraceEntry struct {
 	CachedTokens           int64             `json:"cachedTokens"`
 	OutputTokens           int64             `json:"outputTokens"`
 	Attempts               []TraceAttempt    `json:"attempts"`
+
+	reqBodyGz  []byte
+	respBodyGz []byte
 }
 
 // Store 开发者实时调用追踪存储（有界 LRU + TTL + 完整请求头保留 + 128K 截断）。
@@ -112,6 +122,7 @@ func (s *Store) now() time.Time {
 func (s *Store) AddRequest(req TraceRequest) string {
 	now := s.now()
 	id := newGUID()
+	reqPlain, reqGz := packBody(CapBody(req.RequestBody))
 	entry := &TraceEntry{
 		TraceID:                id,
 		RequestID:              req.RequestID,
@@ -123,7 +134,8 @@ func (s *Store) AddRequest(req TraceRequest) string {
 		ProtocolType:           req.ProtocolType,
 		RequestPath:            req.RequestPath,
 		RequestModel:           req.RequestModel,
-		RequestBody:            CapBody(req.RequestBody),
+		RequestBody:            reqPlain,
+		reqBodyGz:              reqGz,
 		RequestHeaders:         RedactHeaders(req.RequestHeaders),
 		PreparedRequestHeaders: map[string]string{},
 		Status:                 "pending",
@@ -176,7 +188,8 @@ func (s *Store) BeginAttempt(traceID string, att TraceAttempt) string {
 		return ""
 	}
 	now := s.now()
-	att.PreparedRequestBody = CapBody(att.PreparedRequestBody)
+	att.PreparedRequestBody, att.prepBodyGz = packBody(CapBody(att.PreparedRequestBody))
+	att.ResponseBody, att.respBodyGz = packBody(CapBody(att.ResponseBody))
 	att.PreparedRequestHeaders = RedactHeaders(att.PreparedRequestHeaders)
 	if att.Status == "" {
 		att.Status = "pending"
@@ -211,8 +224,8 @@ func (s *Store) CompleteAttempt(traceID, attemptID string, att TraceAttempt) {
 		return
 	}
 	now := s.now()
-	att.PreparedRequestBody = CapBody(att.PreparedRequestBody)
-	att.ResponseBody = CapBody(att.ResponseBody)
+	att.PreparedRequestBody, att.prepBodyGz = packBody(CapBody(att.PreparedRequestBody))
+	att.ResponseBody, att.respBodyGz = packBody(CapBody(att.ResponseBody))
 	att.PreparedRequestHeaders = RedactHeaders(att.PreparedRequestHeaders)
 	if att.AttemptID == "" {
 		if attemptID != "" {
@@ -233,8 +246,9 @@ func (s *Store) CompleteAttempt(traceID, attemptID string, att TraceAttempt) {
 	if attemptID != "" {
 		for i := len(e.Attempts) - 1; i >= 0; i-- {
 			if strings.EqualFold(e.Attempts[i].AttemptID, attemptID) {
-				if att.PreparedRequestBody == "" {
+				if att.PreparedRequestBody == "" && len(att.prepBodyGz) == 0 {
 					att.PreparedRequestBody = e.Attempts[i].PreparedRequestBody
+					att.prepBodyGz = e.Attempts[i].prepBodyGz
 				}
 				if len(att.PreparedRequestHeaders) == 0 {
 					att.PreparedRequestHeaders = e.Attempts[i].PreparedRequestHeaders
@@ -280,11 +294,17 @@ func (s *Store) CompleteRequest(traceID, status string, statusCode int, errMsg, 
 	e.StatusCode = statusCode
 	e.ErrorMessage = errMsg
 	if respBody == "" && len(e.Attempts) > 0 {
-		if lastResp := e.Attempts[len(e.Attempts)-1].ResponseBody; lastResp != "" {
-			respBody = lastResp
+		last := e.Attempts[len(e.Attempts)-1]
+		if last.ResponseBody != "" || len(last.respBodyGz) > 0 {
+			e.ResponseBody = last.ResponseBody
+			e.respBodyGz = last.respBodyGz
+		} else {
+			e.ResponseBody = ""
+			e.respBodyGz = nil
 		}
+	} else {
+		e.ResponseBody, e.respBodyGz = packBody(CapBody(respBody))
 	}
-	e.ResponseBody = CapBody(respBody)
 	if contentType != "" {
 		e.ResponseContentType = contentType
 	} else if e.ResponseContentType == "" {
@@ -324,7 +344,7 @@ func (s *Store) RecordGatewayRejection(req TraceRequest, statusCode int, categor
 	return id
 }
 
-// List 返回全部活跃（未过期）调用追踪条目快照（最新在前）。
+// List 返回全部活跃（未过期）调用追踪条目快照（最新在前，正文已透明解压）。
 func (s *Store) List() []TraceEntry {
 	now := s.now()
 	s.mu.Lock()
@@ -332,12 +352,33 @@ func (s *Store) List() []TraceEntry {
 	s.purgeExpiredLocked(now)
 	out := make([]TraceEntry, 0, len(s.entries))
 	for _, e := range s.entries {
-		out = append(out, cloneEntry(e))
+		out = append(out, cloneEntry(e, true))
 	}
 	return out
 }
 
-// Get 按 TraceID 查找详情。
+// ListMeta 返回轻量列表快照（不解压大报文体，供追踪列表页高频轮询零解压开销）。
+func (s *Store) ListMeta() []TraceEntry {
+	now := s.now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.purgeExpiredLocked(now)
+	out := make([]TraceEntry, 0, len(s.entries))
+	for _, e := range s.entries {
+		out = append(out, cloneEntry(e, false))
+	}
+	return out
+}
+
+// PurgeExpired 主动清理超时过期条目（供空闲内存回收钩子调用）。
+func (s *Store) PurgeExpired() {
+	now := s.now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.purgeExpiredLocked(now)
+}
+
+// Get 按 TraceID 查找详情（正文已透明解压）。
 func (s *Store) Get(traceID string) (*TraceEntry, bool) {
 	now := s.now()
 	s.mu.Lock()
@@ -347,7 +388,7 @@ func (s *Store) Get(traceID string) (*TraceEntry, bool) {
 	if !ok {
 		return nil, false
 	}
-	cp := cloneEntry(e)
+	cp := cloneEntry(e, true)
 	return &cp, true
 }
 
@@ -361,23 +402,80 @@ func (s *Store) purgeExpiredLocked(now time.Time) {
 		}
 		kept = append(kept, e)
 	}
+	clear(s.entries[len(kept):])
 	s.entries = kept
 }
 
 func (s *Store) trimLocked() {
 	for len(s.entries) > MaxEntryCount {
-		last := s.entries[len(s.entries)-1]
+		idx := len(s.entries) - 1
+		last := s.entries[idx]
 		delete(s.byID, strings.ToLower(last.TraceID))
-		s.entries = s.entries[:len(s.entries)-1]
+		s.entries[idx] = nil
+		s.entries = s.entries[:idx]
 	}
 }
 
-func cloneEntry(e *TraceEntry) TraceEntry {
+func cloneEntry(e *TraceEntry, unpackBodies bool) TraceEntry {
 	cp := *e
+	cp.reqBodyGz = nil
+	cp.respBodyGz = nil
+	if unpackBodies {
+		cp.RequestBody = unpackBody(e.RequestBody, e.reqBodyGz)
+		cp.ResponseBody = unpackBody(e.ResponseBody, e.respBodyGz)
+	}
 	if e.Attempts != nil {
-		cp.Attempts = append([]TraceAttempt(nil), e.Attempts...)
+		cp.Attempts = make([]TraceAttempt, len(e.Attempts))
+		for i, att := range e.Attempts {
+			attCopy := att
+			attCopy.prepBodyGz = nil
+			attCopy.respBodyGz = nil
+			if unpackBodies {
+				attCopy.PreparedRequestBody = unpackBody(att.PreparedRequestBody, att.prepBodyGz)
+				attCopy.ResponseBody = unpackBody(att.ResponseBody, att.respBodyGz)
+			}
+			cp.Attempts[i] = attCopy
+		}
 	}
 	return cp
+}
+
+func packBody(s string) (string, []byte) {
+	if len(s) < bodyCompressMinLen {
+		return s, nil
+	}
+	var buf bytes.Buffer
+	gw, err := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
+	if err != nil {
+		return s, nil
+	}
+	if _, err := io.WriteString(gw, s); err != nil {
+		_ = gw.Close()
+		return s, nil
+	}
+	if err := gw.Close(); err != nil {
+		return s, nil
+	}
+	if buf.Len() >= len(s) {
+		return s, nil
+	}
+	return "", buf.Bytes()
+}
+
+func unpackBody(plain string, gz []byte) string {
+	if len(gz) == 0 {
+		return plain
+	}
+	gr, err := gzip.NewReader(bytes.NewReader(gz))
+	if err != nil {
+		return plain
+	}
+	defer gr.Close()
+	raw, err := io.ReadAll(gr)
+	if err != nil {
+		return plain
+	}
+	return string(raw)
 }
 
 // RedactHeaders 拷贝非空请求头字典并返回原始键值（用于后台 /developer/invocations 完整排障展示，不再屏蔽为 [REDACTED]）。

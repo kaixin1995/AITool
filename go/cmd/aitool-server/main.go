@@ -89,8 +89,6 @@ func main() {
 	}
 
 	gauge := metrics.NewGauge(timeNowMillis())
-	idleCancel := config.StartIdleReleaser(context.Background(), cfg, gauge, logger)
-	defer idleCancel()
 
 	resolvedDB := resolvePath(*dbPath)
 	authPath := resolveAuthPath(resolvedDB, resolvePath(".aitool-auth.json"))
@@ -137,6 +135,15 @@ func main() {
 		logger.Error("宿主: 数据库初始化失败", "error", err)
 		os.Exit(1)
 	}
+	idleCancel := config.StartIdleReleaser(context.Background(), cfg, gauge, logger,
+		func() { backend.ShrinkMemory(context.Background()) },
+		func() {
+			if tr, ok := http.DefaultTransport.(*http.Transport); ok {
+				tr.CloseIdleConnections()
+			}
+		},
+	)
+	defer idleCancel()
 	if err := k.AttachStateStore(context.Background(), kernel.NewSQLitePluginStateStore(backend.Writer(), backend.Reader())); err != nil {
 		logger.Warn("宿主: 加载插件持久化状态告警", "error", err)
 	}
