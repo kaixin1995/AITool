@@ -87,7 +87,7 @@ type TraceEntry struct {
 	Attempts               []TraceAttempt    `json:"attempts"`
 }
 
-// Store 开发者实时调用追踪存储（有界 LRU + TTL + 头白名单脱敏 + 128K 截断）。
+// Store 开发者实时调用追踪存储（有界 LRU + TTL + 完整请求头保留 + 128K 截断）。
 type Store struct {
 	mu      sync.Mutex
 	entries []*TraceEntry // 最新在头部
@@ -380,27 +380,16 @@ func cloneEntry(e *TraceEntry) TraceEntry {
 	return cp
 }
 
-// RedactHeaders 仅保留白名单调试头（User-Agent/Content-Type/Accept/anthropic-version），其余脱敏为 [REDACTED]。
+// RedactHeaders 拷贝非空请求头字典并返回原始键值（用于后台 /developer/invocations 完整排障展示，不再屏蔽为 [REDACTED]）。
 func RedactHeaders(headers map[string]string) map[string]string {
-	safe := make(map[string]string, len(headers))
+	copied := make(map[string]string, len(headers))
 	for k, v := range headers {
 		if strings.TrimSpace(k) == "" {
 			continue
 		}
-		if isSafeHeader(k) {
-			safe[k] = v
-		} else {
-			safe[k] = "[REDACTED]"
-		}
+		copied[k] = v
 	}
-	return safe
-}
-
-func isSafeHeader(name string) bool {
-	return strings.EqualFold(name, "User-Agent") ||
-		strings.EqualFold(name, "Content-Type") ||
-		strings.EqualFold(name, "Accept") ||
-		strings.EqualFold(name, "anthropic-version")
+	return copied
 }
 
 // CapBody 截断超出 128K 的报文并附带完整截断说明（对齐 .NET CapBody）。

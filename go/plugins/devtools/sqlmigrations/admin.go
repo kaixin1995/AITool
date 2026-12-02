@@ -77,7 +77,7 @@ func (a *AdminAPI) execute(w http.ResponseWriter, r *http.Request) {
 		dryRun = *in.DryRun
 	}
 	fileName := chi.URLParam(r, "fileName")
-	res, err := a.runner.Execute(r.Context(), fileName, in.Password, dryRun, r.RemoteAddr)
+	res, err := a.runner.Execute(r.Context(), fileName, in.Password, dryRun, crypto.ExtractClientIP(r))
 	if err != nil {
 		if errors.Is(err, errNotFound) {
 			writeJSON(w, http.StatusNotFound, domain.Failure(strings.TrimPrefix(err.Error(), "script_not_found: "), "script_not_found"))

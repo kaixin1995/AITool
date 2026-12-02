@@ -17,10 +17,10 @@ export const useAuthStore = defineStore('auth', () => {
     return s
   }
 
-  async function login(password: string): Promise<void> {
+  async function login(password: string, captchaId?: string, captchaCode?: string): Promise<void> {
     loading.value = true
     try {
-      const tokens = await authApi.login(password)
+      const tokens = await authApi.login(password, captchaId, captchaCode)
       saveTokens(tokens)
       accessToken.value = tokens.accessToken
     } finally {

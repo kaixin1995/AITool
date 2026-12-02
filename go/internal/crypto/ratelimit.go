@@ -3,6 +3,9 @@ package crypto
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"net"
+	"net/http"
+	"strings"
 	"sync"
 	"time"
 )
@@ -85,6 +88,38 @@ func (s *LoginRateLimitService) cleanupIfDue() {
 			delete(s.failures, ip)
 		}
 	}
+}
+
+// ExtractClientIP 提取真实客户端 IP（剥离端口；仅直连为本地回环反代时才信任 X-Forwarded-For / X-Real-IP）。
+func ExtractClientIP(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	host := strings.TrimSpace(r.RemoteAddr)
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	host = strings.Trim(host, "[]")
+	if zone := strings.IndexByte(host, '%'); zone > 0 {
+		host = host[:zone]
+	}
+
+	if parsed := net.ParseIP(host); parsed != nil && parsed.IsLoopback() {
+		if xff := r.Header.Get("X-Forwarded-For"); strings.TrimSpace(xff) != "" {
+			for _, part := range strings.Split(xff, ",") {
+				cand := strings.Trim(strings.TrimSpace(part), "[]")
+				if ip := net.ParseIP(cand); ip != nil {
+					return ip.String()
+				}
+			}
+		}
+		if xri := strings.Trim(strings.TrimSpace(r.Header.Get("X-Real-IP")), "[]"); xri != "" {
+			if ip := net.ParseIP(xri); ip != nil {
+				return ip.String()
+			}
+		}
+	}
+	return host
 }
 
 // RandomTokenHex 随机 32 字节大写 hex（migrate CLI / bootstrap 用）。

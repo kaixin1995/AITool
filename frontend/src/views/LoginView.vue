@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { NCard, NForm, NFormItem, NInput, NButton, NSpace, NAlert, useMessage } from 'naive-ui'
+import { NCard, NForm, NFormItem, NInput, NButton, NAlert, useMessage } from 'naive-ui'
+import * as authApi from '@/api/auth'
 import { useAuthStore } from '@/stores/auth'
 
 const route = useRoute()
@@ -11,15 +12,41 @@ const message = useMessage()
 
 const password = ref('')
 const confirmPassword = ref('')
+const captchaId = ref('')
+const captchaCode = ref('')
+const captchaImageUrl = ref('')
+const captchaLoading = ref(false)
 const submitting = ref(false)
 const errorMsg = ref('')
 
 // 是否为首次设置模式（未设密码）。
 const isSetupMode = computed(() => auth.status?.hasPassword === false)
+const captchaRequired = computed(() => !isSetupMode.value && auth.status?.captchaRequired !== false)
 
 const returnUrl = computed(() => {
   const r = route.query.returnUrl
   return typeof r === 'string' && r.startsWith('/') ? r : '/'
+})
+
+async function refreshCaptcha(): Promise<void> {
+  if (!captchaRequired.value) return
+  captchaLoading.value = true
+  try {
+    const ch = await authApi.getCaptcha()
+    captchaId.value = ch.captchaId
+    captchaImageUrl.value = ch.imageDataUrl
+    captchaCode.value = ''
+  } catch (e) {
+    errorMsg.value = (e as Error).message || '获取验证码失败'
+  } finally {
+    captchaLoading.value = false
+  }
+}
+
+watch(captchaRequired, (required) => {
+  if (required && !auth.isAuthenticated() && !captchaId.value && !captchaLoading.value) {
+    void refreshCaptcha()
+  }
 })
 
 onMounted(async () => {
@@ -33,6 +60,10 @@ onMounted(async () => {
   // 已登录则跳走。
   if (auth.isAuthenticated()) {
     router.replace(returnUrl.value)
+    return
+  }
+  if (captchaRequired.value) {
+    await refreshCaptcha()
   }
 })
 
@@ -52,6 +83,9 @@ async function handleSubmit(): Promise<void> {
       errorMsg.value = '两次输入的密码不一致'
       return
     }
+  } else if (captchaRequired.value && !captchaCode.value.trim()) {
+    errorMsg.value = '请输入验证码'
+    return
   }
 
   submitting.value = true
@@ -60,12 +94,15 @@ async function handleSubmit(): Promise<void> {
       await auth.setup(password.value, confirmPassword.value)
       message.success('密码设置成功')
     } else {
-      await auth.login(password.value)
+      await auth.login(password.value, captchaId.value || undefined, captchaCode.value.trim() || undefined)
       message.success('登录成功')
     }
     router.replace(returnUrl.value)
   } catch (e) {
     errorMsg.value = (e as Error).message || '操作失败'
+    if (!isSetupMode.value && captchaRequired.value) {
+      await refreshCaptcha()
+    }
   } finally {
     submitting.value = false
   }
@@ -100,6 +137,25 @@ async function handleSubmit(): Promise<void> {
             show-password-on="click"
             placeholder="再次输入密码"
           />
+        </NFormItem>
+        <NFormItem v-if="captchaRequired" label="图形验证码">
+          <div class="captcha-row">
+            <NInput
+              v-model:value="captchaCode"
+              maxlength="8"
+              placeholder="输入右侧字符（不区分大小写）"
+            />
+            <button
+              type="button"
+              class="captcha-img-btn"
+              title="点击刷新验证码"
+              :disabled="captchaLoading"
+              @click="refreshCaptcha"
+            >
+              <img v-if="captchaImageUrl" :src="captchaImageUrl" alt="验证码" class="captcha-img" />
+              <span v-else class="captcha-fallback">{{ captchaLoading ? '加载中...' : '刷新验证码' }}</span>
+            </button>
+          </div>
         </NFormItem>
         <NButton
           type="primary"
@@ -143,5 +199,37 @@ async function handleSubmit(): Promise<void> {
   margin: 0;
   color: var(--text-color-secondary);
   font-size: 14px;
+}
+.captcha-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+}
+.captcha-img-btn {
+  padding: 0;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  background: #f1f5f9;
+  cursor: pointer;
+  flex-shrink: 0;
+  width: 132px;
+  height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+.captcha-img-btn:hover {
+  border-color: #6366f1;
+}
+.captcha-img {
+  display: block;
+  width: 132px;
+  height: 44px;
+}
+.captcha-fallback {
+  font-size: 12px;
+  color: #475569;
 }
 </style>

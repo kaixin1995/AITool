@@ -7,8 +7,15 @@ export interface ApiResponse<T = unknown> {
 }
 
 // 认证相关
+export interface CaptchaChallenge {
+  captchaId: string
+  imageDataUrl: string
+  expiresInSeconds: number
+}
 export interface LoginRequest {
   password: string
+  captchaId?: string
+  captchaCode?: string
 }
 export interface SetupRequest {
   password: string
@@ -23,6 +30,7 @@ export interface TokenPair {
 export interface AuthStatus {
   hasPassword: boolean
   isAuthenticated: boolean
+  captchaRequired?: boolean
   // 应用版本号（对应后端 Program.cs applicationVersion）
   version?: string
   // 程序集编译时间（ISO 字符串），用于确认运行的程序是否是最新版本

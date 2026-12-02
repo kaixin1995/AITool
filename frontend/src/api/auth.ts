@@ -1,5 +1,5 @@
 import { httpGet, httpPost } from './http'
-import type { AuthStatus, SetupRequest, TokenPair } from '@/types/api'
+import type { AuthStatus, CaptchaChallenge, SetupRequest, TokenPair } from '@/types/api'
 
 // GET /api/auth/status —— 不需要 token（登录前调用）
 export async function getAuthStatus(): Promise<AuthStatus> {
@@ -7,8 +7,16 @@ export async function getAuthStatus(): Promise<AuthStatus> {
   return httpGet<AuthStatus>('/api/auth/status')
 }
 
-export async function login(password: string): Promise<TokenPair> {
-  return httpPost<TokenPair>('/api/auth/login', { password })
+export async function getCaptcha(): Promise<CaptchaChallenge> {
+  return httpGet<CaptchaChallenge>('/api/auth/captcha', { skipErrorNotify: true })
+}
+
+export async function login(password: string, captchaId?: string, captchaCode?: string): Promise<TokenPair> {
+  return httpPost<TokenPair>('/api/auth/login', {
+    password,
+    ...(captchaId ? { captchaId } : {}),
+    ...(captchaCode ? { captchaCode } : {})
+  })
 }
 
 export async function setup(password: string, confirmPassword: string): Promise<TokenPair> {

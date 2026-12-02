@@ -99,6 +99,7 @@ type DiagnosticRecordInput struct {
 	AttemptedModel       string
 	ForwardingMode       string
 	ClientHeaders        map[string]string
+	PreparedHeaders      map[string]string
 	RawRequestBody       string
 	PreparedBody         string
 	Success              bool
@@ -299,17 +300,8 @@ func (s *Service) writeDump(now time.Time, category, subDir, dumpType string, li
 	}
 
 	maxBytes := s.MaxBodyLengthBytes()
-	safeHeaders := make(map[string]string, len(in.ClientHeaders))
-	for k, v := range in.ClientHeaders {
-		if strings.TrimSpace(k) == "" {
-			continue
-		}
-		if isDumpAllowedHeader(k) {
-			safeHeaders[k] = v
-		} else {
-			safeHeaders[k] = "[REDACTED]"
-		}
-	}
+	rawClientHeaders := copyDumpHeaders(in.ClientHeaders)
+	preparedHeaders := copyDumpHeaders(in.PreparedHeaders)
 
 	shortID := strings.ReplaceAll(in.RequestID, "-", "")
 	if len(shortID) > 8 {
@@ -372,7 +364,8 @@ func (s *Service) writeDump(now time.Time, category, subDir, dumpType string, li
 			"outputTokens":        in.OutputTokens,
 			"errorMessage":        in.ErrorMessage,
 		},
-		"clientHeaders":        safeHeaders,
+		"clientHeaders":        rawClientHeaders,
+		"preparedHeaders":      preparedHeaders,
 		"clientRequestBody":    tryParseJSONOrRaw(in.RawRequestBody, maxBytes),
 		"preparedRequestBody":  tryParseJSONOrRaw(in.PreparedBody, maxBytes),
 		"upstreamResponseBody": tryParseJSONOrRaw(upstreamResp, maxBytes),
@@ -389,7 +382,7 @@ func (s *Service) writeDump(now time.Time, category, subDir, dumpType string, li
 			"upstreamBodyTruncatedByDump":     len(upstreamResp) > maxBytes,
 			"clientBodyTruncatedByDump":       len(clientResp) > maxBytes,
 			"streamRepresentation":            "decoded SSE lines; line endings normalized; not TCP/TLS packets",
-			"headers":                         "client headers only; non-allowlisted headers fully redacted; review before sharing",
+			"headers":                         "full client and prepared headers captured for admin diagnostics; review before sharing",
 			"clientResponseRepresentation":    "attempted writes; final delivery to client is not guaranteed",
 		},
 		"reproduction": map[string]any{
@@ -882,6 +875,15 @@ func (h *DumpHook) BeforeUpstreamSend(_ context.Context, hc *pluginsdk.HookConte
 	}
 	if rec, ok := hc.Values[hookDumpsCtxKey].(*DiagnosticRecordInput); ok && rec != nil {
 		rec.PreparedBody = string(req.Body)
+		if len(req.Header) > 0 {
+			flatPrep := make(map[string]string, len(req.Header))
+			for k, vs := range req.Header {
+				if len(vs) > 0 {
+					flatPrep[k] = strings.Join(vs, ", ")
+				}
+			}
+			rec.PreparedHeaders = flatPrep
+		}
 		if v, ok := hc.Values["devtools.trace.id"].(string); ok && v != "" {
 			rec.TraceID = v
 		}
@@ -1122,11 +1124,15 @@ func NewPlugin(d Deps) *Plugin {
 	}
 }
 
-func isDumpAllowedHeader(name string) bool {
-	return strings.EqualFold(name, "User-Agent") ||
-		strings.EqualFold(name, "Content-Type") ||
-		strings.EqualFold(name, "Accept") ||
-		strings.EqualFold(name, "anthropic-version")
+func copyDumpHeaders(headers map[string]string) map[string]string {
+	out := make(map[string]string, len(headers))
+	for k, v := range headers {
+		if strings.TrimSpace(k) == "" {
+			continue
+		}
+		out[k] = v
+	}
+	return out
 }
 
 func (p *Plugin) Service() *Service { return p.svc }

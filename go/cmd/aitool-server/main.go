@@ -100,7 +100,11 @@ func main() {
 		logger.Error("宿主: 解析签名密钥失败", "error", err)
 		os.Exit(1)
 	}
-	authPlugin := &auth.Plugin{Auth: localAuth, Limiter: crypto.NewLoginRateLimitService()}
+	authPlugin := &auth.Plugin{
+		Auth:    localAuth,
+		Limiter: crypto.NewLoginRateLimitService(),
+		Captcha: crypto.NewCaptchaService(),
+	}
 
 	var jwtSvc *crypto.JWTService
 	k := kernel.New(kernel.Options{Logger: logger, Guard: func(next http.Handler) http.Handler {

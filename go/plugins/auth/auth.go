@@ -7,8 +7,10 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -26,6 +28,7 @@ type Plugin struct {
 	Auth    *crypto.LocalAuthSettings
 	JWT     *crypto.JWTService
 	Limiter *crypto.LoginRateLimitService
+	Captcha *crypto.CaptchaService
 	Reader  *sql.DB // SystemRuntimeSettings 读取（status features）
 }
 
@@ -52,10 +55,33 @@ var _ pluginsdk.Plugin = (*Plugin)(nil)
 
 func (p *Plugin) mountRoutes(r chi.Router) {
 	r.Get("/status", p.handleStatus)
+	r.Get("/captcha", p.handleCaptcha)
 	r.Post("/setup", p.handleSetup)
 	r.Post("/login", p.handleLogin)
 	r.Post("/refresh", p.handleRefresh)
 	r.Post("/logout", p.handleLogout)
+}
+
+func (p *Plugin) handleCaptcha(w http.ResponseWriter, r *http.Request) {
+	if p.Captcha == nil {
+		writeFail(w, http.StatusNotFound, "验证码未启用", "captcha_disabled")
+		return
+	}
+	if p.Limiter != nil {
+		if ip := clientIP(r); ip != "" {
+			if remaining := p.Limiter.CheckLocked(ip); remaining != nil {
+				w.Header().Set("Retry-After", strconv.Itoa(*remaining))
+				writeFail(w, http.StatusTooManyRequests, fmt.Sprintf("操作过于频繁，IP 已被临时封禁，请 %d 秒后再试", *remaining), "rate_limited")
+				return
+			}
+		}
+	}
+	ch, err := p.Captcha.Generate()
+	if err != nil {
+		writeFail(w, http.StatusInternalServerError, "生成验证码失败", domain.ErrInternal)
+		return
+	}
+	writeOK(w, ch, "")
 }
 
 // writeOK 统一成功信封。
@@ -96,6 +122,7 @@ func (p *Plugin) handleStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"hasPassword":     hasPassword,
 		"isAuthenticated": isAuthenticated,
+		"captchaRequired": p.Captcha != nil,
 		"version":         config.Version,
 		"buildTime":       config.BuildTime,
 		"features":        feats,
@@ -136,6 +163,8 @@ type credentials struct {
 	Password        string `json:"password"`
 	ConfirmPassword string `json:"confirmPassword"`
 	RefreshToken    string `json:"refreshToken"`
+	CaptchaID       string `json:"captchaId"`
+	CaptchaCode     string `json:"captchaCode"`
 }
 
 // tokenPayload 对齐 .NET tokens 匿名对象形状。
@@ -165,11 +194,12 @@ func (p *Plugin) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if !readBody(w, r, &req) {
 		return
 	}
-	// 防爆破：锁定时 200 + rate_limited（对齐 .NET Ok(Fail)）
+	// 防爆破：锁定时 200 + rate_limited（附带精确封禁剩余秒数与 Retry-After 头）
 	ip := clientIP(r)
-	if ip != "" {
+	if ip != "" && p.Limiter != nil {
 		if remaining := p.Limiter.CheckLocked(ip); remaining != nil {
-			writeFail(w, http.StatusOK, "登录失败次数过多，请稍后再试", "rate_limited")
+			w.Header().Set("Retry-After", strconv.Itoa(*remaining))
+			writeFail(w, http.StatusOK, fmt.Sprintf("登录失败次数过多，IP 已被临时封禁，请 %d 秒后再试", *remaining), "rate_limited")
 			return
 		}
 	}
@@ -181,15 +211,28 @@ func (p *Plugin) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeFail(w, http.StatusBadRequest, "尚未设置后台密码，请先完成初始化设置", "setup_required")
 		return
 	}
+	if p.Captcha != nil {
+		if strings.TrimSpace(req.CaptchaID) == "" || strings.TrimSpace(req.CaptchaCode) == "" {
+			writeFail(w, http.StatusBadRequest, "请输入验证码", "captcha_required")
+			return
+		}
+		if !p.Captcha.Verify(req.CaptchaID, req.CaptchaCode) {
+			if ip != "" && p.Limiter != nil {
+				p.Limiter.RecordFailure(ip)
+			}
+			writeFail(w, http.StatusOK, "验证码错误或已过期，请刷新后重试", "invalid_captcha")
+			return
+		}
+	}
 	res := crypto.VerifyPassword(req.Password, mustHash(w, p.Auth))
 	if !res.OK {
-		if ip != "" {
+		if ip != "" && p.Limiter != nil {
 			p.Limiter.RecordFailure(ip)
 		}
 		writeFail(w, http.StatusOK, "密码错误", "invalid_credentials")
 		return
 	}
-	if ip != "" {
+	if ip != "" && p.Limiter != nil {
 		p.Limiter.RecordSuccess(ip)
 	}
 	// 旧 MD5 透明升级（失败不影响本次登录）
@@ -209,14 +252,28 @@ func (p *Plugin) handleRefresh(w http.ResponseWriter, r *http.Request) {
 	if !readBody(w, r, &req) {
 		return
 	}
+	ip := clientIP(r)
+	if ip != "" && p.Limiter != nil {
+		if remaining := p.Limiter.CheckLocked(ip); remaining != nil {
+			w.Header().Set("Retry-After", strconv.Itoa(*remaining))
+			writeFail(w, http.StatusOK, fmt.Sprintf("尝试次数过多，IP 已被临时封禁，请 %d 秒后再试", *remaining), "rate_limited")
+			return
+		}
+	}
 	if strings.TrimSpace(req.RefreshToken) == "" {
 		writeFail(w, http.StatusBadRequest, "refreshToken 不能为空", "refresh_token_required")
 		return
 	}
 	tokens, err := p.JWT.Refresh(r.Context(), req.RefreshToken)
 	if err != nil {
+		if ip != "" && p.Limiter != nil {
+			p.Limiter.RecordFailure(ip)
+		}
 		writeFail(w, http.StatusOK, "refresh token 无效或已过期，请重新登录", "invalid_refresh_token")
 		return
+	}
+	if ip != "" && p.Limiter != nil {
+		p.Limiter.RecordSuccess(ip)
 	}
 	writeOK(w, toPayload(tokens), "")
 }
@@ -283,14 +340,9 @@ func mustHash(w http.ResponseWriter, l *crypto.LocalAuthSettings) string {
 	return hash
 }
 
-// clientIP 提取直连 IP（.NET 仅在回环直连时信任 X-Forwarded-For 的语义在此简化为
-// 直连 IP；反代场景由部署层决定，Phase 5 网络策略阶段补齐信任链）。
+// clientIP 提取客户端真实 IP（仅直连为本地回环反代时才信任 X-Forwarded-For / X-Real-IP）。
 func clientIP(r *http.Request) string {
-	addr := r.RemoteAddr
-	if i := strings.LastIndex(addr, ":"); i >= 0 {
-		addr = addr[:i]
-	}
-	return strings.Trim(addr, "[]")
+	return crypto.ExtractClientIP(r)
 }
 
 // ---- JWT 守卫（宿主经 kernel.Options.Guard 注入） ----

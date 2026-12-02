@@ -940,9 +940,20 @@ func TestDeveloperInvocationsStreamingTraceParity(t *testing.T) {
 		return string(b)
 	}
 
-	// 1. Streaming passthrough POST /v1/responses
-	if got := postProxy("/v1/responses", `{"model":"1M","input":"你好","stream":true}`); !strings.Contains(got, "response.completed") {
-		t.Fatalf("passthrough /v1/responses missing completed event: %s", got)
+	// 1. Streaming passthrough POST /v1/responses (include custom client headers to verify unredacted trace display)
+	req1, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/responses", strings.NewReader(`{"model":"1M","input":"你好","stream":true}`))
+	req1.Header.Set("Authorization", "Bearer "+rawKey)
+	req1.Header.Set("Content-Type", "application/json")
+	req1.Header.Set("Originator", "codex_cli_rs")
+	req1.Header.Set("Session-Id", "sess-parity-99")
+	res1, err1 := client.Do(req1)
+	if err1 != nil || res1.StatusCode != 200 {
+		t.Fatalf("POST /v1/responses failed: %v %v", err1, res1)
+	}
+	b1, _ := io.ReadAll(res1.Body)
+	res1.Body.Close()
+	if !strings.Contains(string(b1), "response.completed") {
+		t.Fatalf("passthrough /v1/responses missing completed event: %s", string(b1))
 	}
 
 	// 2. Bridged streaming POST /v1/chat/completions -> Responses upstream
@@ -980,13 +991,14 @@ func TestDeveloperInvocationsStreamingTraceParity(t *testing.T) {
 		}
 		var det struct {
 			Data struct {
-				RequestPath  string `json:"requestPath"`
-				ClientIP     string `json:"clientIp"`
-				ResponseBody string `json:"responseBody"`
-				InputTokens  int64  `json:"inputTokens"`
-				CachedTokens int64  `json:"cachedTokens"`
-				OutputTokens int64  `json:"outputTokens"`
-				Attempts     []struct {
+				RequestPath    string            `json:"requestPath"`
+				ClientIP       string            `json:"clientIp"`
+				RequestHeaders map[string]string `json:"requestHeaders"`
+				ResponseBody   string            `json:"responseBody"`
+				InputTokens    int64             `json:"inputTokens"`
+				CachedTokens   int64             `json:"cachedTokens"`
+				OutputTokens   int64             `json:"outputTokens"`
+				Attempts       []struct {
 					Status         string `json:"status"`
 					ForwardingMode string `json:"forwardingMode"`
 					ResponseBody   string `json:"responseBody"`
@@ -1019,6 +1031,9 @@ func TestDeveloperInvocationsStreamingTraceParity(t *testing.T) {
 		if it.RequestPath == "/v1/responses" {
 			if att.ForwardingMode != "direct" || !strings.Contains(det.Data.ResponseBody, "response.completed") {
 				t.Fatalf("passthrough trace mismatch: mode=%q detail=%q", att.ForwardingMode, det.Data.ResponseBody)
+			}
+			if det.Data.RequestHeaders["Originator"] != "codex_cli_rs" || det.Data.RequestHeaders["Session-Id"] != "sess-parity-99" || det.Data.RequestHeaders["Authorization"] != "Bearer "+rawKey {
+				t.Fatalf("expected unredacted request headers for diagnostics, got %+v", det.Data.RequestHeaders)
 			}
 		} else if it.RequestPath == "/v1/chat/completions" {
 			if att.ForwardingMode != "bridge" || !strings.Contains(det.Data.ResponseBody, "chat.completion.chunk") || !strings.Contains(att.ResponseBody, "response.completed") {

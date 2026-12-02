@@ -59,8 +59,11 @@ func TestTraceStoreCapRedactSummarizeAndAPI(t *testing.T) {
 			RequestModel: "test",
 			RequestBody:  string(reqBody),
 			RequestHeaders: map[string]string{
-				"Authorization": "Bearer secret",
-				"User-Agent":    "curl/8.0",
+				"Authorization":       "Bearer secret",
+				"Originator":          "codex_cli_rs",
+				"Session-Id":          "sess-123",
+				"X-Codex-Window-Id":   "win-9",
+				"User-Agent":          "curl/8.0",
 			},
 		})
 	}
@@ -103,8 +106,13 @@ func TestTraceStoreCapRedactSummarizeAndAPI(t *testing.T) {
 			t.Fatalf("%s status=%d body=%s", path, w.Code, w.Body.String())
 		}
 		if strings.Contains(path, lastID) {
-			if strings.Contains(w.Body.String(), "Bearer secret") || !strings.Contains(w.Body.String(), "[REDACTED]") || !strings.Contains(w.Body.String(), "省略") {
-				t.Fatalf("detail failed redaction or summarize: %s", w.Body.String())
+			if strings.Contains(w.Body.String(), "[REDACTED]") ||
+				!strings.Contains(w.Body.String(), "Bearer secret") ||
+				!strings.Contains(w.Body.String(), "codex_cli_rs") ||
+				!strings.Contains(w.Body.String(), "sess-123") ||
+				!strings.Contains(w.Body.String(), "win-9") ||
+				!strings.Contains(w.Body.String(), "省略") {
+				t.Fatalf("detail failed unredacted headers or summarize: %s", w.Body.String())
 			}
 		}
 	}

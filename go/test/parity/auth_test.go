@@ -2,10 +2,12 @@ package parity
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -47,7 +49,13 @@ func newAuthHarness(t *testing.T) *authHarness {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ap := &auth.Plugin{Auth: localAuth, JWT: jwtSvc, Limiter: crypto.NewLoginRateLimitService(), Reader: backend.Reader()}
+	ap := &auth.Plugin{
+		Auth:    localAuth,
+		JWT:     jwtSvc,
+		Limiter: crypto.NewLoginRateLimitService(),
+		Captcha: crypto.NewCaptchaService(),
+		Reader:  backend.Reader(),
+	}
 	k := kernel.New(kernel.Options{Logger: logging.Discard(), Guard: auth.JWTGuard(jwtSvc, kernel.ApiAuthWhitelist())})
 	t.Cleanup(func() { k.Shutdown(context.Background()); _ = backend.Close() })
 	if err := k.Register(ap); err != nil {
@@ -64,7 +72,35 @@ func newAuthHarness(t *testing.T) *authHarness {
 	return &authHarness{Kernel: k, Server: ts, LocalAuth: localAuth, JWT: jwtSvc}
 }
 
-// G1.5 DoD：setup → login → refresh → logout 全链路 + 守卫与 status 语义。
+var reParityCaptchaText = regexp.MustCompile(`<text[^>]*>([^<]+)</text>`)
+
+func fetchAndSolveCaptcha(t *testing.T, c *http.Client, baseURL string) (string, string) {
+	t.Helper()
+	code, body := DoJSON(t, c, "GET", baseURL+"/api/auth/captcha", nil, nil)
+	if code != 200 {
+		t.Fatalf("GET /api/auth/captcha = %d %s", code, body)
+	}
+	var resp struct {
+		Data struct {
+			CaptchaID    string `json:"captchaId"`
+			ImageDataURL string `json:"imageDataUrl"`
+		} `json:"data"`
+	}
+	unmarshalMust(t, body, &resp)
+	b64 := strings.TrimPrefix(resp.Data.ImageDataURL, "data:image/svg+xml;base64,")
+	svg, err := base64.StdEncoding.DecodeString(b64)
+	if err != nil {
+		t.Fatalf("decode captcha svg: %v", err)
+	}
+	var ans strings.Builder
+	for _, m := range reParityCaptchaText.FindAllStringSubmatch(string(svg), -1) {
+		ans.WriteString(m[1])
+	}
+	if ans.Len() != 4 {
+		t.Fatalf("unexpected captcha svg text: %s", string(svg))
+	}
+	return resp.Data.CaptchaID, ans.String()
+}
 func TestAuthLifecycle(t *testing.T) {
 	h := newAuthHarness(t)
 	c := h.Server.Client()
@@ -113,13 +149,29 @@ func TestAuthLifecycle(t *testing.T) {
 		t.Fatalf("认证后 status 异常: %d %s", code, body)
 	}
 
-	// 4) login：错误密码 → 200 invalid_credentials（对齐 .NET Ok(Fail)）
-	code, body = DoJSON(t, c, "POST", h.Server.URL+"/api/auth/login", []byte(`{"password":"nope"}`), nil)
+	// 4) login：缺验证码 400 -> 错验证码 invalid_captcha -> 错密码 invalid_credentials -> 正确登录
+	code, body = DoJSON(t, c, "POST", h.Server.URL+"/api/auth/login", []byte(`{"password":"secret-6"}`), nil)
+	if code != 400 || !strings.Contains(string(body), "captcha_required") {
+		t.Fatalf("缺少验证码应 400+captcha_required: %d %s", code, body)
+	}
+	cidBad, _ := fetchAndSolveCaptcha(t, c, h.Server.URL)
+	code, body = DoJSON(t, c, "POST", h.Server.URL+"/api/auth/login", []byte(`{"password":"secret-6","captchaId":"`+cidBad+`","captchaCode":"0000"}`), nil)
+	if code != 200 || !strings.Contains(string(body), "invalid_captcha") {
+		t.Fatalf("错误验证码应 invalid_captcha: %d %s", code, body)
+	}
+	cid1, ans1 := fetchAndSolveCaptcha(t, c, h.Server.URL)
+	code, body = DoJSON(t, c, "POST", h.Server.URL+"/api/auth/login", []byte(`{"password":"nope","captchaId":"`+cid1+`","captchaCode":"`+ans1+`"}`), nil)
 	if code != 200 || !strings.Contains(string(body), "invalid_credentials") {
 		t.Fatalf("错误密码应 200+invalid: %d %s", code, body)
 	}
-	// 正确登录
-	code, body = DoJSON(t, c, "POST", h.Server.URL+"/api/auth/login", []byte(`{"password":"secret-6"}`), nil)
+	// 重放同一 captchaId 必须失败
+	code, body = DoJSON(t, c, "POST", h.Server.URL+"/api/auth/login", []byte(`{"password":"secret-6","captchaId":"`+cid1+`","captchaCode":"`+ans1+`"}`), nil)
+	if code != 200 || !strings.Contains(string(body), "invalid_captcha") {
+		t.Fatalf("重放已使用验证码应拒绝: %d %s", code, body)
+	}
+	// 正确验证码 + 正确密码登录
+	cid2, ans2 := fetchAndSolveCaptcha(t, c, h.Server.URL)
+	code, body = DoJSON(t, c, "POST", h.Server.URL+"/api/auth/login", []byte(`{"password":"secret-6","captchaId":"`+cid2+`","captchaCode":"`+ans2+`"}`), nil)
 	if code != 200 || !strings.Contains(string(body), `"accessToken"`) {
 		t.Fatalf("登录失败: %d %s", code, body)
 	}
@@ -184,7 +236,8 @@ func TestAuthMD5TransparentUpgrade(t *testing.T) {
 	if err := h.LocalAuth.SavePasswordHash("a69d4ab8c9a2c32d3732eba8c96a8d30"); err != nil { // "old-pass" 的 MD5
 		t.Fatal(err)
 	}
-	code, body := DoJSON(t, c, "POST", h.Server.URL+"/api/auth/login", []byte(`{"password":"old-pass"}`), nil)
+	cid, ans := fetchAndSolveCaptcha(t, c, h.Server.URL)
+	code, body := DoJSON(t, c, "POST", h.Server.URL+"/api/auth/login", []byte(`{"password":"old-pass","captchaId":"`+cid+`","captchaCode":"`+ans+`"}`), nil)
 	if code != 200 || !strings.Contains(string(body), `"accessToken"`) {
 		t.Fatalf("MD5 旧密码登录失败: %d %s", code, body)
 	}
@@ -203,18 +256,24 @@ func TestAuthRateLimitLockout(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := 0; i < 5; i++ {
-		code, body := DoJSON(t, c, "POST", h.Server.URL+"/api/auth/login", []byte(`{"password":"bad"}`), nil)
+		cid, ans := fetchAndSolveCaptcha(t, c, h.Server.URL)
+		code, body := DoJSON(t, c, "POST", h.Server.URL+"/api/auth/login", []byte(`{"password":"bad","captchaId":"`+cid+`","captchaCode":"`+ans+`"}`), nil)
 		if code != 200 || !strings.Contains(string(body), "invalid_credentials") {
 			t.Fatalf("第 %d 次应 invalid_credentials: %d %s", i+1, code, body)
 		}
 	}
-	// 第 6 次请求：锁定生效（RecordFailure 在第 5 次响应后落锁）
-	lastCode, lastBody := DoJSON(t, c, "POST", h.Server.URL+"/api/auth/login", []byte(`{"password":"bad"}`), nil)
-	if lastCode != 200 || !strings.Contains(string(lastBody), "rate_limited") {
+	// 第 6 次请求：锁定生效（IP 封禁生效后甚至在 captcha 校验前直接阻断）
+	lastCode, lastBody := DoJSON(t, c, "POST", h.Server.URL+"/api/auth/login", []byte(`{"password":"bad","captchaId":"x","captchaCode":"xxxx"}`), nil)
+	if lastCode != 200 || !strings.Contains(string(lastBody), "rate_limited") || !strings.Contains(string(lastBody), "封禁") {
 		t.Fatalf("第 6 次应 rate_limited: %d %s", lastCode, lastBody)
 	}
+	// 锁定后获取验证码也被 429 封禁
+	capCode, _ := DoJSON(t, c, "GET", h.Server.URL+"/api/auth/captcha", nil, nil)
+	if capCode != http.StatusTooManyRequests {
+		t.Fatalf("封禁 IP 请求 /api/auth/captcha 应 429, got %d", capCode)
+	}
 	// 锁定后正确密码也被拒
-	lastCode, lastBody = DoJSON(t, c, "POST", h.Server.URL+"/api/auth/login", []byte(`{"password":"real-pass-1"}`), nil)
+	lastCode, lastBody = DoJSON(t, c, "POST", h.Server.URL+"/api/auth/login", []byte(`{"password":"real-pass-1","captchaId":"x","captchaCode":"xxxx"}`), nil)
 	if lastCode != 200 || !strings.Contains(string(lastBody), "rate_limited") {
 		t.Fatalf("锁定期间正确密码应被拒: %d %s", lastCode, lastBody)
 	}
