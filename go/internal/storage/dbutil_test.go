@@ -160,3 +160,41 @@ func TestUsageLogFullColumnRoundtrip(t *testing.T) {
 
 func marshalJSONForTest(v any) ([]byte, error) { return json.Marshal(v) }
 func contains(s, sub string) bool              { return strings.Contains(s, sub) }
+
+type legacyNullTestRow struct {
+	Id       string         `db:"Id" dbpk:"1"`
+	Flag     bool           `db:"Flag"`
+	Text     string         `db:"Text"`
+	Count    int            `db:"Count"`
+	Score    float64        `db:"Score"`
+	Opt      *string        `db:"Opt"`
+	Stamp    domain.DbTime  `db:"Stamp"`
+	OptStamp *domain.DbTime `db:"OptStamp"`
+}
+
+func (legacyNullTestRow) TableName() string { return "LegacyNullTest" }
+
+func TestQueryAllNullSafeScalars(t *testing.T) {
+	b := openDB(t)
+	ctx := context.Background()
+	if _, err := b.Writer().ExecContext(ctx, `CREATE TABLE "LegacyNullTest"(
+		"Id" text PRIMARY KEY, "Flag" bit NULL, "Text" text NULL, "Count" integer NULL,
+		"Score" real NULL, "Opt" text NULL, "Stamp" datetime NULL, "OptStamp" datetime NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Writer().ExecContext(ctx, `INSERT INTO "LegacyNullTest" ("Id","Flag","Text","Count","Score","Opt","Stamp","OptStamp")
+		VALUES ('r1', NULL, NULL, NULL, NULL, NULL, NULL, NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	var rows []legacyNullTestRow
+	if err := QueryAll(ctx, b.Reader(), &rows, `Id = ?`, "r1"); err != nil {
+		t.Fatalf("QueryAll on NULL scalars failed: %v", err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("expected 1 row, got %d", len(rows))
+	}
+	r := rows[0]
+	if r.Flag != false || r.Text != "" || r.Count != 0 || r.Score != 0 || r.Opt != nil || !r.Stamp.IsZero() || r.OptStamp != nil {
+		t.Fatalf("unexpected scanned row: %+v", r)
+	}
+}

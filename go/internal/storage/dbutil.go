@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"fmt"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -211,6 +212,8 @@ func joinQuoted(cols []string) string {
 }
 
 // scanInto 按列名映射扫描一行到结构体。
+// 对非指针标量/Scanner 字段自动启用 NULL 安全包装（对齐 .NET SqlSugar DBNull→default(T) 语义），
+// 指针字段保持原生 nil 语义以维持 JSON null 契约。
 func scanInto(rows *sql.Rows, dest reflect.Value, m *typeMeta) error {
 	cols, err := rows.Columns()
 	if err != nil {
@@ -224,7 +227,247 @@ func scanInto(rows *sql.Rows, dest reflect.Value, m *typeMeta) error {
 			targets[i] = &scratch
 			continue
 		}
-		targets[i] = dest.FieldByIndex(m.fields[idx].Index).Addr().Interface()
+		targets[i] = nullSafeTarget(dest.FieldByIndex(m.fields[idx].Index))
 	}
 	return rows.Scan(targets...)
+}
+
+func nullSafeTarget(fv reflect.Value) any {
+	if fv.Kind() == reflect.Ptr {
+		return fv.Addr().Interface()
+	}
+	addr := fv.Addr().Interface()
+	if sc, ok := addr.(sql.Scanner); ok {
+		return &nullSafeScanner{inner: sc, dst: fv}
+	}
+	switch fv.Kind() {
+	case reflect.Bool:
+		return &nullSafeBool{dst: fv}
+	case reflect.String:
+		return &nullSafeString{dst: fv}
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		return &nullSafeInt{dst: fv}
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		return &nullSafeUint{dst: fv}
+	case reflect.Float32, reflect.Float64:
+		return &nullSafeFloat{dst: fv}
+	default:
+		return addr
+	}
+}
+
+type nullSafeScanner struct {
+	inner sql.Scanner
+	dst   reflect.Value
+}
+
+func (n *nullSafeScanner) Scan(src any) error {
+	if src == nil {
+		n.dst.SetZero()
+		return nil
+	}
+	return n.inner.Scan(src)
+}
+
+type nullSafeBool struct{ dst reflect.Value }
+
+func (n *nullSafeBool) Scan(src any) error {
+	if src == nil {
+		n.dst.SetBool(false)
+		return nil
+	}
+	switch v := src.(type) {
+	case bool:
+		n.dst.SetBool(v)
+		return nil
+	case int64:
+		n.dst.SetBool(v != 0)
+		return nil
+	case float64:
+		n.dst.SetBool(v != 0)
+		return nil
+	case []byte:
+		return n.parseString(string(v))
+	case string:
+		return n.parseString(v)
+	default:
+		return fmt.Errorf("storage: cannot convert %T to bool", src)
+	}
+}
+
+func (n *nullSafeBool) parseString(s string) error {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		n.dst.SetBool(false)
+		return nil
+	}
+	if b, err := strconv.ParseBool(s); err == nil {
+		n.dst.SetBool(b)
+		return nil
+	}
+	if i, err := strconv.ParseInt(s, 10, 64); err == nil {
+		n.dst.SetBool(i != 0)
+		return nil
+	}
+	return fmt.Errorf("storage: cannot convert %q to bool", s)
+}
+
+type nullSafeString struct{ dst reflect.Value }
+
+func (n *nullSafeString) Scan(src any) error {
+	if src == nil {
+		n.dst.SetString("")
+		return nil
+	}
+	switch v := src.(type) {
+	case string:
+		n.dst.SetString(v)
+	case []byte:
+		n.dst.SetString(string(v))
+	default:
+		n.dst.SetString(fmt.Sprint(v))
+	}
+	return nil
+}
+
+type nullSafeInt struct{ dst reflect.Value }
+
+func (n *nullSafeInt) Scan(src any) error {
+	if src == nil {
+		n.dst.SetInt(0)
+		return nil
+	}
+	switch v := src.(type) {
+	case int64:
+		n.dst.SetInt(v)
+		return nil
+	case float64:
+		n.dst.SetInt(int64(v))
+		return nil
+	case bool:
+		if v {
+			n.dst.SetInt(1)
+		} else {
+			n.dst.SetInt(0)
+		}
+		return nil
+	case []byte:
+		s := strings.TrimSpace(string(v))
+		if s == "" {
+			n.dst.SetInt(0)
+			return nil
+		}
+		i, err := strconv.ParseInt(s, 10, 64)
+		if err != nil {
+			return err
+		}
+		n.dst.SetInt(i)
+		return nil
+	case string:
+		s := strings.TrimSpace(v)
+		if s == "" {
+			n.dst.SetInt(0)
+			return nil
+		}
+		i, err := strconv.ParseInt(s, 10, 64)
+		if err != nil {
+			return err
+		}
+		n.dst.SetInt(i)
+		return nil
+	default:
+		return fmt.Errorf("storage: cannot convert %T to int", src)
+	}
+}
+
+type nullSafeUint struct{ dst reflect.Value }
+
+func (n *nullSafeUint) Scan(src any) error {
+	if src == nil {
+		n.dst.SetUint(0)
+		return nil
+	}
+	switch v := src.(type) {
+	case int64:
+		if v < 0 {
+			return fmt.Errorf("storage: cannot convert negative %d to uint", v)
+		}
+		n.dst.SetUint(uint64(v))
+		return nil
+	case float64:
+		if v < 0 {
+			return fmt.Errorf("storage: cannot convert negative %f to uint", v)
+		}
+		n.dst.SetUint(uint64(v))
+		return nil
+	case []byte:
+		s := strings.TrimSpace(string(v))
+		if s == "" {
+			n.dst.SetUint(0)
+			return nil
+		}
+		u, err := strconv.ParseUint(s, 10, 64)
+		if err != nil {
+			return err
+		}
+		n.dst.SetUint(u)
+		return nil
+	case string:
+		s := strings.TrimSpace(v)
+		if s == "" {
+			n.dst.SetUint(0)
+			return nil
+		}
+		u, err := strconv.ParseUint(s, 10, 64)
+		if err != nil {
+			return err
+		}
+		n.dst.SetUint(u)
+		return nil
+	default:
+		return fmt.Errorf("storage: cannot convert %T to uint", src)
+	}
+}
+
+type nullSafeFloat struct{ dst reflect.Value }
+
+func (n *nullSafeFloat) Scan(src any) error {
+	if src == nil {
+		n.dst.SetFloat(0)
+		return nil
+	}
+	switch v := src.(type) {
+	case float64:
+		n.dst.SetFloat(v)
+		return nil
+	case int64:
+		n.dst.SetFloat(float64(v))
+		return nil
+	case []byte:
+		s := strings.TrimSpace(string(v))
+		if s == "" {
+			n.dst.SetFloat(0)
+			return nil
+		}
+		f, err := strconv.ParseFloat(s, 64)
+		if err != nil {
+			return err
+		}
+		n.dst.SetFloat(f)
+		return nil
+	case string:
+		s := strings.TrimSpace(v)
+		if s == "" {
+			n.dst.SetFloat(0)
+			return nil
+		}
+		f, err := strconv.ParseFloat(s, 64)
+		if err != nil {
+			return err
+		}
+		n.dst.SetFloat(f)
+		return nil
+	default:
+		return fmt.Errorf("storage: cannot convert %T to float", src)
+	}
 }

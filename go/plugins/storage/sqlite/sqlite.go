@@ -84,6 +84,11 @@ func (b *Backend) InitializeDatabase(ctx context.Context) error {
 	if err := b.ensureColumns(ctx); err != nil {
 		return err
 	}
+	// 2.5) 老库 NOT NULL 列历史 NULL 值无损回填（.NET SqlSugar CodeFirst ALTER ADD COLUMN 会在旧行留下 NULL，
+	// C# 读侧静默转 default(T)，Go database/sql 强类型扫描会报错；启动期一次性 COALESCE 回填为 .NET 等价默认值）。
+	if err := b.backfillNotNullColumns(ctx); err != nil {
+		return err
+	}
 	// 3) 索引
 	for _, idx := range indexDDL {
 		if _, err := b.writer.ExecContext(ctx, idx); err != nil {
@@ -139,9 +144,11 @@ func (b *Backend) sanitizeAccountQuotaTimestamps(ctx context.Context) {
 }
 
 // ensureColumns 老库增量补列：对每张表做 pragma_table_info 差集 ALTER ADD COLUMN。
-// 长文本列显式 text（规避 .NET 时代 ALTER varchar(max) 陷阱——SQLite 同样不认 max）。
+// 长文本列显式 text（规避 .NET 时代 ALTER varchar(max) 陷阱——SQLite 同样不认 max）；
+// NOT NULL 列附带与 .NET 实体一致的 DEFAULT 字面量，避免旧行新增列后立即出现 NULL。
 func (b *Backend) ensureColumns(ctx context.Context) error {
-	for table, ddl := range tableColumnSpecs() {
+	for _, ts := range tableSchemaSpecs() {
+		table := ts.Table
 		rows, err := b.reader.QueryContext(ctx,
 			`SELECT name FROM pragma_table_info(?)`, table)
 		if err != nil {
@@ -160,11 +167,16 @@ func (b *Backend) ensureColumns(ctx context.Context) error {
 		if len(existing) == 0 {
 			continue // 表不存在（新库已建）或空库
 		}
-		for col, colType := range ddl {
+		for _, spec := range ts.Columns {
+			col := spec.Name
 			if _, ok := existing[col]; ok {
 				continue
 			}
-			stmt := fmt.Sprintf(`ALTER TABLE "%s" ADD COLUMN "%s" %s`, table, col, colType)
+			stmt := fmt.Sprintf(`ALTER TABLE "%s" ADD COLUMN "%s" %s`, table, col, spec.Type)
+			if spec.NotNull && !spec.PrimaryKey {
+				lit, _ := columnDefaultLiteralAndValue(table, col, spec.Type)
+				stmt += " DEFAULT " + lit
+			}
 			if _, err := b.writer.ExecContext(ctx, stmt); err != nil {
 				// 并发启动可能已加列；列仍缺失时必须报错（对齐 .NET 防御语义）
 				chk, _ := b.reader.QueryContext(ctx, `SELECT 1 FROM pragma_table_info(?) WHERE name = ?`, table, col)
@@ -181,6 +193,65 @@ func (b *Backend) ensureColumns(ctx context.Context) error {
 			} else if b.logger != nil {
 				b.logger.Info("sqlite: 老库补列", "table", table, "column", col)
 			}
+		}
+	}
+	return nil
+}
+
+// backfillNotNullColumns 扫描全部建表声明中的 NOT NULL 非主键列，若老库存在历史 NULL 值，
+// 按 .NET 实体默认值做单次表级 COALESCE 回填（不改写任何已有非空数据，完全无损、幂等）。
+func (b *Backend) backfillNotNullColumns(ctx context.Context) error {
+	for _, ts := range tableSchemaSpecs() {
+		var notNullCols []columnSpec
+		for _, c := range ts.Columns {
+			if c.NotNull && !c.PrimaryKey {
+				notNullCols = append(notNullCols, c)
+			}
+		}
+		if len(notNullCols) == 0 {
+			continue
+		}
+		// 仅针对当前表实际存在的列构造查询（防止极端自定义表缺列报错）
+		conds := make([]string, 0, len(notNullCols))
+		sets := make([]string, 0, len(notNullCols))
+		args := make([]any, 0, len(notNullCols))
+		_, hasCreatedAt := ts.ByName["CreatedAt"]
+		for _, c := range notNullCols {
+			qCol := `"` + c.Name + `"`
+			isDateTime := strings.HasPrefix(strings.ToLower(strings.TrimSpace(c.Type)), "datetime")
+			if isDateTime {
+				conds = append(conds, fmt.Sprintf(`(%s IS NULL OR %s = '')`, qCol, qCol))
+			} else {
+				conds = append(conds, qCol+` IS NULL`)
+			}
+			_, defVal := columnDefaultLiteralAndValue(ts.Table, c.Name, c.Type)
+			if isDateTime {
+				if c.Name == "UpdatedAt" && hasCreatedAt {
+					sets = append(sets, fmt.Sprintf(`%s = COALESCE(NULLIF(%s, ''), NULLIF("CreatedAt", ''), ?)`, qCol, qCol))
+				} else {
+					sets = append(sets, fmt.Sprintf(`%s = COALESCE(NULLIF(%s, ''), ?)`, qCol, qCol))
+				}
+			} else {
+				sets = append(sets, fmt.Sprintf(`%s = COALESCE(%s, ?)`, qCol, qCol))
+			}
+			args = append(args, defVal)
+		}
+		whereNull := strings.Join(conds, " OR ")
+		var probe int
+		err := b.reader.QueryRowContext(ctx, fmt.Sprintf(`SELECT 1 FROM "%s" WHERE %s LIMIT 1`, ts.Table, whereNull)).Scan(&probe)
+		if err == sql.ErrNoRows {
+			continue // 无任何 NULL，零写入开销
+		}
+		if err != nil {
+			return fmt.Errorf("sqlite: 探测表 %s 历史空值失败: %w", ts.Table, err)
+		}
+		upd := fmt.Sprintf(`UPDATE "%s" SET %s WHERE %s`, ts.Table, strings.Join(sets, ", "), whereNull)
+		res, err := b.writer.ExecContext(ctx, upd, args...)
+		if err != nil {
+			return fmt.Errorf("sqlite: 回填表 %s NOT NULL 历史空值失败: %w", ts.Table, err)
+		}
+		if n, _ := res.RowsAffected(); n > 0 && b.logger != nil {
+			b.logger.Info("sqlite: 已回填老库 NOT NULL 列历史空值", "table", ts.Table, "rows", n)
 		}
 	}
 	return nil
