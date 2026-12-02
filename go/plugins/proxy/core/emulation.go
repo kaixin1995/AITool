@@ -19,8 +19,10 @@ const (
 	RewriteChannelHeader = "X-AITool-Rewrite-Channel"
 	// ForceStreamHeader 已在 forward.go 定义。
 
-	// WorkBuddy 客户端常量（对齐 .NET WorkBuddyClientConstants）。
+	// WorkBuddy 客户端常量（对齐官方 5.9.3 / CLI 2.165.0 抓包及 magpie-plugins）。
 	WorkBuddyChatUserAgent = "WorkBuddy/" + domain.WorkBuddyClientVersion + " WorkBuddy/" +
+		domain.WorkBuddyClientVersion + " CLI/" + domain.WorkBuddyCliVersion
+	WorkBuddyGlobalChatUserAgent = "WorkBuddy/" + domain.WorkBuddyClientVersion + " workbuddy-ai/" +
 		domain.WorkBuddyClientVersion + " CLI/" + domain.WorkBuddyCliVersion
 )
 
@@ -134,6 +136,7 @@ func PresetHeaderTemplates(preset, modelName, projectID string, isAntigravity bo
 		h["User-Agent"] = KimiUA
 	case domain.EmulationWorkBuddy:
 		h["User-Agent"] = WorkBuddyChatUserAgent
+		h["Accept"] = "application/json"
 		h["Accept-Language"] = "zh-CN"
 		h["X-Requested-With"] = "XMLHttpRequest"
 		h["X-Agent-Intent"] = "craft"
@@ -158,7 +161,39 @@ func PresetHeaderTemplates(preset, modelName, projectID string, isAntigravity bo
 		h["x-stainless-retry-count"] = "0"
 		h["x-stainless-runtime"] = "node"
 		h["x-stainless-runtime-version"] = domain.WorkBuddyStainlessRuntimeVersion
+		h["X-Stainless-Timeout"] = "1200"
 		h[RewriteChannelHeader] = "workbuddy"
+		h[ForceStreamHeader] = "true"
+	case domain.EmulationWorkBuddyGlobal:
+		h["User-Agent"] = WorkBuddyGlobalChatUserAgent
+		h["Accept"] = "application/json"
+		h["Accept-Language"] = "en-US"
+		h["X-Requested-With"] = "XMLHttpRequest"
+		h["X-Agent-Intent"] = "craft"
+		h["X-Agent-Purpose"] = "conversation"
+		h["X-Agent-Runtime"] = "local-agent"
+		h["X-Agent-Type"] = "main"
+		h["X-CodeBuddy-Request"] = "1"
+		h["X-Conversation-ID"] = "${guid}"
+		h["X-Conversation-Message-ID"] = "${guid}"
+		h["X-Conversation-Request-ID"] = "${guid}"
+		h["X-Root-Request-ID"] = "${guid}"
+		h["acp-connection-id"] = "${guid}"
+		h["X-IDE-Type"] = "WorkBuddy"
+		h["X-IDE-Name"] = "WorkBuddy"
+		h["X-IDE-Version"] = domain.WorkBuddyClientVersion
+		h["X-Product"] = "SaaS"
+		h["X-Domain"] = "www.workbuddy.ai"
+		h["X-Request-ID"] = "${guid}"
+		h["x-stainless-arch"] = "x64"
+		h["x-stainless-lang"] = "js"
+		h["x-stainless-os"] = "Windows"
+		h["x-stainless-package-version"] = domain.WorkBuddyStainlessPackageVersion
+		h["x-stainless-retry-count"] = "0"
+		h["x-stainless-runtime"] = "node"
+		h["x-stainless-runtime-version"] = domain.WorkBuddyStainlessRuntimeVersion
+		h["X-Stainless-Timeout"] = "1200"
+		h[RewriteChannelHeader] = "workbuddy-ai"
 		h[ForceStreamHeader] = "true"
 	}
 	_ = modelName

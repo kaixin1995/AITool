@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/kaixin1995/AITool/go/plugins/protocols/core"
@@ -89,7 +90,12 @@ func escapeNonASCII(s string) string {
 			i++
 			continue
 		}
-		sb.WriteString(fmt.Sprintf(`\u%04x`, r))
+		if r > 0xFFFF {
+			r1, r2 := utf16.EncodeRune(r)
+			sb.WriteString(fmt.Sprintf(`\u%04x\u%04x`, r1, r2))
+		} else {
+			sb.WriteString(fmt.Sprintf(`\u%04x`, r))
+		}
 		i += size
 	}
 	return sb.String()
@@ -183,24 +189,19 @@ func OpenAIToAnthropic(body []byte, model string, streaming bool, keepReasoning 
 			block := map[string]any{
 				"type": "tool_result", "tool_use_id": toolCallID, "content": toolContent,
 			}
-			if lastRole == "user" && lastBlocks != nil {
-				*lastBlocks = append(*lastBlocks, block)
-			} else {
-				claudeMessages = append(claudeMessages, map[string]any{
-					"role": "user", "content": []any{block},
-				})
-				closeAccumulator(&lastRole, &lastBlocks)
-			}
+			addAccumulatorMsg(&claudeMessages, "user", []any{block}, &lastRole, &lastBlocks)
 			continue
 		}
 
 		if strings.EqualFold(role, "assistant") {
 			var blocks []any
-			if reasoning := str(msg["reasoning_content"]); strings.TrimSpace(reasoning) != "" {
-				blocks = append(blocks, map[string]any{"type": "thinking", "thinking": reasoning})
+			if keepReasoning {
+				if reasoning := extractOpenAIReasoning(msg); reasoning != "" {
+					blocks = append(blocks, map[string]any{"type": "thinking", "thinking": reasoning})
+				}
 			}
 			textContent, imageBlocks := parseOpenAIContentToClaudeBlocks(content)
-			if textContent != nil {
+			if textContent != nil && *textContent != "" {
 				blocks = append(blocks, map[string]any{"type": "text", "text": *textContent})
 			}
 			for _, img := range imageBlocks {
@@ -217,12 +218,12 @@ func OpenAIToAnthropic(body []byte, model string, streaming bool, keepReasoning 
 				}
 				fn := obj(tcObj["function"])
 				argsStr := str(fn["arguments"])
-				if argsStr == "" {
+				if strings.TrimSpace(argsStr) == "" {
 					argsStr = "{}"
 				}
-				var tcInput any
-				if json.Unmarshal([]byte(argsStr), &tcInput) != nil {
-					tcInput = argsStr
+				var tcInput map[string]any
+				if json.Unmarshal([]byte(argsStr), &tcInput) != nil || tcInput == nil {
+					tcInput = map[string]any{}
 				}
 				blocks = append(blocks, map[string]any{
 					"type": "tool_use", "id": tcID, "name": str(fn["name"]), "input": tcInput,
@@ -237,7 +238,7 @@ func OpenAIToAnthropic(body []byte, model string, streaming bool, keepReasoning 
 
 		var blocks []any
 		userText, userImages := parseOpenAIContentToClaudeBlocks(content)
-		if userText != nil {
+		if userText != nil && *userText != "" {
 			blocks = append(blocks, map[string]any{"type": "text", "text": *userText})
 		}
 		for _, img := range userImages {
@@ -298,22 +299,30 @@ func OpenAIToAnthropic(body []byte, model string, streaming bool, keepReasoning 
 	}
 	if effort, ok := root["reasoning_effort"].(string); ok {
 		e := strings.ToLower(strings.TrimSpace(effort))
-		budget := 4096
-		switch e {
-		case "low":
-			budget = 1280
-		case "medium":
-			budget = 2048
+		if e != "" && e != "none" && e != "off" && e != "disabled" {
+			budget := 4096
+			switch e {
+			case "minimal", "low":
+				budget = 1280
+			case "medium":
+				budget = 2048
+			case "xhigh":
+				budget = 8192
+			case "max":
+				budget = 16384
+			}
+			limit := num(payload["max_tokens"])
+			if uint64(limit) <= 1024 {
+				return nil, fmt.Errorf("Anthropic thinking requires max_tokens greater than 1024.")
+			}
+			b := float64(budget)
+			if b > limit-1 {
+				b = limit - 1
+			}
+			payload["thinking"] = map[string]any{"type": "enabled", "budget_tokens": b}
+			delete(payload, "temperature")
+			delete(payload, "top_p")
 		}
-		limit := num(payload["max_tokens"])
-		if uint64(limit) <= 1024 {
-			return nil, fmt.Errorf("Anthropic thinking requires max_tokens greater than 1024.")
-		}
-		b := float64(budget)
-		if b > limit-1 {
-			b = limit - 1
-		}
-		payload["thinking"] = map[string]any{"type": "enabled", "budget_tokens": b}
 	}
 	convertOpenAIWebSearchToAnthropic(root, payload)
 	return toJsonNET(payload, body), nil
@@ -548,6 +557,9 @@ func AnthropicToOpenAI(body []byte, model string, streaming bool, keepReasoning 
 	}
 
 	payload := map[string]any{"model": model, "messages": messages, "stream": streaming}
+	if streaming {
+		payload["stream_options"] = map[string]any{"include_usage": true}
+	}
 	maxTokens := num(root["max_tokens"])
 	if maxTokens > 0 {
 		payload["max_tokens"] = maxTokens
@@ -815,7 +827,7 @@ func parseAnthropicUserContent(content any) (*string, []any, []any, []any) {
 				"type": "image_url", "image_url": map[string]any{"url": url},
 			})
 		default:
-			return nil, imageBlocks, toolResults, userImageBlocks
+			continue
 		}
 	}
 	if len(textParts) > 0 {
@@ -887,7 +899,7 @@ func parseOpenAIContentToClaudeBlocks(content any) (*string, []any) {
 			}
 			continue
 		}
-		return nil, imageBlocks
+		continue
 	}
 	if len(textParts) > 0 {
 		joined := strings.Join(textParts, "\n")

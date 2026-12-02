@@ -15,6 +15,7 @@ const (
 	EmulationAntigravityDesktop = "AntigravityDesktop"
 	EmulationKimi               = "Kimi"
 	EmulationWorkBuddy          = "WorkBuddy"
+	EmulationWorkBuddyGlobal    = "WorkBuddyGlobal"
 	EmulationCustom             = "Custom"
 )
 
@@ -52,6 +53,8 @@ func NormalizeEmulation(s string) string {
 		return EmulationKimi
 	case "WorkBuddy":
 		return EmulationWorkBuddy
+	case "WorkBuddyGlobal", "WorkBuddyAI", "workbuddyglobal", "workbuddyai":
+		return EmulationWorkBuddyGlobal
 	case "Custom":
 		return EmulationCustom
 	default:

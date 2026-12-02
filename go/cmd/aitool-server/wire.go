@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"log/slog"
+	"net/http"
 	"path/filepath"
 	"strings"
 
@@ -96,10 +97,38 @@ func newGatewayWiring(
 
 	if forwarder != nil {
 		forwarder.ChannelRewrite = func(channel string, body []byte) []byte {
-			if strings.EqualFold(channel, "workbuddy") {
+			if workbuddy.IsWorkBuddyChannel(channel) {
 				return workbuddy.Rewrite(body)
 			}
 			return body
+		}
+		forwarder.ChannelPrepare = func(channel, targetPath string, headers http.Header, body []byte) coreproxy.ChannelPrepared {
+			if !workbuddy.IsWorkBuddyChannel(channel) {
+				return coreproxy.ChannelPrepared{Body: body, Headers: headers}
+			}
+			tp := strings.ToLower(strings.TrimSpace(targetPath))
+			isChatPath := tp == "" || strings.Contains(tp, "chat/completions")
+			if !isChatPath {
+				return coreproxy.ChannelPrepared{Body: body, Headers: headers}
+			}
+			prep := workbuddy.PrepareRequest(body, workbuddy.RequestOptions{
+				IsGlobal:            workbuddy.IsWorkBuddyGlobalChannel(channel),
+				HideDeepSeekHarness: true,
+				Headers:             headers,
+			})
+			toolMap := prep.ToolNameMap
+			return coreproxy.ChannelPrepared{
+				Body:     prep.Body,
+				Headers:  headers,
+				GzipBody: prep.IsChatRequest,
+				CleanResponseJSON: func(raw []byte) []byte {
+					return workbuddy.CleanResponseJSON(raw, toolMap)
+				},
+				CleanSSEPayload: func(payload string) (string, bool) {
+					return workbuddy.CleanSSEPayload(payload, toolMap)
+				},
+				RetryOn400: workbuddy.RetryOn400,
+			}
 		}
 	}
 

@@ -683,6 +683,7 @@ func ComputeChatHeadersJSON(chat *vendors.ChatSiteConfig, extraJSON *string) str
 		keyMap[lk] = k
 		eff[k] = v
 	}
+	chatHdrKeys := make(map[string]bool)
 	if obj := tryGetExtraObject(extraJSON, "chatHeaders"); obj != nil {
 		for k, rawVal := range obj {
 			if strings.TrimSpace(k) == "" {
@@ -694,15 +695,35 @@ func ComputeChatHeadersJSON(chat *vendors.ChatSiteConfig, extraJSON *string) str
 					delete(eff, oldK)
 				}
 				keyMap[lk] = k
+				chatHdrKeys[lk] = true
 				eff[k] = s
 			}
 		}
 	}
 	if strings.TrimSpace(chat.DomainIdentityHeaderName) != "" {
 		lk := strings.ToLower(chat.DomainIdentityHeaderName)
-		if _, exists := keyMap[lk]; !exists {
+		if !chatHdrKeys[lk] {
 			if dom := tryGetExtraString(extraJSON, "domain"); dom != "" {
+				if oldK, exists := keyMap[lk]; exists && oldK != chat.DomainIdentityHeaderName {
+					delete(eff, oldK)
+				}
+				keyMap[lk] = chat.DomainIdentityHeaderName
 				eff[chat.DomainIdentityHeaderName] = dom
+			}
+		}
+		// WorkBuddy 企业账号回填 X-Enterprise-Id / X-Tenant-Id（与 magpie-plugins enterpriseHeaders 对齐）。
+		if strings.EqualFold(chat.DomainIdentityHeaderName, "X-Domain") {
+			if eid := tryGetExtraString(extraJSON, "enterpriseId"); eid != "" {
+				for _, hk := range []string{"X-Enterprise-Id", "X-Tenant-Id"} {
+					hlk := strings.ToLower(hk)
+					if !chatHdrKeys[hlk] {
+						if oldK, exists := keyMap[hlk]; exists && oldK != hk {
+							delete(eff, oldK)
+						}
+						keyMap[hlk] = hk
+						eff[hk] = eid
+					}
+				}
 			}
 		}
 	}

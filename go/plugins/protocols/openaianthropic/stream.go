@@ -74,6 +74,27 @@ func (s *AnthropicStreamState) BuildStreamStart(modelName string) string {
 	}))
 }
 
+// closeOpenTools 关闭所有尚未关闭的 tool_use 块（保证 Anthropic 块顺序严格不重叠）。
+func (s *AnthropicStreamState) closeOpenTools(out *strings.Builder) {
+	if len(s.toolStates) == 0 {
+		return
+	}
+	toolKeys := make([]int, 0, len(s.toolStates))
+	for k := range s.toolStates {
+		toolKeys = append(toolKeys, k)
+	}
+	sort.Ints(toolKeys)
+	for _, k := range toolKeys {
+		st := s.toolStates[k]
+		if st.started && !st.closed {
+			out.WriteString(sseEvent("content_block_stop", mustJSON(map[string]any{
+				"type": "content_block_stop", "index": st.index,
+			})))
+			st.closed = true
+		}
+	}
+}
+
 // openBlock 开启 content_block（text 或 thinking），自动先关闭既有开启块。
 func (s *AnthropicStreamState) openBlock(kind string) string {
 	var out strings.Builder
@@ -89,6 +110,7 @@ func (s *AnthropicStreamState) openBlock(kind string) string {
 		})))
 		s.thinkingOpen = false
 	}
+	s.closeOpenTools(&out)
 	idx := s.nextIndex
 	s.nextIndex++
 	var block map[string]any
@@ -140,7 +162,9 @@ func (s *AnthropicStreamState) ConvertChunk(chunkJSON string) string {
 		if cachedRead > 0 {
 			s.CachedTokens = int64(cachedRead)
 		}
-		s.CacheCreationTokens = int64(cacheWrite)
+		if cacheWrite > 0 {
+			s.CacheCreationTokens = int64(cacheWrite)
+		}
 		if rawOutput := fnum(usage["completion_tokens"]); rawOutput > 0 {
 			s.OutputTokens = int64(rawOutput)
 		} else if v := fnum(usage["output_tokens"]); v > 0 {
@@ -193,12 +217,25 @@ func (s *AnthropicStreamState) ConvertChunk(chunkJSON string) string {
 			if tcObj == nil {
 				continue
 			}
-			idxF := fnum(tcObj["index"])
-			tIdx := int(idxF)
-			st := s.toolStates[tIdx]
 			fn := obj(tcObj["function"])
+			tIdx := 0
+			if idxF, hasIdx := tcObj["index"].(float64); hasIdx {
+				tIdx = int(idxF)
+				if tIdx >= s.toolNext {
+					s.toolNext = tIdx + 1
+				}
+			} else {
+				// 缺失 index：含新 id 或 name 视作新调用，否则续写上一个
+				if str(tcObj["id"]) != "" || (fn != nil && str(fn["name"]) != "") || s.toolNext == 0 {
+					tIdx = s.toolNext
+					s.toolNext++
+				} else {
+					tIdx = s.toolNext - 1
+				}
+			}
+			st := s.toolStates[tIdx]
 			if st == nil {
-				// 关闭开启块
+				// 关闭开启块（含之前的 tool_use 块，确保 Anthropic 严格串行块）
 				if s.textOpen {
 					out.WriteString(sseEvent("content_block_stop", mustJSON(map[string]any{
 						"type": "content_block_stop", "index": s.lastTextIdx,
@@ -211,6 +248,7 @@ func (s *AnthropicStreamState) ConvertChunk(chunkJSON string) string {
 					})))
 					s.thinkingOpen = false
 				}
+				s.closeOpenTools(&out)
 				id := orDefault(str(tcObj["id"]), "call_"+randHex12())
 				name := ""
 				if fn != nil {
@@ -290,6 +328,9 @@ func (s *AnthropicStreamState) Complete() string {
 	stop := s.StopReason
 	if stop == "" {
 		stop = "end_turn"
+	}
+	if len(s.toolStates) > 0 && stop == "end_turn" {
+		stop = "tool_use"
 	}
 	out.WriteString(sseEvent("message_delta", mustJSON(map[string]any{
 		"type":  "message_delta",

@@ -45,12 +45,12 @@ func TestFirstRunInitializesDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(all) != 10 {
-		t.Fatalf("内置默认应 10 个，实际 %d", len(all))
+	if len(all) != 11 {
+		t.Fatalf("内置默认应 11 个，实际 %d", len(all))
 	}
 	// 内置优先、SortOrder 升序、同序按 Key。
 	wantOrder := []string{"OpenCode", "ClaudeCode", "ClaudeCodeDesktop", "CodexCli", "CodexVsCode", "ZCode",
-		"Antigravity", "AntigravityDesktop", "Kimi", "WorkBuddy"}
+		"Antigravity", "AntigravityDesktop", "Kimi", "WorkBuddy", "WorkBuddyGlobal"}
 	for i, key := range wantOrder {
 		if all[i].Key != key {
 			t.Fatalf("排序位置 %d: got %s want %s", i, all[i].Key, key)
@@ -62,7 +62,7 @@ func TestFirstRunInitializesDefaults(t *testing.T) {
 	// 第二个实例从文件加载，结果一致。
 	c2 := NewCatalog(runtimePath, "")
 	all2, err := c2.GetAll()
-	if err != nil || len(all2) != 10 {
+	if err != nil || len(all2) != 11 {
 		t.Fatalf("二次加载失败: %v %d", err, len(all2))
 	}
 	for i := range all {
@@ -99,9 +99,9 @@ func TestLoadsFromTemplateWithoutWritingRuntime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 用户自定义 + 自动补齐的 10 个内置。
-	if len(all) != 11 {
-		t.Fatalf("应 11 个，实际 %d", len(all))
+	// 用户自定义 + 自动补齐的 11 个内置。
+	if len(all) != 12 {
+		t.Fatalf("应 12 个，实际 %d", len(all))
 	}
 	if fileExists(runtimePath) {
 		t.Fatal("仅从模板加载时不应写运行时文件")
@@ -188,8 +188,8 @@ func TestEnsureBuiltInDefaultsRules(t *testing.T) {
 		if custom != 1 || builtin != 0 {
 			t.Fatalf("自定义 %d 内置 %d（期望 1/0：同 Key 不补内置）", custom, builtin)
 		}
-		if len(list) != 1+9 {
-			t.Fatalf("其余 9 个内置应补齐，实际 %d", len(list))
+		if len(list) != 1+10 {
+			t.Fatalf("其余 10 个内置应补齐，实际 %d", len(list))
 		}
 	})
 	t.Run("缺失补齐与下线清理", func(t *testing.T) {
@@ -197,9 +197,9 @@ func TestEnsureBuiltInDefaultsRules(t *testing.T) {
 		dead := base("GeminiCli", `{"User-Agent":"x"}`, true, nil)
 		customDead := base("GeminiCli", `{"User-Agent":"mine"}`, false, nil)
 		list := ensureBuiltInDefaults([]Profile{only, dead, customDead})
-		// OpenCode 已存在（同步）→ 补 9 个；GeminiCli 内置被清、自定义保留。
-		if len(list) != 1+9+1 {
-			t.Fatalf("应 9 补齐 + 1 已有内置 + 1 自定义，实际 %d", len(list))
+		// OpenCode 已存在（同步）→ 补 10 个；GeminiCli 内置被清、自定义保留。
+		if len(list) != 1+10+1 {
+			t.Fatalf("应 10 补齐 + 1 已有内置 + 1 自定义，实际 %d", len(list))
 		}
 		for _, x := range list {
 			if x.IsBuiltIn && strings.EqualFold(x.Key, "GeminiCli") {
@@ -306,8 +306,8 @@ func TestCrudAndReset(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(all) != 11 {
-		t.Fatalf("重置后应 10 内置 + 1 自定义，实际 %d", len(all))
+	if len(all) != 12 {
+		t.Fatalf("重置后应 11 内置 + 1 自定义，实际 %d", len(all))
 	}
 	if got, _ := c.GetByKey("CodexCli"); got == nil || got.Name == "篡改" {
 		t.Fatal("重置应恢复内置默认")
@@ -366,7 +366,7 @@ func TestConcurrentInitializeInitializesOnce(t *testing.T) {
 		go func(i int) {
 			defer wg.Done()
 			all, err := c.GetAll()
-			if err == nil && len(all) != 10 {
+			if err == nil && len(all) != 11 {
 				err = errors.New("count mismatch")
 			}
 			errs[i] = err
@@ -383,7 +383,7 @@ func TestConcurrentInitializeInitializesOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	var list []Profile
-	if err := json.Unmarshal(raw, &list); err != nil || len(list) != 10 {
+	if err := json.Unmarshal(raw, &list); err != nil || len(list) != 11 {
 		t.Fatalf("落盘内容错误: %v %d", err, len(list))
 	}
 }

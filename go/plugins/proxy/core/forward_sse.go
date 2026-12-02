@@ -252,39 +252,60 @@ func (a *chatAgg) feed(root map[string]any) {
 				if t, ok := msg["content"].(string); ok {
 					a.content.WriteString(t)
 				}
+				for _, rk := range []string{"reasoning_content", "reasoning", "thinking"} {
+					if t, ok := msg[rk].(string); ok && t != "" {
+						a.reasoning.WriteString(t)
+						break
+					}
+				}
+				a.feedToolCalls(msg["tool_calls"])
 			}
 			continue
 		}
 		if t, ok := delta["content"].(string); ok {
 			a.content.WriteString(t)
 		}
-		if t, ok := delta["reasoning_content"].(string); ok {
-			a.reasoning.WriteString(t)
+		for _, rk := range []string{"reasoning_content", "reasoning", "thinking"} {
+			if t, ok := delta[rk].(string); ok && t != "" {
+				a.reasoning.WriteString(t)
+				break
+			}
 		}
-		if tcs, ok := delta["tool_calls"].([]any); ok {
-			for _, tc := range tcs {
-				toolCall, _ := tc.(map[string]any)
-				idxF, _ := toolCall["index"].(float64)
-				idx := int(idxF)
-				st := a.tools[idx]
-				if st == nil {
-					if a.tools == nil {
-						a.tools = map[int]*chatToolAgg{}
-					}
-					st = &chatToolAgg{}
-					a.tools[idx] = st
-				}
-				if v, ok := toolCall["id"].(string); ok && v != "" {
-					st.id = v
-				}
-				if fn, ok := toolCall["function"].(map[string]any); ok {
-					if v, ok := fn["name"].(string); ok && v != "" {
-						st.name = v
-					}
-					if v, ok := fn["arguments"].(string); ok {
-						st.arguments.WriteString(v)
-					}
-				}
+		a.feedToolCalls(delta["tool_calls"])
+	}
+}
+
+func (a *chatAgg) feedToolCalls(raw any) {
+	tcs, ok := raw.([]any)
+	if !ok {
+		return
+	}
+	for i, tc := range tcs {
+		toolCall, _ := tc.(map[string]any)
+		if toolCall == nil {
+			continue
+		}
+		idx := i
+		if idxF, hasIdx := toolCall["index"].(float64); hasIdx {
+			idx = int(idxF)
+		}
+		st := a.tools[idx]
+		if st == nil {
+			if a.tools == nil {
+				a.tools = map[int]*chatToolAgg{}
+			}
+			st = &chatToolAgg{}
+			a.tools[idx] = st
+		}
+		if v, ok := toolCall["id"].(string); ok && v != "" {
+			st.id = v
+		}
+		if fn, ok := toolCall["function"].(map[string]any); ok {
+			if v, ok := fn["name"].(string); ok && v != "" {
+				st.name = v
+			}
+			if v, ok := fn["arguments"].(string); ok {
+				st.arguments.WriteString(v)
 			}
 		}
 	}
@@ -304,7 +325,11 @@ func (a *chatAgg) build() map[string]any {
 		tools := make([]map[string]any, 0, len(indices))
 		for _, idx := range indices {
 			t := a.tools[idx]
-			fn := map[string]any{"name": t.name, "arguments": t.arguments.String()}
+			args := t.arguments.String()
+			if strings.TrimSpace(args) == "" {
+				args = "{}"
+			}
+			fn := map[string]any{"name": t.name, "arguments": args}
 			tools = append(tools, map[string]any{"id": t.id, "type": "function", "function": fn})
 		}
 		message["tool_calls"] = tools

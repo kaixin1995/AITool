@@ -90,6 +90,8 @@ type Forwarder struct {
 	Client *http.Client
 	// ChannelRewrite 按 X-AITool-Rewrite-Channel（如 workbuddy）对即将发出的请求体做渠道适配。
 	ChannelRewrite func(channel string, body []byte) []byte
+	// ChannelPrepare 增强版渠道适配（支持头改写、gzip 请求体、400 恢复重试、SSE/JSON 响应清理）。
+	ChannelPrepare func(channel, targetPath string, headers http.Header, body []byte) ChannelPrepared
 }
 
 // NewForwarder 构建默认转发器。
@@ -134,9 +136,12 @@ func (f *Forwarder) Forward(ctx context.Context, req *ForwardRequest) *ForwardRe
 	currentAPIKey := req.TargetAPIKey
 	rateLimit429Count, rateLimit429Retries := 0, 0
 	body, bodyIsPrepared := prepareRequestBody(req)
-	body = f.applyChannelRewrite(req, body)
+	chPrep := f.applyChannelPrepare(req, body)
+	body = chPrep.Body
+	effHeaders := chPrep.Headers
+	channelRetryStep := 0
 	isStreaming := req.EnableStreaming || (!bodyIsPrepared && isStreamingRequest(req.RequestBody))
-	fsHdr := strings.TrimSpace(headerGetCI(req.ForwardHeaders, ForceStreamHeader))
+	fsHdr := strings.TrimSpace(headerGetCI(effHeaders, ForceStreamHeader))
 	hasForceStream := strings.EqualFold(fsHdr, "true") || fsHdr == "1"
 	upstreamBodyStream := bodyIsPrepared && isStreamingRequest(body)
 	forceUpstreamStream := !isStreaming && (hasForceStream || upstreamBodyStream)
@@ -150,7 +155,7 @@ func (f *Forwarder) Forward(ctx context.Context, req *ForwardRequest) *ForwardRe
 		start := time.Now()
 		reqTimeoutSec := resolveRequestTimeoutSeconds(req)
 		result, consumeAttempt := func() (res *ForwardResult, consume bool) {
-			resp, cancelReq, establishTimedOut, err := f.sendWithEstablishTimeout(ctx, req, body, currentAPIKey, isStreaming || forceUpstreamStream)
+			resp, cancelReq, establishTimedOut, err := f.sendWithEstablishTimeout(ctx, req, effHeaders, body, currentAPIKey, isStreaming || forceUpstreamStream, chPrep.GzipBody)
 			if err != nil {
 				if ctx.Err() != nil {
 					return &ForwardResult{IsCanceled: true, IsStreaming: isStreaming,
@@ -174,6 +179,18 @@ func (f *Forwarder) Forward(ctx context.Context, req *ForwardRequest) *ForwardRe
 			defer resp.Body.Close()
 
 			if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+				if resp.StatusCode == http.StatusBadRequest && chPrep.RetryOn400 != nil && channelRetryStep < 2 {
+					errBody := readErrorBodyLimited(resp.Body, maxErrorResponseBody, errorBodyReadTimeout)
+					if nextBody, ok := chPrep.RetryOn400(body, errBody, channelRetryStep); ok {
+						channelRetryStep++
+						body = nextBody
+						return nil, false
+					}
+					return &ForwardResult{Success: false, StatusCode: resp.StatusCode, Body: errBody,
+						IsStreaming: isStreaming, TotalDurationMs: msSince(totalStart),
+						ErrorMessage:        orStr(string(errBody), "上游返回 HTTP 400"),
+						RateLimitRetryCount: rateLimit429Retries}, true
+				}
 				var res *ForwardResult
 				var advance bool
 				res, advance, currentAPIKey = f.handleUpstreamError(ctx, resp, req, currentAPIKey, &tokenRefreshAttempted,
@@ -185,7 +202,13 @@ func (f *Forwarder) Forward(ctx context.Context, req *ForwardRequest) *ForwardRe
 			}
 
 			if isStreaming || (forceUpstreamStream && strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream")) {
+				if chPrep.CleanSSEPayload != nil {
+					resp.Body = newSSECleanReadCloser(resp.Body, chPrep.CleanSSEPayload)
+				}
 				res := f.consumeStreaming(ctx, resp, req, start, totalStart, forceUpstreamStream)
+				if res.Success && chPrep.CleanResponseJSON != nil && len(res.Body) > 0 {
+					res.Body = chPrep.CleanResponseJSON(res.Body)
+				}
 				res.RateLimitRetryCount = rateLimit429Retries
 				if res.Success || res.IsCanceled || res.HasStartedStreaming || attempt >= maxAttempts-1 {
 					return res, true
@@ -225,6 +248,9 @@ func (f *Forwarder) Forward(ctx context.Context, req *ForwardRequest) *ForwardRe
 			aggregated := aggregateIfSSE(req.ProtocolType, resp, raw)
 			if aggregated != nil {
 				raw = aggregated
+			}
+			if chPrep.CleanResponseJSON != nil && len(raw) > 0 {
+				raw = chPrep.CleanResponseJSON(raw)
 			}
 			in, cached, out := ExtractUsage(raw, req.ProtocolType)
 			if hasUsableResponse(raw, req.ProtocolType) {
@@ -454,8 +480,16 @@ func (f *Forwarder) consumeStreaming(ctx context.Context, resp *http.Response, r
 // Send 暴露给入站流式直连（返回未读响应体，调用方负责关闭）。
 func (f *Forwarder) Send(ctx context.Context, req *ForwardRequest) (*http.Response, error) {
 	body, _ := prepareRequestBody(req)
-	body = f.applyChannelRewrite(req, body)
-	return f.send(ctx, req, body, req.TargetAPIKey, req.EnableStreaming)
+	chPrep := f.applyChannelPrepare(req, body)
+	resp, err := f.send(ctx, req, chPrep.Headers, chPrep.Body, req.TargetAPIKey, req.EnableStreaming, chPrep.GzipBody)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 && chPrep.CleanSSEPayload != nil &&
+		strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") {
+		resp.Body = newSSECleanReadCloser(resp.Body, chPrep.CleanSSEPayload)
+	}
+	return resp, nil
 }
 
 // SendWithRetry 流式转发前建连阶段支持建连超时、401 刷新/吊销、403 禁用、429 退避与连接级重试。
@@ -470,12 +504,15 @@ func (f *Forwarder) SendWithRetry(ctx context.Context, req *ForwardRequest) (*ht
 	currentAPIKey := req.TargetAPIKey
 	rateLimit429Count, rateLimit429Retries := 0, 0
 	body, _ := prepareRequestBody(req)
-	body = f.applyChannelRewrite(req, body)
+	chPrep := f.applyChannelPrepare(req, body)
+	body = chPrep.Body
+	effHeaders := chPrep.Headers
+	channelRetryStep := 0
 	totalStart := time.Now()
 	reqTimeoutSec := resolveRequestTimeoutSeconds(req)
 
 	for attempt := 0; attempt < maxAttempts; {
-		resp, cancelReq, establishTimedOut, err := f.sendWithEstablishTimeout(ctx, req, body, currentAPIKey, req.EnableStreaming)
+		resp, cancelReq, establishTimedOut, err := f.sendWithEstablishTimeout(ctx, req, effHeaders, body, currentAPIKey, req.EnableStreaming, chPrep.GzipBody)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, &ForwardResult{IsCanceled: true, IsStreaming: req.EnableStreaming,
@@ -495,8 +532,27 @@ func (f *Forwarder) SendWithRetry(ctx context.Context, req *ForwardRequest) (*ht
 			continue
 		}
 		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-			resp.Body = &closeHookReadCloser{ReadCloser: resp.Body, onClose: cancelReq}
+			innerBody := resp.Body
+			if chPrep.CleanSSEPayload != nil &&
+				(strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") || req.EnableStreaming) {
+				innerBody = newSSECleanReadCloser(innerBody, chPrep.CleanSSEPayload)
+			}
+			resp.Body = &closeHookReadCloser{ReadCloser: innerBody, onClose: cancelReq}
 			return resp, nil, currentAPIKey
+		}
+		if resp.StatusCode == http.StatusBadRequest && chPrep.RetryOn400 != nil && channelRetryStep < 2 {
+			errBody := readErrorBodyLimited(resp.Body, maxErrorResponseBody, errorBodyReadTimeout)
+			_ = resp.Body.Close()
+			cancelReq()
+			if nextBody, ok := chPrep.RetryOn400(body, errBody, channelRetryStep); ok {
+				channelRetryStep++
+				body = nextBody
+				continue
+			}
+			return nil, &ForwardResult{Success: false, StatusCode: resp.StatusCode, Body: errBody,
+				IsStreaming: req.EnableStreaming, TotalDurationMs: msSince(totalStart),
+				ErrorMessage:        orStr(string(errBody), "上游返回 HTTP 400"),
+				RateLimitRetryCount: rateLimit429Retries}, currentAPIKey
 		}
 		res, advance, nextKey := f.handleUpstreamError(ctx, resp, req, currentAPIKey, &tokenRefreshAttempted,
 			&rateLimit429Count, &rateLimit429Retries, req.EnableStreaming, totalStart)
@@ -514,7 +570,7 @@ func (f *Forwarder) SendWithRetry(ctx context.Context, req *ForwardRequest) (*ht
 		TotalDurationMs: msSince(totalStart), ErrorMessage: "转发尝试耗尽", RateLimitRetryCount: rateLimit429Retries}, currentAPIKey
 }
 
-func (f *Forwarder) sendWithEstablishTimeout(ctx context.Context, req *ForwardRequest, body []byte, apiKey string, streaming bool) (*http.Response, context.CancelFunc, bool, error) {
+func (f *Forwarder) sendWithEstablishTimeout(ctx context.Context, req *ForwardRequest, headers http.Header, body []byte, apiKey string, streaming, gzipBody bool) (*http.Response, context.CancelFunc, bool, error) {
 	timeoutSec := resolveRequestTimeoutSeconds(req)
 	reqCtx, cancelReq := context.WithCancel(ctx)
 	var timedOut atomic.Bool
@@ -522,7 +578,7 @@ func (f *Forwarder) sendWithEstablishTimeout(ctx context.Context, req *ForwardRe
 		timedOut.Store(true)
 		cancelReq()
 	})
-	resp, err := f.send(reqCtx, req, body, apiKey, streaming)
+	resp, err := f.send(reqCtx, req, headers, body, apiKey, streaming, gzipBody)
 	timer.Stop()
 	if err != nil || timedOut.Load() {
 		if resp != nil {
@@ -579,30 +635,50 @@ func readErrorBodyLimited(body io.ReadCloser, maxBytes int64, timeout time.Durat
 	return data
 }
 
-// applyChannelRewrite 渠道内容改写（WorkBuddy 11128 等）。
-func (f *Forwarder) applyChannelRewrite(req *ForwardRequest, body []byte) []byte {
-	if f.ChannelRewrite == nil || req.ForwardHeaders == nil {
-		return body
+// applyChannelPrepare 渠道内容与请求头适配（WorkBuddy CN/AI 11128、fitTools、确定性 ID、gzip、响应清理等）。
+func (f *Forwarder) applyChannelPrepare(req *ForwardRequest, body []byte) ChannelPrepared {
+	headers := req.ForwardHeaders
+	if headers == nil {
+		return ChannelPrepared{Body: body, Headers: headers}
 	}
-	ch := strings.TrimSpace(req.ForwardHeaders.Get(RewriteChannelHeader))
+	ch := strings.TrimSpace(headers.Get(RewriteChannelHeader))
 	if ch == "" {
-		return body
+		return ChannelPrepared{Body: body, Headers: headers}
 	}
-	return f.ChannelRewrite(ch, body)
+	if f.ChannelPrepare != nil {
+		cloned := cloneHeader(headers)
+		prep := f.ChannelPrepare(ch, req.TargetPath, cloned, body)
+		if prep.Headers == nil {
+			prep.Headers = cloned
+		}
+		return prep
+	}
+	if f.ChannelRewrite != nil {
+		return ChannelPrepared{Body: f.ChannelRewrite(ch, body), Headers: headers}
+	}
+	return ChannelPrepared{Body: body, Headers: headers}
 }
 
 // send 构建并发送上游请求（认证头对齐 .NET BuildRequestMessage：Anthropic x-api-key
 // 默认 / bearer 模式切换；Gemini x-goog-api-key 或 Google Antigravity Bearer + chunked + gzip）。
 
-func (f *Forwarder) send(ctx context.Context, req *ForwardRequest, body []byte, apiKey string, streaming bool) (*http.Response, error) {
+func (f *Forwarder) send(ctx context.Context, req *ForwardRequest, forwardHeaders http.Header, body []byte, apiKey string, streaming, gzipBody bool) (*http.Response, error) {
 	url := BuildUpstreamURL(req.TargetBaseURL, req.EndpointPathMode, req.TargetPath)
 	googleAccount := req.IsGoogleAccount || strings.EqualFold(req.ManagedSource, "Google")
+	wireBody := body
+	encodedGzip := false
+	if gzipBody && !googleAccount && len(body) > 0 {
+		if gz, err := gzipBytes(body); err == nil {
+			wireBody = gz
+			encodedGzip = true
+		}
+	}
 	var reqBody io.Reader
 	if googleAccount {
 		// 隐藏 Content-Length 触发 Transfer-Encoding: chunked（对齐官方 Antigravity CLI 抓包）
-		reqBody = struct{ io.Reader }{bytes.NewReader(body)}
+		reqBody = struct{ io.Reader }{bytes.NewReader(wireBody)}
 	} else {
-		reqBody = bytes.NewReader(body)
+		reqBody = bytes.NewReader(wireBody)
 	}
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, reqBody)
 	if err != nil {
@@ -616,19 +692,19 @@ func (f *Forwarder) send(ctx context.Context, req *ForwardRequest, body []byte, 
 	case googleAccount:
 		httpReq.Header.Set("Authorization", "Bearer "+apiKey)
 	case strings.EqualFold(proto, "Anthropic"):
-		isBearer := strings.EqualFold(strings.TrimSpace(headerGetCI(req.ForwardHeaders, AuthModeHeader)), "bearer")
+		isBearer := strings.EqualFold(strings.TrimSpace(headerGetCI(forwardHeaders, AuthModeHeader)), "bearer")
 		if isBearer {
 			httpReq.Header.Set("Authorization", "Bearer "+apiKey)
 		} else {
 			httpReq.Header.Set("x-api-key", apiKey)
 		}
-		if ver := strings.TrimSpace(headerGetCI(req.ForwardHeaders, "anthropic-version")); ver != "" {
+		if ver := strings.TrimSpace(headerGetCI(forwardHeaders, "anthropic-version")); ver != "" {
 			httpReq.Header.Set("anthropic-version", ver)
 		} else {
 			httpReq.Header.Set("anthropic-version", "2023-06-01")
 		}
 		if isBearer {
-			beta := strings.TrimSpace(headerGetCI(req.ForwardHeaders, "anthropic-beta"))
+			beta := strings.TrimSpace(headerGetCI(forwardHeaders, "anthropic-beta"))
 			if beta == "" {
 				httpReq.Header.Set("anthropic-beta", "oauth-2025-04-20")
 			} else if !strings.Contains(strings.ToLower(beta), "oauth-2025-04-20") {
@@ -640,7 +716,7 @@ func (f *Forwarder) send(ctx context.Context, req *ForwardRequest, body []byte, 
 	default:
 		httpReq.Header.Set("Authorization", "Bearer "+apiKey)
 	}
-	for k, vs := range req.ForwardHeaders {
+	for k, vs := range forwardHeaders {
 		for _, v := range vs {
 			if err := clientemulation.ValidateHeaderPair(k, v); err != nil {
 				return nil, fmt.Errorf("proxy: 请求头非法: %w", err)
@@ -660,11 +736,18 @@ func (f *Forwarder) send(ctx context.Context, req *ForwardRequest, body []byte, 
 			httpReq.Header.Add(k, v)
 		}
 	}
+	if encodedGzip {
+		httpReq.Header.Set("Content-Encoding", "gzip")
+	}
 	if httpReq.Header.Get("Content-Type") == "" {
 		httpReq.Header.Set("Content-Type", "application/json")
 	}
 	if httpReq.Header.Get("Accept") == "" {
-		httpReq.Header.Set("Accept", "text/event-stream")
+		if streaming {
+			httpReq.Header.Set("Accept", "text/event-stream")
+		} else {
+			httpReq.Header.Set("Accept", "application/json")
+		}
 	}
 	client := f.Client
 	if req.Client != nil {

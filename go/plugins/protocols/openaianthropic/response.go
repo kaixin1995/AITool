@@ -162,6 +162,7 @@ func BuildAnthropicResponseFromOpenAI(body []byte, model string, inputTokens, ca
 	if refusal, ok := message["refusal"].(string); ok && refusal != "" {
 		contentBlocks = append(contentBlocks, map[string]any{"type": "text", "text": refusal})
 	}
+	hasTools := false
 	if tcs := arr(message["tool_calls"]); len(tcs) > 0 {
 		for _, tc := range tcs {
 			tcObj := obj(tc)
@@ -169,20 +170,22 @@ func BuildAnthropicResponseFromOpenAI(body []byte, model string, inputTokens, ca
 				continue
 			}
 			fn := obj(tcObj["function"])
-			var input any
+			var input map[string]any
 			args := str(fn["arguments"])
-			if json.Unmarshal([]byte(args), &input) != nil {
+			if json.Unmarshal([]byte(args), &input) != nil || input == nil {
 				input = map[string]any{}
 			}
+			hasTools = true
 			contentBlocks = append(contentBlocks, map[string]any{
 				"type": "tool_use", "id": orDefault(str(tcObj["id"]), "call_"+randHex12()), "name": str(fn["name"]), "input": input,
 			})
 		}
 	} else if legacyFn := obj(message["function_call"]); legacyFn != nil && str(legacyFn["name"]) != "" {
-		var input any
-		if json.Unmarshal([]byte(str(legacyFn["arguments"])), &input) != nil {
+		var input map[string]any
+		if json.Unmarshal([]byte(str(legacyFn["arguments"])), &input) != nil || input == nil {
 			input = map[string]any{}
 		}
+		hasTools = true
 		contentBlocks = append(contentBlocks, map[string]any{
 			"type": "tool_use", "id": "call_" + randHex12(), "name": str(legacyFn["name"]), "input": input,
 		})
@@ -192,6 +195,9 @@ func BuildAnthropicResponseFromOpenAI(body []byte, model string, inputTokens, ca
 	}
 	finish := str(chosen["finish_reason"])
 	stopReason := mapFinishReason(finish)
+	if hasTools && stopReason == "end_turn" {
+		stopReason = "tool_use"
+	}
 	usage := mapOf(root["usage"])
 	upstreamInput := int64(num(usage["prompt_tokens"]))
 	upstreamOutput := int64(num(usage["completion_tokens"]))
@@ -242,6 +248,19 @@ func extractOpenAIReasoning(message map[string]any) string {
 		if s, ok := message[k].(string); ok && strings.TrimSpace(s) != "" {
 			return s
 		}
+	}
+	if rd, ok := message["reasoning_details"].([]any); ok && len(rd) > 0 {
+		var parts []string
+		for _, item := range rd {
+			if m, ok := item.(map[string]any); ok {
+				if s, ok := m["text"].(string); ok && strings.TrimSpace(s) != "" {
+					parts = append(parts, s)
+				} else if s, ok := m["summary"].(string); ok && strings.TrimSpace(s) != "" {
+					parts = append(parts, s)
+				}
+			}
+		}
+		return strings.Join(parts, "\n")
 	}
 	return ""
 }

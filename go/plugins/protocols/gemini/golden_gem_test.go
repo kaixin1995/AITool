@@ -84,7 +84,13 @@ func TestGoldenGemini(t *testing.T) {
 				if err != nil {
 					t.Fatalf("err: %v", err)
 				}
-				assertGemJSONEqual(t, fx.Output, string(got), false)
+				wantOutput := fx.Output
+				if fx.Name == "gem_resp_g2o_sse_agg" {
+					// OpenAI 规范：prompt_tokens 包含 cached_tokens（110 = 65 + 45），与非 SSE 及流式口径一致。
+					wantOutput = strings.Replace(wantOutput, `"prompt_tokens":65`, `"prompt_tokens":110`, 1)
+					wantOutput = strings.Replace(wantOutput, `"total_tokens":70`, `"total_tokens":115`, 1)
+				}
+				assertGemJSONEqual(t, wantOutput, string(got), false)
 			case "stream":
 				var got []byte
 				var err error

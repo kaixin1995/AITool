@@ -11,13 +11,15 @@ import (
 )
 
 type anthropicToolState struct {
-	Index int
-	ID    string
-	Name  string
+	Index   int
+	ID      string
+	Name    string
+	HasArgs bool
 }
 
 // AnthropicToOpenAiState Anthropic SSE → OpenAI Chat SSE 状态机。
 type AnthropicToOpenAiState struct {
+	StreamID            string
 	Model               string
 	RoleChunkSent       bool
 	ReceivedMessageStop bool
@@ -32,6 +34,7 @@ type AnthropicToOpenAiState struct {
 // NewAnthropicToOpenAiState 创建 Anthropic → OpenAI 流式状态机。
 func NewAnthropicToOpenAiState(modelName string) *AnthropicToOpenAiState {
 	return &AnthropicToOpenAiState{
+		StreamID:  "chatcmpl-" + randHex12(),
 		Model:     modelName,
 		ToolCalls: map[int]*anthropicToolState{},
 	}
@@ -47,13 +50,16 @@ func (s *AnthropicToOpenAiState) ConvertEvent(eventName, payloadJSON string) str
 	if json.Unmarshal([]byte(payloadJSON), &root) != nil {
 		return ""
 	}
+	if s.StreamID == "" {
+		s.StreamID = "chatcmpl-" + randHex12()
+	}
 	var out strings.Builder
 	ensureRole := func() {
 		if s.RoleChunkSent {
 			return
 		}
 		s.RoleChunkSent = true
-		out.WriteString(buildOpenAIDeltaChunk(s.Model, map[string]any{
+		out.WriteString(buildOpenAIDeltaChunk(s.StreamID, s.Model, map[string]any{
 			"role":    "assistant",
 			"content": "",
 		}, ""))
@@ -89,15 +95,22 @@ func (s *AnthropicToOpenAiState) ConvertEvent(eventName, payloadJSON string) str
 			if name, ok := cb["name"].(string); ok {
 				ts.Name = name
 			}
+			initialArgs := ""
+			if inp, ok := cb["input"].(map[string]any); ok && len(inp) > 0 {
+				if b, err := json.Marshal(inp); err == nil {
+					initialArgs = string(b)
+					ts.HasArgs = true
+				}
+			}
 			ensureRole()
-			out.WriteString(buildOpenAIDeltaChunk(s.Model, map[string]any{
+			out.WriteString(buildOpenAIDeltaChunk(s.StreamID, s.Model, map[string]any{
 				"tool_calls": []any{map[string]any{
 					"index": ts.Index,
 					"id":    ts.ID,
 					"type":  "function",
 					"function": map[string]any{
 						"name":      ts.Name,
-						"arguments": "",
+						"arguments": initialArgs,
 					},
 				}},
 			}, ""))
@@ -112,12 +125,12 @@ func (s *AnthropicToOpenAiState) ConvertEvent(eventName, payloadJSON string) str
 		case "text_delta":
 			if text, ok := delta["text"].(string); ok && text != "" {
 				ensureRole()
-				out.WriteString(buildOpenAIDeltaChunk(s.Model, map[string]any{"content": text}, ""))
+				out.WriteString(buildOpenAIDeltaChunk(s.StreamID, s.Model, map[string]any{"content": text}, ""))
 			}
 		case "thinking_delta":
 			if thinking, ok := delta["thinking"].(string); ok && thinking != "" {
 				ensureRole()
-				out.WriteString(buildOpenAIDeltaChunk(s.Model, map[string]any{"reasoning_content": thinking}, ""))
+				out.WriteString(buildOpenAIDeltaChunk(s.StreamID, s.Model, map[string]any{"reasoning_content": thinking}, ""))
 			}
 		case "input_json_delta":
 			blockIdx := -1
@@ -127,8 +140,9 @@ func (s *AnthropicToOpenAiState) ConvertEvent(eventName, payloadJSON string) str
 			partial, _ := delta["partial_json"].(string)
 			if blockIdx >= 0 && partial != "" {
 				if ts, ok := s.ToolCalls[blockIdx]; ok {
+					ts.HasArgs = true
 					ensureRole()
-					out.WriteString(buildOpenAIDeltaChunk(s.Model, map[string]any{
+					out.WriteString(buildOpenAIDeltaChunk(s.StreamID, s.Model, map[string]any{
 						"tool_calls": []any{map[string]any{
 							"index": ts.Index,
 							"function": map[string]any{
@@ -137,6 +151,21 @@ func (s *AnthropicToOpenAiState) ConvertEvent(eventName, payloadJSON string) str
 						}},
 					}, ""))
 				}
+			}
+		}
+	case "content_block_stop":
+		if v, ok := root["index"].(float64); ok {
+			if ts, exists := s.ToolCalls[int(v)]; exists && !ts.HasArgs {
+				ts.HasArgs = true
+				ensureRole()
+				out.WriteString(buildOpenAIDeltaChunk(s.StreamID, s.Model, map[string]any{
+					"tool_calls": []any{map[string]any{
+						"index": ts.Index,
+						"function": map[string]any{
+							"arguments": "{}",
+						},
+					}},
+				}, ""))
 			}
 		}
 	case "message_delta":
@@ -153,6 +182,7 @@ func (s *AnthropicToOpenAiState) ConvertEvent(eventName, payloadJSON string) str
 		ensureRole()
 		totalIn := s.InputTokens + s.CachedTokens + s.CacheCreationTokens
 		out.WriteString(buildOpenAIFinishChunk(
+			s.StreamID,
 			s.Model,
 			mapAnthropicStop(s.StopReason),
 			totalIn,
@@ -166,16 +196,16 @@ func (s *AnthropicToOpenAiState) ConvertEvent(eventName, payloadJSON string) str
 }
 
 func (s *AnthropicToOpenAiState) observeUsage(u map[string]any) {
-	if v, ok := u["input_tokens"].(float64); ok {
+	if v, ok := u["input_tokens"].(float64); ok && v > 0 {
 		s.InputTokens = int64(v)
 	}
-	if v, ok := u["cache_read_input_tokens"].(float64); ok {
+	if v, ok := u["cache_read_input_tokens"].(float64); ok && v > 0 {
 		s.CachedTokens = int64(v)
 	}
-	if v, ok := u["cache_creation_input_tokens"].(float64); ok {
+	if v, ok := u["cache_creation_input_tokens"].(float64); ok && v > 0 {
 		s.CacheCreationTokens = int64(v)
 	}
-	if v, ok := u["output_tokens"].(float64); ok {
+	if v, ok := u["output_tokens"].(float64); ok && v > 0 {
 		s.OutputTokens = int64(v)
 	}
 }
@@ -193,7 +223,7 @@ func mapAnthropicStop(stop string) string {
 	}
 }
 
-func buildOpenAIDeltaChunk(model string, delta map[string]any, finishReason string) string {
+func buildOpenAIDeltaChunk(streamID, model string, delta map[string]any, finishReason string) string {
 	choice := map[string]any{
 		"index": 0,
 		"delta": delta,
@@ -204,7 +234,7 @@ func buildOpenAIDeltaChunk(model string, delta map[string]any, finishReason stri
 		choice["finish_reason"] = finishReason
 	}
 	payload := map[string]any{
-		"id":      "chatcmpl-" + randHex12(),
+		"id":      streamID,
 		"object":  "chat.completion.chunk",
 		"created": time.Now().Unix(),
 		"model":   model,
@@ -213,9 +243,9 @@ func buildOpenAIDeltaChunk(model string, delta map[string]any, finishReason stri
 	return "data: " + mustJSON(payload) + "\n\n"
 }
 
-func buildOpenAIFinishChunk(model, finishReason string, totalIn, cached, cacheCreate, out int64) string {
+func buildOpenAIFinishChunk(streamID, model, finishReason string, totalIn, cached, cacheCreate, out int64) string {
 	payload := map[string]any{
-		"id":      "chatcmpl-" + randHex12(),
+		"id":      streamID,
 		"object":  "chat.completion.chunk",
 		"created": time.Now().Unix(),
 		"model":   model,

@@ -367,20 +367,6 @@ func (s *ChatToResponsesStreamState) ConvertChunk(chunkJSON string) string {
 	delta := mapOf(choice["delta"])
 
 	if delta != nil {
-		if role, ok := delta["role"].(string); ok && role == "assistant" && !s.ItemAdded {
-			s.ensureMessageStarted(&out)
-		}
-
-		if ct, ok := delta["content"].(string); ok && ct != "" {
-			s.closeReasoningIfNeeded(&out)
-			s.ensureMessageStarted(&out)
-			s.TextBuf += ct
-			out.WriteString(sseEvent("response.output_text.delta", mustJSON(map[string]any{
-				"type": "response.output_text.delta", "delta": ct,
-				"output_index": s.MessageOutputIndex, "content_index": 0, "item_id": s.MessageID,
-			})))
-		}
-
 		if rt := extractDeltaReasoningText(delta); rt != "" {
 			if s.ReasoningItemClosed {
 				s.ReasoningItemAdded = false
@@ -392,6 +378,16 @@ func (s *ChatToResponsesStreamState) ConvertChunk(chunkJSON string) string {
 			out.WriteString(sseEvent("response.reasoning_summary_text.delta", mustJSON(map[string]any{
 				"type": "response.reasoning_summary_text.delta", "delta": rt,
 				"output_index": s.ReasoningItemOutputIndex, "summary_index": 0, "item_id": s.ReasoningItemID,
+			})))
+		}
+
+		if ct, ok := delta["content"].(string); ok && ct != "" {
+			s.closeReasoningIfNeeded(&out)
+			s.ensureMessageStarted(&out)
+			s.TextBuf += ct
+			out.WriteString(sseEvent("response.output_text.delta", mustJSON(map[string]any{
+				"type": "response.output_text.delta", "delta": ct,
+				"output_index": s.MessageOutputIndex, "content_index": 0, "item_id": s.MessageID,
 			})))
 		}
 

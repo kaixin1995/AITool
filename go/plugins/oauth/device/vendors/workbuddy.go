@@ -2,6 +2,7 @@ package vendors
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -19,19 +20,31 @@ import (
 )
 
 type workBuddySite struct {
-	key, label, chatBase, billingBase, origin, lang, platformSeg string
+	key, label, chatBase, billingBase, origin, lang string
+	// appName 为 CLI product.json 的 applicationName（CN: "WorkBuddy"，国际版: "workbuddy-ai"）
+	appName string
+	// platform 为 /v2/plugin/auth/state?platform=... 参数（CN: "workbuddy"，国际版: "workbuddy-ai"）
+	platform string
+	// defaultDomain 为未返回 domain 时的 X-Domain 回退值
+	defaultDomain string
+	// rewriteChannel 为转发器渠道改写标记（CN: "workbuddy"，国际版: "workbuddy-ai"）
+	rewriteChannel string
 }
 
 var (
 	workBuddyCN = workBuddySite{
 		key: "workbuddy-cn", label: "WorkBuddy",
 		chatBase: "https://copilot.tencent.com", billingBase: "https://www.codebuddy.cn",
-		origin: "https://www.codebuddy.cn", lang: "zh-CN", platformSeg: "WorkBuddy",
+		origin: "https://www.codebuddy.cn", lang: "zh-CN",
+		appName: "WorkBuddy", platform: "workbuddy",
+		defaultDomain: "copilot.tencent.com", rewriteChannel: "workbuddy",
 	}
 	workBuddyGlobal = workBuddySite{
 		key: "workbuddy-global", label: "WorkBuddy AI（国际版）",
 		chatBase: "https://www.workbuddy.ai", billingBase: "https://www.workbuddy.ai",
-		origin: "https://www.workbuddy.ai", lang: "en-US", platformSeg: "WorkBuddy AI",
+		origin: "https://www.workbuddy.ai", lang: "en-US",
+		appName: "workbuddy-ai", platform: "workbuddy-ai",
+		defaultDomain: "www.workbuddy.ai", rewriteChannel: "workbuddy-ai",
 	}
 )
 
@@ -124,14 +137,29 @@ func (v *WorkBuddyVendor) CatalogScope() ModelCatalogScope { return CatalogAccou
 func (v *WorkBuddyVendor) RefreshLead() time.Duration      { return 30 * time.Minute }
 
 func (v *WorkBuddyVendor) chatUserAgent() string {
-	return fmt.Sprintf("WorkBuddy/%s %s/%s CLI/%s", domain.WorkBuddyClientVersion, v.site.platformSeg, domain.WorkBuddyClientVersion, domain.WorkBuddyCliVersion)
+	return fmt.Sprintf("WorkBuddy/%s %s/%s CLI/%s", domain.WorkBuddyClientVersion, v.site.appName, domain.WorkBuddyClientVersion, domain.WorkBuddyCliVersion)
 }
 
 func (v *WorkBuddyVendor) DefaultModels() []ModelSpec {
+	if v.site.key == workBuddyGlobal.key {
+		return []ModelSpec{
+			{Slug: "deepseek-v4.1-flash", DisplayName: "DeepSeek V4.1 Flash (WorkBuddy AI)"},
+			{Slug: "glm-5.3", DisplayName: "GLM-5.3 (WorkBuddy AI)"},
+			{Slug: "glm-5.2", DisplayName: "GLM-5.2 (WorkBuddy AI)"},
+			{Slug: "kimi-k3", DisplayName: "Kimi K3 (WorkBuddy AI)"},
+			{Slug: "minimax-m3", DisplayName: "MiniMax M3 (WorkBuddy AI)"},
+			{Slug: "gpt-5.5", DisplayName: "GPT-5.5 (WorkBuddy AI)"},
+			{Slug: "gemini-3.5-flash", DisplayName: "Gemini 3.5 Flash (WorkBuddy AI)"},
+		}
+	}
 	return []ModelSpec{
-		{Slug: "deepseek-v4.1", DisplayName: "DeepSeek V4.1 (WorkBuddy)"},
-		{Slug: "kimi-k2.8-preview", DisplayName: "Kimi K2.8 Preview (WorkBuddy)"},
-		{Slug: "hy4-preview", DisplayName: "Hunyuan HY4 Preview (WorkBuddy)"},
+		{Slug: "deepseek-v4.1-flash", DisplayName: "DeepSeek V4.1 Flash (WorkBuddy)"},
+		{Slug: "deepseek-v4-pro", DisplayName: "DeepSeek V4 Pro (WorkBuddy)"},
+		{Slug: "glm-5.3", DisplayName: "GLM-5.3 (WorkBuddy)"},
+		{Slug: "glm-5.3-flash", DisplayName: "GLM-5.3 Flash (WorkBuddy)"},
+		{Slug: "kimi-k3-1", DisplayName: "Kimi K3 (WorkBuddy)"},
+		{Slug: "minimax-m3", DisplayName: "MiniMax M3 (WorkBuddy)"},
+		{Slug: "hy4-preview-f", DisplayName: "Hunyuan HY4 Preview (WorkBuddy)"},
 	}
 }
 
@@ -143,6 +171,7 @@ func (v *WorkBuddyVendor) ChatSiteConfig() *ChatSiteConfig {
 		DomainIdentityHeaderName: "X-Domain",
 		ExtraHeaders: map[string]string{
 			"User-Agent":                   v.chatUserAgent(),
+			"Accept":                       "application/json",
 			"Accept-Language":              v.site.lang,
 			"X-Requested-With":             "XMLHttpRequest",
 			"X-Agent-Intent":               "craft",
@@ -155,10 +184,11 @@ func (v *WorkBuddyVendor) ChatSiteConfig() *ChatSiteConfig {
 			"X-Conversation-Request-ID":    "${guid}",
 			"X-Root-Request-ID":            "${guid}",
 			"acp-connection-id":            "${guid}",
-			"X-IDE-Type":                   v.site.platformSeg,
-			"X-IDE-Name":                   v.site.platformSeg,
+			"X-IDE-Type":                   "WorkBuddy",
+			"X-IDE-Name":                   "WorkBuddy",
 			"X-IDE-Version":                domain.WorkBuddyClientVersion,
 			"X-Product":                    "SaaS",
+			"X-Domain":                     v.site.defaultDomain,
 			"X-Request-ID":                 "${guid}",
 			"x-stainless-arch":             "x64",
 			"x-stainless-lang":             "js",
@@ -167,10 +197,9 @@ func (v *WorkBuddyVendor) ChatSiteConfig() *ChatSiteConfig {
 			"x-stainless-retry-count":      "0",
 			"x-stainless-runtime":          "node",
 			"x-stainless-runtime-version":  domain.WorkBuddyStainlessRuntimeVersion,
-			"Origin":                       v.site.origin,
-			"Referer":                      v.site.origin + "/",
+			"X-Stainless-Timeout":          "1200",
 			"X-AITool-Force-Stream":        "true",
-			"X-AITool-Rewrite-Channel":     "workbuddy",
+			"X-AITool-Rewrite-Channel":     v.site.rewriteChannel,
 		},
 	}
 }
@@ -180,8 +209,19 @@ type workBuddySession struct {
 	DeadlineUTC time.Time `json:"DeadlineUtc"`
 }
 
+func wbRandHex16() string {
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}
+
 func (v *WorkBuddyVendor) StartSignIn(ctx context.Context) (StartResult, error) {
-	status, text, err := v.call(ctx, http.MethodPost, v.site.chatBase+"/v2/plugin/auth/state?platform=CLI", v.chatHeaders(""), "{}", false)
+	hdrs := v.pluginHeaders("")
+	hdrs["X-No-Authorization"] = "true"
+	hdrs["X-No-User-Id"] = "true"
+	hdrs["X-No-Enterprise-Id"] = "true"
+	hdrs["X-No-Department-Info"] = "true"
+	status, text, err := v.call(ctx, http.MethodPost, v.site.chatBase+"/v2/plugin/auth/state?platform="+url.QueryEscape(v.site.platform), hdrs, "{}", false)
 	if err != nil {
 		return StartResult{}, err
 	}
@@ -194,6 +234,13 @@ func (v *WorkBuddyVendor) StartSignIn(ctx context.Context) (StartResult, error) 
 	authURL := jsonGetString(dataMap, "authUrl")
 	if state == "" || authURL == "" {
 		return StartResult{}, fmt.Errorf("WorkBuddy 发码响应不完整（code=%d）", code)
+	}
+	if u, perr := url.Parse(authURL); perr == nil && strings.EqualFold(u.Scheme, "https") {
+		q := u.Query()
+		q.Set("version", domain.WorkBuddyClientVersion)
+		q.Set("loginSessionId", wbRandHex16())
+		u.RawQuery = q.Encode()
+		authURL = u.String()
 	}
 	sess, _ := json.Marshal(workBuddySession{
 		State:       state,
@@ -214,7 +261,7 @@ func (v *WorkBuddyVendor) PollSignIn(ctx context.Context, sessionJSON string) (P
 	if !v.now().UTC().Before(sess.DeadlineUTC) {
 		return PollResult{IsExpired: true, Error: strPtr("二维码已过期，请重新发起")}, nil
 	}
-	status, text, err := v.call(ctx, http.MethodGet, v.site.chatBase+"/v2/plugin/auth/token?state="+url.QueryEscape(sess.State), v.chatHeaders(""), "", false)
+	status, text, err := v.call(ctx, http.MethodGet, v.site.chatBase+"/v2/plugin/auth/token?state="+url.QueryEscape(sess.State), v.pluginHeaders(""), "", false)
 	if err != nil || status != http.StatusOK {
 		return PollResult{IsPending: true}, nil
 	}
@@ -225,8 +272,18 @@ func (v *WorkBuddyVendor) PollSignIn(ctx context.Context, sessionJSON string) (P
 		return PollResult{IsPending: true}, nil
 	}
 
+	dom := jsonGetString(dataMap, "domain")
+	effDomain := dom
+	if effDomain == "" {
+		effDomain = v.site.defaultDomain
+	}
+
 	var uid, nickname, enterpriseID string
-	acctStatus, acctText, acctErr := v.call(ctx, http.MethodGet, v.site.chatBase+"/v2/plugin/login/account?state="+url.QueryEscape(sess.State), v.chatHeaders(accessToken), "", false)
+	acctHdrs := v.pluginHeaders(accessToken)
+	acctHdrs["X-Domain"] = effDomain
+	acctHdrs["X-No-User-Id"] = "true"
+	acctHdrs["X-No-Enterprise-Id"] = "true"
+	acctStatus, acctText, acctErr := v.call(ctx, http.MethodGet, v.site.chatBase+"/v2/plugin/login/account?state="+url.QueryEscape(sess.State), acctHdrs, "", false)
 	if acctErr == nil && acctStatus == http.StatusOK {
 		_, acctData := wbUnwrapEnvelope(acctText)
 		if am, ok := acctData.(map[string]any); ok {
@@ -242,6 +299,7 @@ func (v *WorkBuddyVendor) PollSignIn(ctx context.Context, sessionJSON string) (P
 		"X-Machine-ID": DeriveWorkBuddyFingerprint("machine", uid),
 		"X-Session-ID": DeriveWorkBuddyFingerprint("session", uid),
 		"X-User-Id":    uid,
+		"X-Domain":     effDomain,
 	}
 	extra := map[string]any{
 		"realm":       v.site.key,
@@ -250,10 +308,11 @@ func (v *WorkBuddyVendor) PollSignIn(ctx context.Context, sessionJSON string) (P
 	}
 	if enterpriseID != "" {
 		extra["enterpriseId"] = enterpriseID
+		chatHeaders["X-Enterprise-Id"] = enterpriseID
+		chatHeaders["X-Tenant-Id"] = enterpriseID
 	}
-	if dom := jsonGetString(dataMap, "domain"); dom != "" {
+	if dom != "" {
 		extra["domain"] = dom
-		chatHeaders["X-Domain"] = dom
 	}
 	extraBytes, _ := json.Marshal(extra)
 	extraStr := string(extraBytes)
@@ -286,18 +345,11 @@ func (v *WorkBuddyVendor) RefreshToken(ctx context.Context, current TokenSet, ex
 	if rt == "" {
 		return TokenSet{}, refreshRefusedError("该账号没有 refreshToken（只能重新扫码登录）")
 	}
-	headers := v.chatHeaders(strings.TrimSpace(current.AccessToken))
+	effBase := wbResolveAccountEndpoint(v.site.chatBase, extraJSON)
+	headers := v.accountAPIHeaders(strings.TrimSpace(current.AccessToken), extraJSON)
 	headers["X-Refresh-Token"] = rt
 	headers["X-Auth-Refresh-Source"] = "plugin"
-	if uid := tryGetExtraString(extraJSON, "uid"); uid != "" {
-		headers["X-User-Id"] = uid
-		headers["X-Machine-ID"] = DeriveWorkBuddyFingerprint("machine", uid)
-		headers["X-Session-ID"] = DeriveWorkBuddyFingerprint("session", uid)
-	}
-	if eid := tryGetExtraString(extraJSON, "enterpriseId"); eid != "" {
-		headers["X-Enterprise-Id"] = eid
-	}
-	status, text, err := v.call(ctx, http.MethodPost, v.site.chatBase+"/v2/plugin/auth/token/refresh", headers, "{}", false)
+	status, text, err := v.call(ctx, http.MethodPost, effBase+"/v2/plugin/auth/token/refresh", headers, "{}", false)
 	if err != nil {
 		return TokenSet{}, err
 	}
@@ -335,12 +387,8 @@ func (v *WorkBuddyVendor) FetchModels(ctx context.Context, token TokenSet, extra
 	if strings.TrimSpace(token.AccessToken) == "" {
 		return nil, errors.New("WorkBuddy 模型目录请求缺少 access token")
 	}
-	headers := v.chatHeaders(strings.TrimSpace(token.AccessToken))
-	if uid := tryGetExtraString(extraJSON, "uid"); uid != "" {
-		headers["X-Machine-ID"] = DeriveWorkBuddyFingerprint("machine", uid)
-		headers["X-Session-ID"] = DeriveWorkBuddyFingerprint("session", uid)
-		headers["X-User-Id"] = uid
-	}
+	effBase := wbResolveAccountEndpoint(v.site.chatBase, extraJSON)
+	headers := v.accountAPIHeaders(strings.TrimSpace(token.AccessToken), extraJSON)
 	entPaths := []string{"/console/enterprises/personal/models"}
 	if v.site.key == workBuddyGlobal.key {
 		entPaths = []string{"/v2/enterprises/personal/models", "/console/enterprises/personal/models"}
@@ -352,11 +400,11 @@ func (v *WorkBuddyVendor) FetchModels(ctx context.Context, token TokenSet, extra
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		entData, entErr = v.probeModelEndpoint(ctx, entPaths, headers)
+		entData, entErr = v.probeModelEndpoint(ctx, effBase, entPaths, headers)
 	}()
 	go func() {
 		defer wg.Done()
-		v3Data, v3Err = v.probeModelEndpoint(ctx, []string{"/v3/config"}, headers)
+		v3Data, v3Err = v.probeModelEndpoint(ctx, effBase, []string{"/v3/config"}, headers)
 	}()
 	wg.Wait()
 
@@ -441,10 +489,13 @@ func (v *WorkBuddyVendor) FetchModels(ctx context.Context, token TokenSet, extra
 	return merged, nil
 }
 
-func (v *WorkBuddyVendor) probeModelEndpoint(ctx context.Context, paths []string, headers map[string]string) (any, error) {
+func (v *WorkBuddyVendor) probeModelEndpoint(ctx context.Context, baseURL string, paths []string, headers map[string]string) (any, error) {
+	if baseURL == "" {
+		baseURL = v.site.chatBase
+	}
 	lastErr := "未知错误"
 	for _, p := range paths {
-		status, text, err := v.call(ctx, http.MethodGet, v.site.chatBase+p, headers, "", true)
+		status, text, err := v.call(ctx, http.MethodGet, baseURL+p, headers, "", true)
 		if err != nil {
 			if errors.Is(err, ErrModelUnauthorized) || ctx.Err() != nil {
 				return nil, err
@@ -791,6 +842,42 @@ func (v *WorkBuddyVendor) ParseCachedQuota(rawJSON string) *QuotaResult {
 	return ParseWorkBuddySnapshot(rawJSON, v.site.key)
 }
 
+func (v *WorkBuddyVendor) pluginHeaders(accessToken string) map[string]string {
+	h := map[string]string{
+		"Content-Type":    "application/json",
+		"Accept":          "application/json",
+		"Accept-Language": v.site.lang,
+		"User-Agent":      "WorkBuddy/" + domain.WorkBuddyClientVersion,
+	}
+	if accessToken != "" {
+		h["Authorization"] = "Bearer " + accessToken
+	}
+	return h
+}
+
+func (v *WorkBuddyVendor) accountAPIHeaders(accessToken string, extraJSON *string) map[string]string {
+	h := v.chatHeaders(accessToken)
+	h["X-Product"] = "SaaS"
+	h["X-IDE-Type"] = "WorkBuddy"
+	h["X-IDE-Name"] = "WorkBuddy"
+	h["X-IDE-Version"] = domain.WorkBuddyClientVersion
+	if uid := tryGetExtraString(extraJSON, "uid"); uid != "" {
+		h["X-Machine-ID"] = DeriveWorkBuddyFingerprint("machine", uid)
+		h["X-Session-ID"] = DeriveWorkBuddyFingerprint("session", uid)
+		h["X-User-Id"] = uid
+	}
+	dom := tryGetExtraString(extraJSON, "domain")
+	if dom == "" {
+		dom = v.site.defaultDomain
+	}
+	h["X-Domain"] = dom
+	if eid := tryGetExtraString(extraJSON, "enterpriseId"); eid != "" {
+		h["X-Enterprise-Id"] = eid
+		h["X-Tenant-Id"] = eid
+	}
+	return h
+}
+
 func (v *WorkBuddyVendor) chatHeaders(accessToken string) map[string]string {
 	h := map[string]string{
 		"Content-Type":        "application/json",
@@ -799,8 +886,6 @@ func (v *WorkBuddyVendor) chatHeaders(accessToken string) map[string]string {
 		"X-Requested-With":    "XMLHttpRequest",
 		"X-CodeBuddy-Request": "1",
 		"User-Agent":          v.chatUserAgent(),
-		"Origin":              v.site.origin,
-		"Referer":             v.site.origin + "/",
 	}
 	if accessToken != "" {
 		h["Authorization"] = "Bearer " + accessToken

@@ -300,29 +300,43 @@ func ApplyReasoningEffortE(body []byte, overrideEffort, targetProtocol string) (
 	}
 	normalized := strings.ToLower(strings.TrimSpace(overrideEffort))
 	if eq(targetProtocol, "Anthropic") {
-		root["output_config"] = map[string]any{"effort": normalized}
-		budget := 4096
-		switch normalized {
-		case "low":
-			budget = 1280
-		case "medium":
-			budget = 2048
-		case "high":
-			budget = 4096
-		case "xhigh":
-			budget = 8192
-		case "max":
-			budget = 16384
-		}
-		if limit, ok := root["max_tokens"].(float64); ok {
-			if limit <= 1024 {
-				return nil, errors.New("Anthropic thinking budget requires max_tokens > 1024")
+		if normalized == "" || normalized == "none" || normalized == "off" || normalized == "disabled" {
+			delete(root, "thinking")
+			delete(root, "output_config")
+		} else {
+			anthEffort := normalized
+			budget := 4096
+			switch normalized {
+			case "minimal":
+				anthEffort = "low"
+				budget = 1280
+			case "low":
+				budget = 1280
+			case "medium":
+				budget = 2048
+			case "high":
+				budget = 4096
+			case "xhigh":
+				anthEffort = "max"
+				budget = 8192
+			case "max":
+				budget = 16384
+			default:
+				anthEffort = "high"
 			}
-			if float64(budget) > limit-1 {
-				budget = int(limit - 1)
+			root["output_config"] = map[string]any{"effort": anthEffort}
+			if limit, ok := root["max_tokens"].(float64); ok {
+				if limit <= 1024 {
+					return nil, errors.New("Anthropic thinking budget requires max_tokens > 1024")
+				}
+				if float64(budget) > limit-1 {
+					budget = int(limit - 1)
+				}
 			}
+			root["thinking"] = map[string]any{"type": "enabled", "budget_tokens": budget}
+			delete(root, "temperature")
+			delete(root, "top_p")
 		}
-		root["thinking"] = map[string]any{"type": "enabled", "budget_tokens": budget}
 	} else if eq(targetProtocol, "Responses") {
 		reasoning, ok := root["reasoning"].(map[string]any)
 		if !ok {

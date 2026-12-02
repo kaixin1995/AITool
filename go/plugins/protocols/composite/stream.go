@@ -145,18 +145,19 @@ func (s *openAIToAnthSession) Start(model string) string {
 	return s.state.BuildStreamStart(s.model)
 }
 func (s *openAIToAnthSession) Feed(_, payload string) string {
+	chunk := s.state.ConvertChunk(payload)
+	if s.state.ConversionFailed || chunk == "" {
+		return ""
+	}
 	var out strings.Builder
 	if !s.started {
 		out.WriteString(s.Start(s.model))
 	}
-	chunk := s.state.ConvertChunk(payload)
-	if chunk != "" {
-		out.WriteString(chunk)
-	}
+	out.WriteString(chunk)
 	return out.String()
 }
 func (s *openAIToAnthSession) Complete() string {
-	if s.completed {
+	if s.completed || s.state.ConversionFailed {
 		return ""
 	}
 	s.completed = true
@@ -191,21 +192,25 @@ func (s *respToAnthSession) Start(model string) string {
 	return s.state.StreamStart(s.model)
 }
 func (s *respToAnthSession) Feed(ev, payload string) string {
+	chunk := a2r.ConvertResponsesSseEventToAnthropic(ev, payload, s.state)
+	if s.state.Failed || s.state.Core.ConversionFailed {
+		return ""
+	}
 	var out strings.Builder
-	if !s.started {
+	if (chunk != "" || s.state.Completed) && !s.started {
 		out.WriteString(s.Start(s.model))
 	}
-	chunk := a2r.ConvertResponsesSseEventToAnthropic(ev, payload, s.state)
 	if chunk != "" {
 		out.WriteString(chunk)
 	}
-	if s.state.Completed {
+	if s.state.Completed && !s.completed {
 		s.completed = true
+		out.WriteString(s.state.Complete())
 	}
 	return out.String()
 }
 func (s *respToAnthSession) Complete() string {
-	if s.state.Completed || s.completed {
+	if s.completed || s.state.Failed || s.state.Core.ConversionFailed {
 		return ""
 	}
 	s.completed = true
@@ -237,8 +242,10 @@ func (s *respToAnthSession) Usage() (int64, int64, int64) {
 	}
 	return in, cached, out
 }
-func (s *respToAnthSession) ConversionFailed() bool { return s.state.Failed }
-func (s *respToAnthSession) Completed() bool        { return s.state.Completed || s.completed }
+func (s *respToAnthSession) ConversionFailed() bool {
+	return s.state.Failed || s.state.Core.ConversionFailed
+}
+func (s *respToAnthSession) Completed() bool { return s.completed }
 
 type geminiToAnthSession struct {
 	model string
@@ -278,7 +285,12 @@ func (s *openAIToRespSession) Complete() string {
 	return s.state.FlushChatResponsesCompletion()
 }
 func (s *openAIToRespSession) Usage() (int64, int64, int64) {
-	return s.state.Usage()
+	prompt, cached, out := s.state.Usage()
+	netIn := prompt - cached
+	if netIn < 0 {
+		netIn = 0
+	}
+	return netIn, cached, out
 }
 func (s *openAIToRespSession) ConversionFailed() bool { return s.state.ConversionFailed }
 func (s *openAIToRespSession) Completed() bool        { return s.state.Completed }
@@ -298,7 +310,7 @@ func (s *anthToRespSession) Feed(ev, payload string) string {
 }
 func (s *anthToRespSession) Complete() string { return "" }
 func (s *anthToRespSession) Usage() (int64, int64, int64) {
-	return int64(s.state.UsageInput), int64(s.state.UsageCached), int64(s.state.UsageOutput)
+	return int64(s.state.UsageInput), int64(s.state.UsageCached) + int64(s.state.CacheCreationTokens), int64(s.state.UsageOutput)
 }
 func (s *anthToRespSession) ConversionFailed() bool { return s.state.ConversionFailed }
 func (s *anthToRespSession) Completed() bool        { return s.state.Done }

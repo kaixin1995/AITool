@@ -20,8 +20,8 @@ func TestOpenAIToResponsesSessionUsageAndRandomID(t *testing.T) {
 	tail := sess.Complete()
 	_ = tail
 	in, cached, out := sess.Usage()
-	if in != 44 || cached != 4 || out != 12 {
-		t.Fatalf("expected real Usage() propagated from session, got %d/%d/%d", in, cached, out)
+	if in != 40 || cached != 4 || out != 12 {
+		t.Fatalf("expected normalized net Usage() propagated from session, got %d/%d/%d", in, cached, out)
 	}
 	bad := sess.Feed("", `{invalid-json`)
 	if bad != "" || !sess.ConversionFailed() {

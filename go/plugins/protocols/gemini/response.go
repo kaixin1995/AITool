@@ -244,7 +244,7 @@ func BuildAnthropicResponseFromGeminiSSE(sseText, modelName string) ([]byte, err
 		if err != nil {
 			return nil, err
 		}
-		content = append(content, blocks...)
+		content = mergeAnthropicBlocks(content, blocks)
 		if toolFlag {
 			hasToolUse = true
 		}
@@ -364,14 +364,55 @@ func BuildOpenAIResponseFromGeminiSSE(sseText, modelName string) ([]byte, error)
 			"finish_reason": resolveOpenAIFinishReason(state.FinishReason, hasToolUse),
 		}},
 		"usage": map[string]any{
-			"prompt_tokens":     state.InputTokens,
+			"prompt_tokens":     state.InputTokens + state.CachedTokens,
 			"completion_tokens": state.OutputTokens,
-			"total_tokens":      state.InputTokens + state.OutputTokens,
+			"total_tokens":      state.InputTokens + state.CachedTokens + state.OutputTokens,
 			"prompt_tokens_details": map[string]any{
 				"cached_tokens": state.CachedTokens,
 			},
 		},
 	})
+}
+
+// mergeAnthropicBlocks 合并连续同类 text / thinking 块（避免 Gemini SSE 逐片输出造成数百碎片块）。
+func mergeAnthropicBlocks(dst, incoming []any) []any {
+	for _, b := range incoming {
+		cur, ok := b.(map[string]any)
+		if !ok || len(dst) == 0 {
+			dst = append(dst, b)
+			continue
+		}
+		prev, okPrev := dst[len(dst)-1].(map[string]any)
+		if !okPrev {
+			dst = append(dst, b)
+			continue
+		}
+		ct, _ := cur["type"].(string)
+		pt, _ := prev["type"].(string)
+		if ct == "text" && pt == "text" {
+			if s1, ok1 := prev["text"].(string); ok1 {
+				if s2, ok2 := cur["text"].(string); ok2 {
+					prev["text"] = s1 + s2
+					continue
+				}
+			}
+		} else if ct == "thinking" && pt == "thinking" {
+			if s1, ok1 := prev["thinking"].(string); ok1 {
+				if s2, ok2 := cur["thinking"].(string); ok2 {
+					prev["thinking"] = s1 + s2
+					if sig, has := cur["thoughtSignature"].(string); has && sig != "" {
+						prev["thoughtSignature"] = sig
+					}
+					if sig, has := cur["signature"].(string); has && sig != "" {
+						prev["signature"] = sig
+					}
+					continue
+				}
+			}
+		}
+		dst = append(dst, b)
+	}
+	return dst
 }
 
 // ---- 公共辅助 ----

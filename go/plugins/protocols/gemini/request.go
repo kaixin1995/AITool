@@ -518,7 +518,7 @@ func buildGeminiGenerationConfigFromAnthropic(anthropic map[string]any) map[stri
 	}
 	if thinking, isObj := anthropic["thinking"].(map[string]any); isObj {
 		thinkingType := str(thinking["type"])
-		if strings.EqualFold(thinkingType, "enabled") {
+		if strings.EqualFold(thinkingType, "enabled") || strings.EqualFold(thinkingType, "adaptive") {
 			budget := any(48000)
 			if b, has := thinking["budget_tokens"]; has && b != nil {
 				budget = b
@@ -532,7 +532,8 @@ func buildGeminiGenerationConfigFromAnthropic(anthropic map[string]any) map[stri
 	}
 
 	hasThinking := false
-	if t, isObj := anthropic["thinking"].(map[string]any); isObj && strings.EqualFold(str(t["type"]), "enabled") {
+	if t, isObj := anthropic["thinking"].(map[string]any); isObj &&
+		(strings.EqualFold(str(t["type"]), "enabled") || strings.EqualFold(str(t["type"]), "adaptive")) {
 		hasThinking = true
 	}
 	if stopSequences, isArr := anthropic["stop_sequences"].([]any); isArr && len(stopSequences) > 0 {
@@ -781,11 +782,15 @@ func convertOpenAIMessagesToGeminiContents(messages []any) ([]any, error) {
 				var args map[string]any
 				switch argumentsNode := function["arguments"].(type) {
 				case string:
-					var parsed map[string]any
-					if json.Unmarshal([]byte(argumentsNode), &parsed) != nil || parsed == nil {
-						return nil, gemErr("Chat tool arguments contain invalid JSON and cannot be converted to Gemini.")
+					if strings.TrimSpace(argumentsNode) == "" {
+						args = map[string]any{}
+					} else {
+						var parsed map[string]any
+						if json.Unmarshal([]byte(argumentsNode), &parsed) != nil || parsed == nil {
+							return nil, gemErr("Chat tool arguments contain invalid JSON and cannot be converted to Gemini.")
+						}
+						args = parsed
 					}
-					args = parsed
 				case map[string]any:
 					args = deepCopyAny(argumentsNode).(map[string]any)
 				default:

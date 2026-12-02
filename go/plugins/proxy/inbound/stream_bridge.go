@@ -302,12 +302,12 @@ func bridgeSSEStream(
 			}
 		}
 
-		// 统一从上游原始事件提取规范化用量（直通与跨协议口径完全一致，避免 OpenAI/Responses 缓存 token 双算）
+		// 统一从上游原始事件提取规范化用量（(in, cached) 成对更新，避免 Gemini 终块携带 cachedContentTokenCount 时缓存 token 双算）
 		if in, cached, out, ok := proxycore.ExtractUsageFromChunk([]byte(payload), actualProtocol); ok {
-			if in > outcome.Result.InputTokens {
+			prevTotalIn := outcome.Result.InputTokens + outcome.Result.CachedTokens
+			newTotalIn := in + cached
+			if newTotalIn > prevTotalIn || (newTotalIn == prevTotalIn && cached > outcome.Result.CachedTokens) {
 				outcome.Result.InputTokens = in
-			}
-			if cached > outcome.Result.CachedTokens {
 				outcome.Result.CachedTokens = cached
 			}
 			if out > outcome.Result.OutputTokens {
@@ -425,8 +425,8 @@ func bridgeSSEStream(
 		return outcome
 	}
 
-	// 正常收尾：先刷 session Complete，再放行蓄流缓冲
-	if session != nil && !session.Completed() {
+	// 正常收尾：仅在收到上游终止事件时刷 session Complete（截断流不可伪造完成），再放行蓄流缓冲
+	if receivedTerminator && session != nil && !session.Completed() {
 		if tail := session.Complete(); tail != "" {
 			if err := deliverChunk(tail); err != nil {
 				outcome.Result.ErrorMessage = err.Error()
@@ -435,10 +435,12 @@ func bridgeSSEStream(
 			}
 			observeOut(tail)
 		}
-		if in, cached, out := session.Usage(); in > 0 || cached > 0 || out > 0 {
-			outcome.Result.InputTokens = in
-			outcome.Result.CachedTokens = cached
-			outcome.Result.OutputTokens = out
+		if outcome.Result.InputTokens == 0 && outcome.Result.CachedTokens == 0 && outcome.Result.OutputTokens == 0 {
+			if in, cached, out := session.Usage(); in > 0 || cached > 0 || out > 0 {
+				outcome.Result.InputTokens = in
+				outcome.Result.CachedTokens = cached
+				outcome.Result.OutputTokens = out
+			}
 		}
 	}
 	if headBuf != nil && !headBuf.Released() {

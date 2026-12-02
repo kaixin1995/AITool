@@ -447,18 +447,18 @@ func ConvertAnthropicStreamChunkToResponses(eventName, payloadJSON string, state
 			}
 			if usage := mapOf(root["usage"]); usage != nil {
 				in := state.UsageInput
-				if v, has := intOf(usage["input_tokens"]); has {
+				if v, has := intOf(usage["input_tokens"]); has && v > 0 {
 					in = v
 				}
 				cached := state.UsageCached
-				if v, has := intOf(usage["cache_read_input_tokens"]); has {
+				if v, has := intOf(usage["cache_read_input_tokens"]); has && v > 0 {
 					cached = v
 				}
 				out := state.UsageOutput
-				if v, has := intOf(usage["output_tokens"]); has {
+				if v, has := intOf(usage["output_tokens"]); has && v > 0 {
 					out = v
 				}
-				if v, has := intOf(usage["cache_creation_input_tokens"]); has {
+				if v, has := intOf(usage["cache_creation_input_tokens"]); has && v > 0 {
 					state.CacheCreationTokens = v
 				}
 				state.UsageInput, state.UsageCached, state.UsageOutput = in, cached, out

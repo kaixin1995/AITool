@@ -73,6 +73,7 @@ const (
 	KeyAntigravityDesktop = "AntigravityDesktop"
 	KeyKimi               = "Kimi"
 	KeyWorkBuddy          = "WorkBuddy"
+	KeyWorkBuddyGlobal    = "WorkBuddyGlobal"
 )
 
 // legacyAntigravityCliUA CLI 旧版只带这一条 UA 时的已知默认值（用于精确升级，不碰用户编辑过的档案）。
@@ -518,9 +519,11 @@ func ensureBuiltInDefaults(list []Profile) []Profile {
 			}
 		}
 
-		// WorkBuddy 内置预设存量回填：仅补缺失的强制流式内部标记，保留用户已编辑的其他头。
-		if strings.EqualFold(existing.Key, KeyWorkBuddy) {
+		// WorkBuddy 内置预设存量回填：补齐缺失的强制流式、Accept 与 X-Stainless-Timeout，保留用户已编辑的其他头。
+		if strings.EqualFold(existing.Key, KeyWorkBuddy) || strings.EqualFold(existing.Key, KeyWorkBuddyGlobal) {
 			ensureBuiltInHeaderPresent(existing, ForceStreamHeader, "true")
+			ensureBuiltInHeaderPresent(existing, "Accept", "application/json")
+			ensureBuiltInHeaderPresent(existing, "X-Stainless-Timeout", "1200")
 		}
 	}
 	return list

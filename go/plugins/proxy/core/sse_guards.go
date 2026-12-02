@@ -90,15 +90,14 @@ func isContentBearing(chunk string) bool {
 		strings.Contains(chunk, "output_text.added") {
 		return true
 	}
-	if strings.Contains(chunk, `tool_calls":[`) ||
-		strings.Contains(chunk, `tool_calls": [`) ||
+	if containsNonEmptyJSONArrayField(chunk, "tool_calls") ||
 		strings.Contains(chunk, "function_call_arguments.delta") ||
-		containsNonEmptyJSONStringField(chunk, "reasoning_content") {
+		containsNonEmptyJSONStringField(chunk, "reasoning_content") ||
+		containsNonEmptyJSONStringField(chunk, "reasoning") {
 		return true
 	}
 	if strings.Contains(chunk, "[DONE]") ||
-		strings.Contains(chunk, `finish_reason":"`) ||
-		strings.Contains(chunk, `finish_reason": "`) ||
+		containsNonEmptyJSONStringField(chunk, "finish_reason") ||
 		strings.Contains(chunk, "message_stop") ||
 		strings.Contains(chunk, "response.completed") {
 		return true
@@ -116,6 +115,28 @@ func containsNonEmptyJSONStringField(chunk, field string) bool {
 		for idx >= 0 {
 			valueStart := idx + len(probe)
 			if valueStart < len(chunk) && chunk[valueStart] != '"' {
+				return true
+			}
+			next := strings.Index(chunk[idx+1:], probe)
+			if next < 0 {
+				break
+			}
+			idx = idx + 1 + next
+		}
+	}
+	return false
+}
+
+// containsNonEmptyJSONArrayField 探测 "field":[<非空>] 非空数组字段（跳过 "tool_calls":[]）。
+func containsNonEmptyJSONArrayField(chunk, field string) bool {
+	for _, probe := range []string{`"` + field + `":[`, `"` + field + `": [`} {
+		idx := strings.Index(chunk, probe)
+		for idx >= 0 {
+			pos := idx + len(probe)
+			for pos < len(chunk) && (chunk[pos] == ' ' || chunk[pos] == '\t' || chunk[pos] == '\r' || chunk[pos] == '\n') {
+				pos++
+			}
+			if pos < len(chunk) && chunk[pos] != ']' {
 				return true
 			}
 			next := strings.Index(chunk[idx+1:], probe)

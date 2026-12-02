@@ -492,6 +492,21 @@ func (b *BackgroundRefresher) SyncManagedSiteHeaders(ctx context.Context) error 
 			}
 		}
 
+		if strings.EqualFold(acc.VendorKey, "workbuddy-cn") || strings.EqualFold(acc.VendorKey, "workbuddy-global") {
+			for _, old := range []struct{ n, val string }{
+				{"origin", "https://www.codebuddy.cn"},
+				{"origin", "https://www.workbuddy.ai"},
+				{"referer", "https://www.codebuddy.cn/"},
+				{"referer", "https://www.workbuddy.ai/"},
+			} {
+				if actK, ok := keyCase[old.n]; ok && headers[actK] == old.val {
+					delete(headers, actK)
+					delete(keyCase, old.n)
+					headersChanged = true
+				}
+			}
+		}
+
 		var managed map[string]string
 		if err := json.Unmarshal([]byte(expected), &managed); err == nil {
 			for k, val := range managed {

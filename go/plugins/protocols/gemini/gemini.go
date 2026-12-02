@@ -88,7 +88,7 @@ func adaptResponseEntry(client, upstream string, body []byte, streaming bool, mo
 		if err != nil || len(anthropicBody) == 0 {
 			return nil, errConvFailedG
 		}
-		return a2r.ConvertAnthropicResponseToResponses(anthropicBody, nil, model)
+		return a2r.ConvertAnthropicResponseToResponses(anthropicBody, originalRequest, model)
 	default:
 		return BuildAnthropicResponseFromGemini(body, model)
 	}

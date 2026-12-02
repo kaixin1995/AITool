@@ -32,6 +32,13 @@ func ApplyGeminiThinkingEffort(body []byte, effort, model string) ([]byte, error
 
 func applyGeminiThinkingEffortNode(inner map[string]any, normalized, model string) error {
 	config := inner["generationConfig"].(map[string]any)
+	if normalized == "" || normalized == "none" || normalized == "off" || normalized == "disabled" {
+		config["thinkingConfig"] = map[string]any{
+			"thinkingBudget":  0,
+			"includeThoughts": false,
+		}
+		return nil
+	}
 	baseModel := GetGeminiBaseModelName(model)
 	if geminiUsesThinkingLevel(baseModel) {
 		var level any // nil = 不指定等级（pro 不支持 medium）
