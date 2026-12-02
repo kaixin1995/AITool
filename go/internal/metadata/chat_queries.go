@@ -99,15 +99,16 @@ func (c *Cache) GetChatTargets(ctx context.Context, modelID string) ([]ChatTarge
 		if filterModel != "" && !strings.EqualFold(mp.ModelLibraryItemId, filterModel) {
 			continue
 		}
-		site, ok := sites[mp.SiteId]
+		siteKey := strings.ToLower(mp.SiteId)
+		site, ok := sites[siteKey]
 		if !ok {
 			continue
 		}
-		modelItem, ok := models[mp.ModelLibraryItemId]
+		modelItem, ok := models[strings.ToLower(mp.ModelLibraryItemId)]
 		if !ok {
 			continue
 		}
-		cands := resolveSiteKeyCandidates(site.ApiKey, keysBySite[site.Id])
+		cands := resolveSiteKeyCandidates(site.ApiKey, keysBySite[siteKey])
 		if len(cands) == 0 {
 			// 保留站点回退语义：即使站点 ApiKey 为空，部分托管站由 OAuth 租约填充，仍产出一个候选条目。
 			cands = []keyCandidate{{id: "", apiKey: site.ApiKey}}
@@ -115,12 +116,12 @@ func (c *Cache) GetChatTargets(ctx context.Context, modelID string) ([]ChatTarge
 		ms := derefS(site.ManagedSource)
 		chatEmul := ResolveClientEmulation(mp.ClientEmulation, modelItem.ClientEmulation, site.ClientEmulation, ms)
 		override := strings.TrimSpace(derefS(mp.OverrideReasoningEffort))
-		if override == "" {
+		if override == "" && modelItem.Id != "" {
 			override = modelItem.OverrideReasoningEffort
 		}
 		var compatRules string
 		if modelItem.CompatibilityProfileId != nil {
-			compatRules = profileRules[*modelItem.CompatibilityProfileId]
+			compatRules = profileRules[strings.ToLower(*modelItem.CompatibilityProfileId)]
 		}
 		extraJSON := MergeExtraHeaders(site.ExtraHeadersJson, &modelItem, mp)
 		proto := ResolveSiteProtocolType(site.SupportsOpenAi, site.SupportsAnthropic, site.SupportsResponses, site.ProtocolType)
@@ -156,8 +157,8 @@ func (c *Cache) GetChatTargets(ctx context.Context, modelID string) ([]ChatTarge
 					OverrideReasoningEffort: override,
 					CompatibilityRulesJson:  compatRules,
 					MaxConcurrency:          mp.MaxConcurrency,
-					GoogleProjectId:         googleProjectsBySite[site.Id],
-					AccountIdentity:         accountOwners[site.Id],
+					GoogleProjectId:         googleProjectsBySite[siteKey],
+					AccountIdentity:         accountOwners[siteKey],
 				},
 			})
 		}
@@ -206,7 +207,7 @@ func loadEnabledModelMap(ctx context.Context, r storage.DBTX) (map[string]domain
 	}
 	m := make(map[string]domain.ModelLibraryItem, len(rows))
 	for _, row := range rows {
-		m[row.Id] = row
+		m[strings.ToLower(row.Id)] = row
 	}
 	return m, nil
 }
@@ -226,7 +227,7 @@ func loadEnabledSiteMap(ctx context.Context, r storage.DBTX) (map[string]domain.
 	}
 	m := make(map[string]domain.Site, len(rows))
 	for _, row := range rows {
-		m[row.Id] = row
+		m[strings.ToLower(row.Id)] = row
 	}
 	return m, nil
 }
@@ -238,7 +239,8 @@ func loadEnabledKeysBySite(ctx context.Context, r storage.DBTX) (map[string][]do
 	}
 	m := make(map[string][]domain.SiteKey)
 	for _, row := range rows {
-		m[row.SiteId] = append(m[row.SiteId], row)
+		sk := strings.ToLower(row.SiteId)
+		m[sk] = append(m[sk], row)
 	}
 	return m, nil
 }
@@ -250,7 +252,7 @@ func loadProfileRuleMap(ctx context.Context, r storage.DBTX) (map[string]string,
 	}
 	m := make(map[string]string, len(rows))
 	for _, row := range rows {
-		m[row.Id] = row.RulesJson
+		m[strings.ToLower(row.Id)] = row.RulesJson
 	}
 	return m, nil
 }

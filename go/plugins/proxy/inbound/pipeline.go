@@ -412,8 +412,9 @@ func (p *pipeline) runSingleAttempt(
 				StatusCode:   http.StatusBadGateway,
 				ErrorMessage: "forward_credential_invalid: " + lerr.Error(),
 			}
+			convertedAttempt := !strings.EqualFold(req.ClientProtocol, actualProto)
 			p.recordUsage(ak, req, cand, actualProto, reqID, attemptIdx, hasMoreAfter, false, failRes)
-			p.notifyAttemptHooks(ctx, hc, enteredHooks, cand, actualProto, false, req.EnableStreaming, req.RawBody, req.IncomingHeaders, "", "", "application/json", failRes)
+			p.notifyAttemptHooks(ctx, hc, enteredHooks, cand, actualProto, convertedAttempt, req.EnableStreaming, req.RawBody, req.IncomingHeaders, "", "", "application/json", failRes)
 			return failRes, true, nil, "", "", 0
 		}
 		if lease != nil {
@@ -433,8 +434,9 @@ func (p *pipeline) runSingleAttempt(
 				StatusCode:   http.StatusBadGateway,
 				ErrorMessage: "egress policy failed: " + egErr.Error(),
 			}
+			convertedAttempt := !strings.EqualFold(req.ClientProtocol, actualProto)
 			p.recordUsage(ak, req, cand, actualProto, reqID, attemptIdx, hasMoreAfter, false, failRes)
-			p.notifyAttemptHooks(ctx, hc, enteredHooks, cand, actualProto, false, req.EnableStreaming, req.RawBody, req.IncomingHeaders, "", "", "application/json", failRes)
+			p.notifyAttemptHooks(ctx, hc, enteredHooks, cand, actualProto, convertedAttempt, req.EnableStreaming, req.RawBody, req.IncomingHeaders, "", "", "application/json", failRes)
 			if p.d.Policy != nil {
 				p.d.Policy.RecordFailure(ctx, cand, failRes.StatusCode, failRes.ErrorMessage, 0, rt.TieredRouteCooldownEnabled)
 			}

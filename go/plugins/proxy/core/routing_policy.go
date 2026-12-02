@@ -483,41 +483,43 @@ func (p *CandidatePolicy) queryKeyResetMap(ctx context.Context, misses []*metada
 func (p *CandidatePolicy) queryOAuthResetMap(ctx context.Context, misses []*metadata.RouteTarget, now time.Time) map[string]*time.Time {
 	out := map[string]*time.Time{}
 	siteIDs := map[string]struct{}{}
+	canonicalSiteID := map[string]string{}
 	for _, r := range misses {
 		if r.SiteId != "" {
-			siteIDs[r.SiteId] = struct{}{}
+			low := strings.ToLower(r.SiteId)
+			siteIDs[low] = struct{}{}
+			canonicalSiteID[low] = r.SiteId
 		}
 	}
 	if len(siteIDs) == 0 {
 		return out
 	}
 	ph, args := sqlInSet(siteIDs)
-	// Codex: PrimaryResetAt / SecondaryResetAt Unix 秒
-	if rows, err := p.Reader.QueryContext(ctx, `SELECT LinkedSiteId, PrimaryResetAt, SecondaryResetAt FROM CodexAccounts WHERE IsDeleted=0 AND LinkedSiteId IN (`+ph+`)`, args...); err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var sid string
-			var r1, r2 sql.NullInt64
-			if rows.Scan(&sid, &r1, &r2) == nil {
-				for _, r := range []sql.NullInt64{r1, r2} {
-					if r.Valid && r.Int64 > 0 {
-						t := time.Unix(r.Int64, 0).UTC()
-						if t.After(now) {
-							out[sid] = minTimePtr(out[sid], &t)
-						}
-					}
-				}
-			}
+	for _, spec := range []struct {
+		table      string
+		softDelete bool
+	}{
+		{"CodexAccounts", false},
+		{"GoogleAccounts", false},
+		{"KimiAccounts", true},
+		{"XaiAccounts", true},
+		{"DeviceOAuthAccounts", true},
+	} {
+		q := `SELECT LinkedSiteId, LastQuotaRawJson FROM ` + spec.table + ` WHERE LOWER(LinkedSiteId) IN (` + ph + `)`
+		if spec.softDelete {
+			q += ` AND IsDeleted=0`
 		}
-	}
-	for _, table := range []string{"GoogleAccounts", "KimiAccounts", "XaiAccounts", "DeviceOAuthAccounts"} {
-		if rows, err := p.Reader.QueryContext(ctx, `SELECT LinkedSiteId, LastQuotaRawJson FROM `+table+` WHERE IsDeleted=0 AND LinkedSiteId IN (`+ph+`)`, args...); err == nil {
+		if rows, err := p.Reader.QueryContext(ctx, q, args...); err == nil {
 			for rows.Next() {
 				var sid string
 				var raw sql.NullString
 				if rows.Scan(&sid, &raw) == nil && raw.Valid {
 					if t := extractEarliestFutureResetFromJSON(raw.String, now); t != nil {
-						out[sid] = minTimePtr(out[sid], t)
+						key := canonicalSiteID[strings.ToLower(sid)]
+						if key == "" {
+							key = sid
+						}
+						out[key] = minTimePtr(out[key], t)
 					}
 				}
 			}

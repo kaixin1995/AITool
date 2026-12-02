@@ -218,9 +218,9 @@ func (a *AdminAPI) getList(w http.ResponseWriter, r *http.Request) {
 	}
 	items := make([]summaryItem, 0, end-start)
 	for _, e := range entries[start:end] {
-		proto := e.UpstreamProtocolType
+		proto := e.ProtocolType
 		if proto == "" {
-			proto = e.ProtocolType
+			proto = e.UpstreamProtocolType
 		}
 		var sucA, failA, pendA int
 		for _, att := range e.Attempts {
@@ -280,9 +280,9 @@ func (a *AdminAPI) getDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	summarize := strings.EqualFold(r.URL.Query().Get("summarize"), "true")
-	proto := entry.UpstreamProtocolType
+	proto := entry.ProtocolType
 	if proto == "" {
-		proto = entry.ProtocolType
+		proto = entry.UpstreamProtocolType
 	}
 	reqBody := entry.RequestBody
 	respBody := entry.ResponseBody

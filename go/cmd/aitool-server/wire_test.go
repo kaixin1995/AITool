@@ -1436,12 +1436,30 @@ func TestOAuthManagementAndCrossProtocolMatrixEndToEnd(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	// Seed a Codex account so network-policies/batch has a real target.
-	codexAcctID := "55555555-0000-0000-0000-000000000001"
+	// Seed a managed Codex OAuth site + CodexAccount with UPPERCASE .NET GUIDs to verify real OAuth forwarding + Chat->Responses conversion!
+	codexManagedSiteID := "AAAA1111-0000-0000-0000-000000000099"
+	codexManagedSource := "Codex"
+	if err := storage.Insert(ctx, backend.Writer(), &domain.Site{
+		Id: codexManagedSiteID, Name: "CodexManagedSite", BaseUrl: sites[2].base,
+		EndpointPathMode: "standard-root", ApiKey: "sk-codex-token", ProtocolType: "Responses",
+		SupportsResponses: true, IsEnabled: true, ClientEmulation: "None",
+		ManagedSource: &codexManagedSource, CreatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := storage.Insert(ctx, backend.Writer(), &domain.ProxyRouteRule{
+		Id: "33333333-0000-0000-0000-000000000099", ExternalModelName: "codex-oauth-chat", UpstreamModelName: "m",
+		TargetKind: "Site", SiteId: codexManagedSiteID, SiteModelName: "m",
+		Priority: 1, IsEnabled: true, AvailabilityMode: "always", TimeRangesJson: "[]",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	codexAcctID := "55555555-ABCD-0000-0000-000000000001"
 	email := "c@test.local"
+	codexToken := "sk-codex-token"
 	if err := storage.Insert(ctx, backend.Writer(), &domain.CodexAccount{
-		Id: codexAcctID, DisplayName: "CodexTest", Email: &email, LinkedSiteId: sites[2].id,
-		IsEnabled: true, CreatedAt: now,
+		Id: codexAcctID, DisplayName: "CodexTest", Email: &email, LinkedSiteId: codexManagedSiteID,
+		AccessToken: &codexToken, IsEnabled: true, CreatedAt: now,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -1569,6 +1587,9 @@ func TestOAuthManagementAndCrossProtocolMatrixEndToEnd(t *testing.T) {
 		{"Resp->Gem stream", "/v1/responses", `{"model":"to-gem","stream":true,"input":"hi"}`, "from-gem"},
 		// Protocol conversion error on priority-1 Antigravity target (unsupported stop) cleanly falls back to priority-2 OpenAI target!
 		{"Antigravity stop fallback", "/v1/chat/completions", `{"model":"anti-fallback","stop":["END"],"messages":[{"role":"user","content":"hi"}]}`, "from-oai-sync"},
+		// Managed Codex OAuth site with uppercase .NET GUIDs: OpenAI Chat -> Codex Responses sync + stream!
+		{"Codex OAuth Chat->Resp sync", "/v1/chat/completions", `{"model":"codex-oauth-chat","messages":[{"role":"user","content":"hi"}]}`, "from-resp-sync"},
+		{"Codex OAuth Chat->Resp stream", "/v1/chat/completions", `{"model":"codex-oauth-chat","stream":true,"messages":[{"role":"user","content":"hi"}]}`, "from-resp"},
 	}
 	for _, tc := range matrixCases {
 		c, b := doReq(http.MethodPost, tc.path, tc.body, authHdr)

@@ -280,22 +280,23 @@ func (s *ProbeService) buildCandidate(ctx context.Context, site domain.Site, mod
 func lookupManagedIdentity(ctx context.Context, r *sql.DB, siteID, managedSource string) (*netpolicy.AccountIdentity, string) {
 	low := strings.ToLower(strings.TrimSpace(managedSource))
 	type tableSpec struct {
-		table   string
-		provKey string
-		hasProj bool
+		table      string
+		provKey    string
+		hasProj    bool
+		softDelete bool
 	}
 	var spec tableSpec
 	switch {
 	case strings.Contains(low, "codex"):
-		spec = tableSpec{"CodexAccounts", domain.ProviderCodex, false}
+		spec = tableSpec{"CodexAccounts", domain.ProviderCodex, false, false}
 	case strings.Contains(low, "google"):
-		spec = tableSpec{"GoogleAccounts", domain.ProviderGoogle, true}
+		spec = tableSpec{"GoogleAccounts", domain.ProviderGoogle, true, false}
 	case strings.Contains(low, "kimi"):
-		spec = tableSpec{"KimiAccounts", domain.ProviderKimi, false}
+		spec = tableSpec{"KimiAccounts", domain.ProviderKimi, false, true}
 	case strings.Contains(low, "xai"):
-		spec = tableSpec{"XaiAccounts", domain.ProviderXai, false}
+		spec = tableSpec{"XaiAccounts", domain.ProviderXai, false, true}
 	case strings.Contains(low, "device"):
-		spec = tableSpec{"DeviceOAuthAccounts", domain.ProviderDeviceOAuth, false}
+		spec = tableSpec{"DeviceOAuthAccounts", domain.ProviderDeviceOAuth, false, true}
 	default:
 		return nil, ""
 	}
@@ -303,7 +304,10 @@ func lookupManagedIdentity(ctx context.Context, r *sql.DB, siteID, managedSource
 	if spec.hasProj {
 		cols = "Id, ProjectId"
 	}
-	where := "LinkedSiteId = ? AND IsDeleted = 0"
+	where := "LinkedSiteId = ? COLLATE NOCASE"
+	if spec.softDelete {
+		where += " AND IsDeleted = 0"
+	}
 	if spec.hasProj {
 		var id string
 		var proj sql.NullString

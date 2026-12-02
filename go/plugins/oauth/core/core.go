@@ -235,38 +235,38 @@ const emptyGUID = "00000000-0000-0000-0000-000000000000"
 const credentialSnapshotQuery = `
 	SELECT s.ManagedSource, s.BaseUrl, d.VendorKey AS DeviceVendorKey,
 		CASE ?
-			WHEN 'codex' THEN (SELECT c.AccessToken FROM CodexAccounts c WHERE c.Id=? AND c.LinkedSiteId=s.Id)
-			WHEN 'google' THEN (SELECT g.AccessToken FROM GoogleAccounts g WHERE g.Id=? AND g.LinkedSiteId=s.Id)
-			WHEN 'kimi' THEN (SELECT k.AccessToken FROM KimiAccounts k WHERE k.Id=? AND k.LinkedSiteId=s.Id)
-			WHEN 'xai' THEN (SELECT x.AccessToken FROM XaiAccounts x WHERE x.Id=? AND x.LinkedSiteId=s.Id)
+			WHEN 'codex' THEN (SELECT c.AccessToken FROM CodexAccounts c WHERE c.Id=? COLLATE NOCASE AND c.LinkedSiteId=s.Id COLLATE NOCASE)
+			WHEN 'google' THEN (SELECT g.AccessToken FROM GoogleAccounts g WHERE g.Id=? COLLATE NOCASE AND g.LinkedSiteId=s.Id COLLATE NOCASE)
+			WHEN 'kimi' THEN (SELECT k.AccessToken FROM KimiAccounts k WHERE k.Id=? COLLATE NOCASE AND k.LinkedSiteId=s.Id COLLATE NOCASE)
+			WHEN 'xai' THEN (SELECT x.AccessToken FROM XaiAccounts x WHERE x.Id=? COLLATE NOCASE AND x.LinkedSiteId=s.Id COLLATE NOCASE)
 			WHEN 'device-oauth' THEN d.AccessToken END AS AccessToken,
 		CASE ?
-			WHEN 'codex' THEN (SELECT c.RefreshToken FROM CodexAccounts c WHERE c.Id=?)
-			WHEN 'google' THEN (SELECT g.RefreshToken FROM GoogleAccounts g WHERE g.Id=?)
-			WHEN 'kimi' THEN (SELECT k.RefreshToken FROM KimiAccounts k WHERE k.Id=?)
-			WHEN 'xai' THEN (SELECT x.RefreshToken FROM XaiAccounts x WHERE x.Id=?)
+			WHEN 'codex' THEN (SELECT c.RefreshToken FROM CodexAccounts c WHERE c.Id=? COLLATE NOCASE)
+			WHEN 'google' THEN (SELECT g.RefreshToken FROM GoogleAccounts g WHERE g.Id=? COLLATE NOCASE)
+			WHEN 'kimi' THEN (SELECT k.RefreshToken FROM KimiAccounts k WHERE k.Id=? COLLATE NOCASE)
+			WHEN 'xai' THEN (SELECT x.RefreshToken FROM XaiAccounts x WHERE x.Id=? COLLATE NOCASE)
 			WHEN 'device-oauth' THEN d.RefreshToken END AS RefreshToken,
 		CASE ?
-			WHEN 'codex' THEN (SELECT c.LastRefreshAt FROM CodexAccounts c WHERE c.Id=?)
-			WHEN 'google' THEN (SELECT g.LastRefreshAt FROM GoogleAccounts g WHERE g.Id=?)
-			WHEN 'kimi' THEN (SELECT k.LastRefreshAt FROM KimiAccounts k WHERE k.Id=?)
-			WHEN 'xai' THEN (SELECT x.LastRefreshAt FROM XaiAccounts x WHERE x.Id=?)
+			WHEN 'codex' THEN (SELECT c.LastRefreshAt FROM CodexAccounts c WHERE c.Id=? COLLATE NOCASE)
+			WHEN 'google' THEN (SELECT g.LastRefreshAt FROM GoogleAccounts g WHERE g.Id=? COLLATE NOCASE)
+			WHEN 'kimi' THEN (SELECT k.LastRefreshAt FROM KimiAccounts k WHERE k.Id=? COLLATE NOCASE)
+			WHEN 'xai' THEN (SELECT x.LastRefreshAt FROM XaiAccounts x WHERE x.Id=? COLLATE NOCASE)
 			WHEN 'device-oauth' THEN d.LastRefreshAt END AS LastRefreshAt,
-		(SELECT COUNT(*) FROM CodexAccounts c WHERE c.LinkedSiteId=s.Id) +
-		(SELECT COUNT(*) FROM GoogleAccounts g WHERE g.LinkedSiteId=s.Id) +
-		(SELECT COUNT(*) FROM KimiAccounts k WHERE k.LinkedSiteId=s.Id AND k.IsDeleted=0) +
-		(SELECT COUNT(*) FROM XaiAccounts x WHERE x.LinkedSiteId=s.Id AND x.IsDeleted=0) +
-		(SELECT COUNT(*) FROM DeviceOAuthAccounts o WHERE o.LinkedSiteId=s.Id AND o.IsDeleted=0) AS OwnerCount,
+		(SELECT COUNT(*) FROM CodexAccounts c WHERE c.LinkedSiteId=s.Id COLLATE NOCASE) +
+		(SELECT COUNT(*) FROM GoogleAccounts g WHERE g.LinkedSiteId=s.Id COLLATE NOCASE) +
+		(SELECT COUNT(*) FROM KimiAccounts k WHERE k.LinkedSiteId=s.Id COLLATE NOCASE AND k.IsDeleted=0) +
+		(SELECT COUNT(*) FROM XaiAccounts x WHERE x.LinkedSiteId=s.Id COLLATE NOCASE AND x.IsDeleted=0) +
+		(SELECT COUNT(*) FROM DeviceOAuthAccounts o WHERE o.LinkedSiteId=s.Id COLLATE NOCASE AND o.IsDeleted=0) AS OwnerCount,
 		CASE ?
-			WHEN 'codex' THEN (SELECT COUNT(*) FROM CodexAccounts c WHERE c.LinkedSiteId=s.Id AND c.Id=?)
-			WHEN 'google' THEN (SELECT COUNT(*) FROM GoogleAccounts g WHERE g.LinkedSiteId=s.Id AND g.Id=?)
-			WHEN 'kimi' THEN (SELECT COUNT(*) FROM KimiAccounts k WHERE k.LinkedSiteId=s.Id AND k.Id=? AND k.IsDeleted=0)
-			WHEN 'xai' THEN (SELECT COUNT(*) FROM XaiAccounts x WHERE x.LinkedSiteId=s.Id AND x.Id=? AND x.IsDeleted=0)
-			WHEN 'device-oauth' THEN (SELECT COUNT(*) FROM DeviceOAuthAccounts o WHERE o.LinkedSiteId=s.Id AND o.Id=? AND o.IsDeleted=0)
+			WHEN 'codex' THEN (SELECT COUNT(*) FROM CodexAccounts c WHERE c.LinkedSiteId=s.Id COLLATE NOCASE AND c.Id=? COLLATE NOCASE)
+			WHEN 'google' THEN (SELECT COUNT(*) FROM GoogleAccounts g WHERE g.LinkedSiteId=s.Id COLLATE NOCASE AND g.Id=? COLLATE NOCASE)
+			WHEN 'kimi' THEN (SELECT COUNT(*) FROM KimiAccounts k WHERE k.LinkedSiteId=s.Id COLLATE NOCASE AND k.Id=? COLLATE NOCASE AND k.IsDeleted=0)
+			WHEN 'xai' THEN (SELECT COUNT(*) FROM XaiAccounts x WHERE x.LinkedSiteId=s.Id COLLATE NOCASE AND x.Id=? COLLATE NOCASE AND x.IsDeleted=0)
+			WHEN 'device-oauth' THEN (SELECT COUNT(*) FROM DeviceOAuthAccounts o WHERE o.LinkedSiteId=s.Id COLLATE NOCASE AND o.Id=? COLLATE NOCASE AND o.IsDeleted=0)
 			ELSE 0 END AS ExpectedCount
 	FROM Sites s
-	LEFT JOIN DeviceOAuthAccounts d ON d.LinkedSiteId=s.Id AND d.Id=? AND d.IsDeleted=0
-	WHERE s.Id=?`
+	LEFT JOIN DeviceOAuthAccounts d ON d.LinkedSiteId=s.Id COLLATE NOCASE AND d.Id=? COLLATE NOCASE AND d.IsDeleted=0
+	WHERE s.Id=? COLLATE NOCASE`
 
 func credentialSnapshotArgs(provider, accountID, siteID string) []any {
 	args := make([]any, 0, 23)
@@ -288,7 +288,7 @@ func (r *Resolver) Resolve(ctx context.Context, input ForwardRequestInput) (*Cre
 		return &CredentialLease{APIKey: input.TargetAPIKey}, nil
 	}
 	var managedSource, siteBaseURL sql.NullString
-	err := r.Reader.QueryRowContext(ctx, "SELECT ManagedSource, BaseUrl FROM Sites WHERE Id=?", input.SiteID).
+	err := r.Reader.QueryRowContext(ctx, "SELECT ManagedSource, BaseUrl FROM Sites WHERE Id=? COLLATE NOCASE", input.SiteID).
 		Scan(&managedSource, &siteBaseURL)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -405,7 +405,7 @@ func (s *InvalidationService) Invalidate(ctx context.Context, sentToken string, 
 		accessTokenArg = snapshot.AccessToken
 	}
 	command := fmt.Sprintf(`UPDATE %s SET RequiresReauth=1, IsEnabled=0
-		WHERE Id=? AND LinkedSiteId=? AND AccessToken IS ? AND RefreshToken IS ? AND LastRefreshAt IS ?%s`,
+		WHERE Id=? COLLATE NOCASE AND LinkedSiteId=? COLLATE NOCASE AND AccessToken IS ? AND RefreshToken IS ? AND LastRefreshAt IS ?%s`,
 		table, liveClause)
 	res, uerr := conn.ExecContext(ctx, command,
 		snapshot.AccountID, snapshot.SiteID, accessTokenArg,
@@ -415,7 +415,7 @@ func (s *InvalidationService) Invalidate(ctx context.Context, sentToken string, 
 	}
 	changed, _ := res.RowsAffected()
 	if changed != 0 {
-		if _, serr := conn.ExecContext(ctx, "UPDATE Sites SET IsEnabled=0 WHERE Id=?", snapshot.SiteID); serr != nil {
+		if _, serr := conn.ExecContext(ctx, "UPDATE Sites SET IsEnabled=0 WHERE Id=? COLLATE NOCASE", snapshot.SiteID); serr != nil {
 			return serr
 		}
 	}

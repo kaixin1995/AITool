@@ -330,13 +330,13 @@ func (c *Cache) expandAll(ctx context.Context) (map[string][]*RouteTarget, map[s
 
 	siteById := make(map[string]domain.Site, len(sites))
 	for _, s := range sites {
-		siteById[s.Id] = s
+		siteById[strings.ToLower(s.Id)] = s
 	}
 	entryById := make(map[string]domain.ProxyRouteEntry, len(entries))
 	entryByName := make(map[string]domain.ProxyRouteEntry, len(entries))
 	disabledEntries := map[string]bool{}
 	for _, e := range entries {
-		entryById[e.Id] = e
+		entryById[strings.ToLower(e.Id)] = e
 		entryByName[e.EntryName] = e
 		if e.IsDisabled {
 			disabledEntries[e.EntryName] = true
@@ -344,11 +344,12 @@ func (c *Cache) expandAll(ctx context.Context) (map[string][]*RouteTarget, map[s
 	}
 	keysBySite := map[string][]domain.SiteKey{}
 	for _, k := range siteKeys {
-		keysBySite[k.SiteId] = append(keysBySite[k.SiteId], k)
+		sk := strings.ToLower(k.SiteId)
+		keysBySite[sk] = append(keysBySite[sk], k)
 	}
 	modelById := make(map[string]domain.ModelLibraryItem, len(models))
 	for _, m := range models {
-		modelById[m.Id] = m
+		modelById[strings.ToLower(m.Id)] = m
 	}
 	profileRules := map[string]string{}
 	{
@@ -357,15 +358,17 @@ func (c *Cache) expandAll(ctx context.Context) (map[string][]*RouteTarget, map[s
 			return nil, nil, nil, err
 		}
 		for i := range profiles {
-			profileRules[profiles[i].Id] = profiles[i].RulesJson
+			profileRules[strings.ToLower(profiles[i].Id)] = profiles[i].RulesJson
 		}
 	}
 	mappingBySiteRemote := map[string]domain.SiteModelMapping{}
 	mappingBySiteModel := map[string]domain.SiteModelMapping{}
 	limits := map[string]int{}
 	for _, m := range mappings {
-		mappingBySiteRemote[m.SiteId+"|"+m.RemoteModelName] = m
-		mappingBySiteModel[m.SiteId+"|"+m.ModelLibraryItemId] = m
+		msid := strings.ToLower(m.SiteId)
+		mmid := strings.ToLower(m.ModelLibraryItemId)
+		mappingBySiteRemote[msid+"|"+m.RemoteModelName] = m
+		mappingBySiteModel[msid+"|"+mmid] = m
 		if m.MaxConcurrency > 0 {
 			limits[m.SiteId+"|"+m.RemoteModelName] = m.MaxConcurrency
 		}
@@ -375,23 +378,25 @@ func (c *Cache) expandAll(ctx context.Context) (map[string][]*RouteTarget, map[s
 	// ---- 阶段一：物理叶（仅 Site 直连规则；多 Key 展开）----
 	expanded := make([]*RouteTarget, 0, 64)
 	for _, r := range routes {
-		site, ok := siteById[r.SiteId]
+		rsid := strings.ToLower(r.SiteId)
+		site, ok := siteById[rsid]
 		if !ok || !site.IsEnabled {
 			continue
 		}
-		mapping := mappingBySiteRemote[r.SiteId+"|"+r.SiteModelName]
+		siteKey := strings.ToLower(site.Id)
+		mapping := mappingBySiteRemote[siteKey+"|"+r.SiteModelName]
 		var modelItem *domain.ModelLibraryItem
 		if mapping.Id == "" {
 			// 经映射模型维度反查（SiteId + ModelLibraryItemId）
 			for _, m := range mappings {
-				if m.SiteId == r.SiteId && m.RemoteModelName == r.SiteModelName {
-					if mi, ok2 := modelById[m.ModelLibraryItemId]; ok2 {
+				if strings.EqualFold(m.SiteId, r.SiteId) && m.RemoteModelName == r.SiteModelName {
+					if mi, ok2 := modelById[strings.ToLower(m.ModelLibraryItemId)]; ok2 {
 						modelItem = &mi
 					}
 					break
 				}
 			}
-		} else if mi, ok2 := modelById[mapping.ModelLibraryItemId]; ok2 {
+		} else if mi, ok2 := modelById[strings.ToLower(mapping.ModelLibraryItemId)]; ok2 {
 			modelItem = &mi
 		}
 		clientEmulation := ResolveClientEmulation(mapping.ClientEmulation, emulationOf(modelItem), site.ClientEmulation, derefS(site.ManagedSource))
@@ -401,9 +406,9 @@ func (c *Cache) expandAll(ctx context.Context) (map[string][]*RouteTarget, map[s
 		}
 		var compatRules string
 		if modelItem != nil && modelItem.CompatibilityProfileId != nil {
-			compatRules = profileRules[*modelItem.CompatibilityProfileId]
+			compatRules = profileRules[strings.ToLower(*modelItem.CompatibilityProfileId)]
 		}
-		for _, cand := range resolveSiteKeyCandidates(site.ApiKey, keysBySite[site.Id]) {
+		for _, cand := range resolveSiteKeyCandidates(site.ApiKey, keysBySite[siteKey]) {
 			egress := selectEgress(mapping.EgressProxyUrl, cand.EgressProxyUrl, site.EgressProxyUrl)
 			expanded = append(expanded, &RouteTarget{
 				RouteId: r.Id, SiteId: site.Id, SiteKeyId: cand.id, ApiKey: cand.apiKey,
@@ -425,8 +430,8 @@ func (c *Cache) expandAll(ctx context.Context) (map[string][]*RouteTarget, map[s
 				AvailabilityMode:        NormalizeAvailabilityMode(r.AvailabilityMode),
 				TimeRangesJson:          NormalizeTimeRangesJson(r.AvailabilityMode, r.TimeRangesJson),
 				MaxConcurrency:          mapping.MaxConcurrency,
-				GoogleProjectId:         googleProjectsBySite[site.Id],
-				AccountIdentity:         accountOwners[site.Id],
+				GoogleProjectId:         googleProjectsBySite[siteKey],
+				AccountIdentity:         accountOwners[siteKey],
 			})
 		}
 	}
@@ -639,38 +644,47 @@ func loadSiteAccountMetadata(ctx context.Context, reader *sql.DB) (googleProject
 	if reader == nil {
 		return googleProjects, owners
 	}
-	if rows, err := reader.QueryContext(ctx, `SELECT Id, LinkedSiteId, ProjectId FROM GoogleAccounts WHERE IsDeleted=0`); err == nil {
+	// 注意：GoogleAccounts 与 CodexAccounts 无 IsDeleted 列（硬删），Kimi/Xai/DeviceOAuth 有 IsDeleted 软删列。
+	// 所有 map 键统一转小写以兼容 .NET 大写/混写 GUID。
+	if rows, err := reader.QueryContext(ctx, `SELECT Id, LinkedSiteId, ProjectId FROM GoogleAccounts`); err == nil {
 		defer rows.Close()
 		for rows.Next() {
 			var id, siteID string
 			var proj sql.NullString
 			if rows.Scan(&id, &siteID, &proj) == nil && siteID != "" {
+				sk := strings.ToLower(siteID)
 				if proj.Valid && strings.TrimSpace(proj.String) != "" {
-					googleProjects[siteID] = strings.TrimSpace(proj.String)
+					googleProjects[sk] = strings.TrimSpace(proj.String)
 				}
 				idCopy := &netpolicy.AccountIdentity{ProviderKey: "google", AccountID: id}
-				owners[siteID] = idCopy
+				owners[sk] = idCopy
 			}
 		}
 	}
 	for _, spec := range []struct {
-		table    string
-		provider string
+		table      string
+		provider   string
+		softDelete bool
 	}{
-		{"CodexAccounts", "codex"},
-		{"KimiAccounts", "kimi"},
-		{"XaiAccounts", "xai"},
-		{"DeviceOAuthAccounts", "device-oauth"},
+		{"CodexAccounts", "codex", false},
+		{"KimiAccounts", "kimi", true},
+		{"XaiAccounts", "xai", true},
+		{"DeviceOAuthAccounts", "device-oauth", true},
 	} {
-		rows, err := reader.QueryContext(ctx, `SELECT Id, LinkedSiteId FROM `+spec.table+` WHERE IsDeleted=0`)
+		q := `SELECT Id, LinkedSiteId FROM ` + spec.table
+		if spec.softDelete {
+			q += ` WHERE IsDeleted=0`
+		}
+		rows, err := reader.QueryContext(ctx, q)
 		if err != nil {
 			continue
 		}
 		for rows.Next() {
 			var id, siteID string
 			if rows.Scan(&id, &siteID) == nil && siteID != "" {
-				if _, exists := owners[siteID]; !exists {
-					owners[siteID] = &netpolicy.AccountIdentity{ProviderKey: spec.provider, AccountID: id}
+				sk := strings.ToLower(siteID)
+				if _, exists := owners[sk]; !exists {
+					owners[sk] = &netpolicy.AccountIdentity{ProviderKey: spec.provider, AccountID: id}
 				}
 			}
 		}

@@ -212,7 +212,7 @@ func (s *PolicyStore) setInTx(ctx context.Context, conn sqlExecer, account Accou
 			return AccountNetworkPolicyState{}, err
 		}
 	} else {
-		if _, err := conn.ExecContext(ctx, "UPDATE AccountNetworkPolicies SET Mode=?, ProxyProfileId=?, Revision=?, CreatedAtUtcTicks=?, UpdatedAtUtcTicks=? WHERE ProviderKey=? AND AccountId=?",
+		if _, err := conn.ExecContext(ctx, "UPDATE AccountNetworkPolicies SET Mode=?, ProxyProfileId=?, Revision=?, CreatedAtUtcTicks=?, UpdatedAtUtcTicks=? WHERE ProviderKey=? AND AccountId=? COLLATE NOCASE",
 			selection.Mode, selection.ProxyProfileID, revision, createdAt, now, account.ProviderKey, account.AccountID); err != nil {
 			return AccountNetworkPolicyState{}, err
 		}
@@ -237,7 +237,7 @@ func (s *PolicyStore) deleteInTx(ctx context.Context, conn sqlExecer, account Ac
 	if err := requireRevision(previous, expectedRevision); err != nil {
 		return err
 	}
-	_, err = conn.ExecContext(ctx, "DELETE FROM AccountNetworkPolicies WHERE ProviderKey=? AND AccountId=?", account.ProviderKey, account.AccountID)
+	_, err = conn.ExecContext(ctx, "DELETE FROM AccountNetworkPolicies WHERE ProviderKey=? AND AccountId=? COLLATE NOCASE", account.ProviderKey, account.AccountID)
 	return err
 }
 
@@ -365,8 +365,8 @@ func (s *PolicyStore) readAccountPolicy(ctx context.Context, db *sql.DB, account
 		       COALESCE(p.CreatedAtUtcTicks, 0) AS CreatedAtUtcTicks,
 		       COALESCE(p.UpdatedAtUtcTicks, 0) AS UpdatedAtUtcTicks
 		FROM %s a
-		LEFT JOIN AccountNetworkPolicies p ON p.AccountId=a.Id AND p.ProviderKey=?
-		WHERE a.Id=? AND %s`, at.table, at.live)
+		LEFT JOIN AccountNetworkPolicies p ON p.AccountId=a.Id COLLATE NOCASE AND p.ProviderKey=?
+		WHERE a.Id=? COLLATE NOCASE AND %s`, at.table, at.live)
 	rows, err := db.QueryContext(ctx, query, account.ProviderKey, account.AccountID)
 	if err != nil {
 		return nil, err
@@ -444,11 +444,11 @@ func (s *PolicyStore) GetLinkedSiteOwners(ctx context.Context, linkedSiteIDs []s
 			placeholders := strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")
 			args := make([]any, len(chunk))
 			for i, id := range chunk {
-				args[i] = id
+				args[i] = strings.ToLower(id)
 			}
-			query := fmt.Sprintf("SELECT Id, %s FROM %s WHERE %s IN (%s)", col, at.table, col, placeholders)
+			query := fmt.Sprintf("SELECT a.Id, a.%s FROM %s a WHERE LOWER(a.%s) IN (%s)", col, at.table, col, placeholders)
 			if at.live != "1=1" {
-				query = fmt.Sprintf("SELECT Id, %s FROM %s WHERE %s AND %s IN (%s)", col, at.table, at.live, col, placeholders)
+				query = fmt.Sprintf("SELECT a.Id, a.%s FROM %s a WHERE %s AND LOWER(a.%s) IN (%s)", col, at.table, at.live, col, placeholders)
 			}
 			rows, err := s.Reader.QueryContext(ctx, query, args...)
 			if err != nil {
@@ -507,7 +507,7 @@ func findPolicy(ctx context.Context, conn sqlExecer, account AccountIdentity) (*
 	var proxyProfileID, revision sql.NullString
 	var ticks int64
 	err := conn.QueryRowContext(ctx,
-		"SELECT Mode, ProxyProfileId, Revision, UpdatedAtUtcTicks FROM AccountNetworkPolicies WHERE ProviderKey=? AND AccountId=?",
+		"SELECT Mode, ProxyProfileId, Revision, UpdatedAtUtcTicks FROM AccountNetworkPolicies WHERE ProviderKey=? AND AccountId=? COLLATE NOCASE",
 		account.ProviderKey, account.AccountID).Scan(&mode, &proxyProfileID, &revision, &ticks)
 	if err != nil {
 		if err == sql.ErrNoRows {
@@ -532,7 +532,7 @@ func requireAccount(ctx context.Context, conn sqlExecer, account AccountIdentity
 	if !ok {
 		return policyErr("account_not_found", "The account does not exist.")
 	}
-	query := fmt.Sprintf("SELECT 1 FROM %s a WHERE a.Id=? AND %s LIMIT 1", at.table, at.live)
+	query := fmt.Sprintf("SELECT 1 FROM %s a WHERE a.Id=? COLLATE NOCASE AND %s LIMIT 1", at.table, at.live)
 	var one int
 	err := conn.QueryRowContext(ctx, query, account.AccountID).Scan(&one)
 	if err != nil {
