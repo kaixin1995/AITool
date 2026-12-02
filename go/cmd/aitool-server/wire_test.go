@@ -1316,3 +1316,282 @@ func TestDeveloperInvocationsAllNineTabsEndToEnd(t *testing.T) {
 		}
 	}
 }
+
+func TestOAuthManagementAndCrossProtocolMatrixEndToEnd(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	dbPath := filepath.Join(tmp, "aitool-oauth-proto.db")
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		bodyStr := string(raw)
+		switch {
+		case r.URL.Path == "/v1/chat/completions":
+			if strings.Contains(bodyStr, `"stream":true`) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, "data: {\"id\":\"chat_1\",\"object\":\"chat.completion.chunk\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"from-oai\"}}]}\n\n")
+				_, _ = io.WriteString(w, "data: {\"id\":\"chat_1\",\"object\":\"chat.completion.chunk\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":4}}\n\n")
+				_, _ = io.WriteString(w, "data: [DONE]\n\n")
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"id":"chat_sync","object":"chat.completion","model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"from-oai-sync"},"finish_reason":"stop"}],"usage":{"prompt_tokens":12,"completion_tokens":4}}`)
+		case r.URL.Path == "/v1/messages":
+			if r.Header.Get("anthropic-version") == "" {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = io.WriteString(w, `{"error":{"message":"missing anthropic-version"}}`)
+				return
+			}
+			if strings.Contains(bodyStr, `"stream":true`) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"model\":\"m\",\"usage\":{\"input_tokens\":10,\"output_tokens\":1}}}\n\n")
+				_, _ = io.WriteString(w, "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n")
+				_, _ = io.WriteString(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"from-anth\"}}\n\n")
+				_, _ = io.WriteString(w, "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n")
+				_, _ = io.WriteString(w, "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":5}}\n\n")
+				_, _ = io.WriteString(w, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"id":"msg_sync","type":"message","role":"assistant","model":"m","content":[{"type":"text","text":"from-anth-sync"}],"stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":5}}`)
+		case r.URL.Path == "/v1/responses":
+			if strings.Contains(bodyStr, `"stream":true`) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\",\"status\":\"in_progress\"}}\n\n")
+				_, _ = io.WriteString(w, "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"content_index\":0,\"delta\":\"from-resp\"}\n\n")
+				_, _ = io.WriteString(w, "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"from-resp\"}]}],\"usage\":{\"input_tokens\":15,\"output_tokens\":6}}}\n\n")
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"id":"resp_sync","object":"response","status":"completed","error":null,"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"from-resp-sync"}]}],"usage":{"input_tokens":15,"output_tokens":6}}`)
+		case strings.Contains(r.URL.Path, "streamGenerateContent"):
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, "data: {\"response\":{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"from-gem\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":20,\"cachedContentTokenCount\":5,\"candidatesTokenCount\":4,\"thoughtsTokenCount\":2}}}\n\n")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer up.Close()
+
+	backend, err := sqlite.Open(dbPath, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer backend.Close()
+	if err := backend.InitializeDatabase(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := backend.Writer().ExecContext(ctx,
+		`UPDATE SystemRuntimeSettings SET CodexFeaturesEnabled=1, CodexInspectionEnabled=1, DeveloperFeaturesEnabled=1, DeveloperProxyProfilesEnabled=1 WHERE Id=1`); err != nil {
+		t.Fatal(err)
+	}
+
+	now := domain.NowDbTime()
+	rawKey := "sk-matrix-e2e-key"
+	sum := sha256.Sum256([]byte(rawKey))
+	keyHash := strings.ToUpper(hex.EncodeToString(sum[:]))
+
+	sites := []struct {
+		id, name, proto, base, routeName string
+		priority                         int
+	}{
+		{"22222222-0000-0000-0000-000000000001", "SiteOAI", "OpenAI", up.URL, "to-oai", 1},
+		{"22222222-0000-0000-0000-000000000002", "SiteAnth", "Anthropic", up.URL, "to-anth", 1},
+		{"22222222-0000-0000-0000-000000000003", "SiteResp", "Responses", up.URL, "to-resp", 1},
+		{"22222222-0000-0000-0000-000000000004", "SiteGem", "Gemini", up.URL, "to-gem", 1},
+		// Antigravity primary site fails PrepareRequestBodyE on unsupported `stop`, falling back to priority 2 OpenAI site.
+		{"22222222-0000-0000-0000-000000000005", "SiteAnti", "Gemini", "https://daily-cloudcode-pa.googleapis.com", "anti-fallback", 1},
+	}
+	for i, s := range sites {
+		siteRec := &domain.Site{
+			Id: s.id, Name: s.name, BaseUrl: s.base, EndpointPathMode: "standard-root",
+			ApiKey: "sk-up", ProtocolType: s.proto,
+			SupportsOpenAi: s.proto == "OpenAI", SupportsAnthropic: s.proto == "Anthropic",
+			SupportsResponses: s.proto == "Responses",
+			IsEnabled: true, ClientEmulation: "default", CreatedAt: now,
+		}
+		if err := storage.Insert(ctx, backend.Writer(), siteRec); err != nil {
+			t.Fatal(err)
+		}
+		ruleID := fmt.Sprintf("33333333-0000-0000-0000-00000000000%d", i+1)
+		if err := storage.Insert(ctx, backend.Writer(), &domain.ProxyRouteRule{
+			Id: ruleID, ExternalModelName: s.routeName, UpstreamModelName: "m",
+			TargetKind: "Site", SiteId: s.id, SiteModelName: "m",
+			Priority: s.priority, IsEnabled: true, AvailabilityMode: "always", TimeRangesJson: "[]",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := storage.Insert(ctx, backend.Writer(), &domain.ProxyRouteRule{
+		Id: "33333333-0000-0000-0000-000000000009", ExternalModelName: "anti-fallback", UpstreamModelName: "m",
+		TargetKind: "Site", SiteId: sites[0].id, SiteModelName: "m",
+		Priority: 2, IsEnabled: true, AvailabilityMode: "always", TimeRangesJson: "[]",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := storage.Insert(ctx, backend.Writer(), &domain.ProxyAccessKey{
+		Id: "44444444-0000-0000-0000-000000000001", KeyName: "MatrixKey",
+		AccessKeyHash: keyHash, MaskedValue: "sk-ma...ey", IsEnabled: true, AllowedRouteNames: "[]",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Seed a Codex account so network-policies/batch has a real target.
+	codexAcctID := "55555555-0000-0000-0000-000000000001"
+	email := "c@test.local"
+	if err := storage.Insert(ctx, backend.Writer(), &domain.CodexAccount{
+		Id: codexAcctID, DisplayName: "CodexTest", Email: &email, LinkedSiteId: sites[2].id,
+		IsEnabled: true, CreatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	localAuth := crypto.NewLocalAuthSettings(filepath.Join(tmp, ".aitool-auth.json"))
+	signingKey, err := localAuth.ResolveSigningKey("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	jwtSvc, err := crypto.NewJWTService(crypto.JWTOptions{Issuer: "AITool", Audience: "AIToolAdmin", SigningKey: signingKey, AccessTokenMinutes: 60, RefreshTokenDays: 7}, backend.Writer())
+	if err != nil {
+		t.Fatal(err)
+	}
+	authP := &auth.Plugin{Auth: localAuth, Limiter: crypto.NewLoginRateLimitService(), JWT: jwtSvc, Reader: backend.Reader()}
+
+	k := kernel.New(kernel.Options{Logger: logger, Guard: func(next http.Handler) http.Handler { return next }})
+	defer k.Shutdown(ctx)
+	if err := k.AttachStateStore(ctx, kernel.NewSQLitePluginStateStore(backend.Writer(), backend.Reader())); err != nil {
+		t.Fatal(err)
+	}
+	if err := k.Register(authP); err != nil {
+		t.Fatal(err)
+	}
+	if err := k.Register(sqlite.NewStoragePlugin(backend)); err != nil {
+		t.Fatal(err)
+	}
+
+	metaCache := metadata.NewCache(backend.Reader(), logger)
+	pricingSvc := pricing.NewDefault(tmp, logger)
+	pricingSvc.SetEmbeddedTemplate(pricing.DefaultTemplate)
+	vendorSvc := vendorcatalog.NewDefault(tmp)
+	vendorSvc.SetEmbeddedTemplate(vendorcatalog.DefaultTemplate)
+	circuits := coreproxy.NewCircuitStore(0, 0)
+	limiter := coreproxy.NewConcurrencyLimiter()
+	forwarder := coreproxy.NewForwarder()
+	telemetry := coreproxy.NewUsageLogWriter(backend.Writer(), logger)
+	defer telemetry.Close()
+
+	afterActivate, err := setupFullOrMinimalStack(
+		ctx, k, dbPath, t.TempDir(), backend, metaCache, pricingSvc, vendorSvc,
+		localAuth, authP.Limiter, circuits, limiter, forwarder, telemetry,
+		filepath.Join(tmp, "logs"), tmp, tmp, logger,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := k.ActivateAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if afterActivate != nil {
+		afterActivate(ctx)
+	}
+
+	srv := httptest.NewServer((&web.Server{Kernel: k, WWWRoot: t.TempDir()}).Handler())
+	defer srv.Close()
+	client := srv.Client()
+
+	doReq := func(method, path, body, authHeader string) (int, string) {
+		var rBody io.Reader
+		if body != "" {
+			rBody = strings.NewReader(body)
+		}
+		req, _ := http.NewRequest(method, srv.URL+path, rBody)
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if authHeader != "" {
+			req.Header.Set("Authorization", authHeader)
+		}
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s error: %v", method, path, err)
+		}
+		b, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		return res.StatusCode, string(b)
+	}
+
+	// 1. Verify ALL OAuth management surfaces return 200 & expected contracts when enabled.
+	for _, ep := range []string{
+		"/api/admin/oauth/accounts",
+		"/api/admin/google-accounts/accounts",
+		"/api/admin/kimi-accounts/accounts",
+		"/api/admin/xai-accounts/accounts",
+		"/api/admin/device-oauth/vendors",
+		"/api/admin/device-oauth/accounts",
+		"/api/admin/account-pools",
+		"/api/admin/oauth/network-policies/capabilities",
+		"/api/admin/oauth/network-policies/proxy-options",
+		"/api/admin/oauth/inspection/status",
+	} {
+		if code, body := doReq(http.MethodGet, ep, "", ""); code != 200 {
+			t.Fatalf("OAuth GET %s failed: %d %s", ep, code, body)
+		}
+	}
+	// Network policies batch returns camelCase success:true!
+	code, batchBody := doReq(http.MethodPost, "/api/admin/oauth/network-policies/batch",
+		`{"accounts":[{"providerKey":"codex","accountId":"`+codexAcctID+`"}],"networkSelection":{"mode":1}}`, "")
+	if code != 200 || !strings.Contains(batchBody, `"success":true`) || strings.Contains(batchBody, `"Success"`) {
+		t.Fatalf("OAuth network-policies batch contract mismatch: %d %s", code, batchBody)
+	}
+
+	// 2. Full-stack Cross-Protocol Matrix (OpenAI / Anthropic / Responses -> OpenAI / Anthropic / Responses / Gemini, sync + stream).
+	authHdr := "Bearer " + rawKey
+	matrixCases := []struct {
+		name, path, body, want string
+	}{
+		{"OAI->Anth sync", "/v1/chat/completions", `{"model":"to-anth","messages":[{"role":"user","content":"hi"}]}`, "from-anth-sync"},
+		{"OAI->Anth stream", "/v1/chat/completions", `{"model":"to-anth","stream":true,"messages":[{"role":"user","content":"hi"}]}`, "from-anth"},
+		{"OAI->Resp sync", "/v1/chat/completions", `{"model":"to-resp","messages":[{"role":"user","content":"hi"}]}`, "from-resp-sync"},
+		{"OAI->Resp stream", "/v1/chat/completions", `{"model":"to-resp","stream":true,"messages":[{"role":"user","content":"hi"}]}`, "from-resp"},
+		{"OAI->Gem sync", "/v1/chat/completions", `{"model":"to-gem","messages":[{"role":"user","content":"hi"}]}`, "from-gem"},
+		{"OAI->Gem stream", "/v1/chat/completions", `{"model":"to-gem","stream":true,"messages":[{"role":"user","content":"hi"}]}`, "from-gem"},
+		{"Anth->OAI sync", "/v1/messages", `{"model":"to-oai","max_tokens":64,"messages":[{"role":"user","content":"hi"}]}`, "from-oai-sync"},
+		{"Anth->OAI stream", "/v1/messages", `{"model":"to-oai","max_tokens":64,"stream":true,"messages":[{"role":"user","content":"hi"}]}`, "from-oai"},
+		{"Anth->Resp sync", "/v1/messages", `{"model":"to-resp","max_tokens":64,"messages":[{"role":"user","content":"hi"}]}`, "from-resp-sync"},
+		{"Anth->Resp stream", "/v1/messages", `{"model":"to-resp","max_tokens":64,"stream":true,"messages":[{"role":"user","content":"hi"}]}`, "from-resp"},
+		{"Anth->Gem sync", "/v1/messages", `{"model":"to-gem","max_tokens":64,"messages":[{"role":"user","content":"hi"}]}`, "from-gem"},
+		{"Anth->Gem stream", "/v1/messages", `{"model":"to-gem","max_tokens":64,"stream":true,"messages":[{"role":"user","content":"hi"}]}`, "from-gem"},
+		{"Resp->OAI sync", "/v1/responses", `{"model":"to-oai","input":"hi"}`, "from-oai-sync"},
+		{"Resp->OAI stream", "/v1/responses", `{"model":"to-oai","stream":true,"input":"hi"}`, "from-oai"},
+		{"Resp->Anth sync", "/v1/responses", `{"model":"to-anth","input":"hi"}`, "from-anth-sync"},
+		{"Resp->Anth stream", "/v1/responses", `{"model":"to-anth","stream":true,"input":"hi"}`, "from-anth"},
+		{"Resp->Gem sync", "/v1/responses", `{"model":"to-gem","input":"hi"}`, "from-gem"},
+		{"Resp->Gem stream", "/v1/responses", `{"model":"to-gem","stream":true,"input":"hi"}`, "from-gem"},
+		// Protocol conversion error on priority-1 Antigravity target (unsupported stop) cleanly falls back to priority-2 OpenAI target!
+		{"Antigravity stop fallback", "/v1/chat/completions", `{"model":"anti-fallback","stop":["END"],"messages":[{"role":"user","content":"hi"}]}`, "from-oai-sync"},
+	}
+	for _, tc := range matrixCases {
+		c, b := doReq(http.MethodPost, tc.path, tc.body, authHdr)
+		if c != 200 || !strings.Contains(b, tc.want) {
+			t.Fatalf("matrix %s failed: status=%d want=%q body=%s", tc.name, c, tc.want, b)
+		}
+	}
+
+	// 3. Disabling OAuth feature toggle hides ALL OAuth surfaces (404 JSON).
+	if _, err := backend.Writer().ExecContext(ctx, `UPDATE SystemRuntimeSettings SET CodexFeaturesEnabled=0 WHERE Id=1`); err != nil {
+		t.Fatal(err)
+	}
+	for _, ep := range []string{
+		"/api/admin/oauth/accounts",
+		"/api/admin/google-accounts/accounts",
+		"/api/admin/kimi-accounts/accounts",
+		"/api/admin/xai-accounts/accounts",
+		"/api/admin/device-oauth/accounts",
+		"/api/admin/account-pools",
+		"/api/admin/oauth/network-policies/capabilities",
+	} {
+		if code, body := doReq(http.MethodGet, ep, "", ""); code != 404 {
+			t.Fatalf("OAuth disabled %s expected 404, got %d %s", ep, code, body)
+		}
+	}
+}

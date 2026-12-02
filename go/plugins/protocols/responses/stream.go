@@ -541,25 +541,17 @@ func (s *ChatToResponsesStreamState) finalizeCompletion(out *strings.Builder, fi
 	s.Completed = true
 }
 
-// FlushChatResponsesCompletion 收尾兜底（刷新延迟 finish_reason 或未完整结束的流）。
+// FlushChatResponsesCompletion 收尾兜底（仅刷新延迟的 finish_reason，不伪造截断流的 response.completed）。
 func (s *ChatToResponsesStreamState) FlushChatResponsesCompletion() string {
 	s.ensureInitMaps()
-	if s.Completed {
+	if s.Completed || s.PendingChatCompletion == "" {
 		return ""
 	}
-	if s.PendingChatCompletion != "" {
-		pend := s.PendingChatCompletion
-		s.PendingChatCompletion = ""
-		prevDefer := s.DeferChatCompletion
-		s.DeferChatCompletion = false
-		res := s.ConvertChunk(pend)
-		s.DeferChatCompletion = prevDefer
-		return res
-	}
-	if !s.Started && !s.ItemAdded && len(s.ChatToolCallOutputIndices) == 0 && !s.ReasoningItemAdded {
-		return ""
-	}
-	var out strings.Builder
-	s.finalizeCompletion(&out, "stop")
-	return out.String()
+	pend := s.PendingChatCompletion
+	s.PendingChatCompletion = ""
+	prevDefer := s.DeferChatCompletion
+	s.DeferChatCompletion = false
+	res := s.ConvertChunk(pend)
+	s.DeferChatCompletion = prevDefer
+	return res
 }

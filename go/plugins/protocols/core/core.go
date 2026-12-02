@@ -7,8 +7,11 @@ package core
 
 import (
 	"encoding/json"
-	"github.com/kaixin1995/AITool/go/plugins/protocols/codextools"
+	"errors"
+	"fmt"
 	"strings"
+
+	"github.com/kaixin1995/AITool/go/plugins/protocols/codextools"
 )
 
 // CodexUnsupportedParameters Codex 目标剔除参数（对齐 .NET 常量顺序）。
@@ -129,21 +132,31 @@ type CompactHooks struct {
 	ShortenCallID         func(id string) string
 }
 
-// PrepareRequestBody 请求转换分发矩阵（对齐 .NET 后处理链顺序：
-// 转换 → ReasoningEffort → Responses 归一 → 兼容规则集）。
+// PrepareRequestBody 请求转换分发矩阵（兼容旧无 error 签名，转换失败回退原体；网关新路径请调用 PrepareRequestBodyE）。
 func PrepareRequestBody(in *TransformRequestInput) []byte {
+	out, err := PrepareRequestBodyE(in)
+	if err != nil {
+		return in.RequestBody
+	}
+	return out
+}
+
+// PrepareRequestBodyE 请求转换分发矩阵（对齐 .NET PrepareRequestBody：显式返回协议转换错误以支持候选回退）。
+func PrepareRequestBodyE(in *TransformRequestInput) ([]byte, error) {
 	body := in.RequestBody
 	isCodex := IsCodexTarget(in.TargetBaseURL)
 
 	if strings.EqualFold(in.TargetProtocol, "Gemini") {
-		out, ok := transformToGemini(in)
-		if !ok {
-			return body
+		if IsAntigravityTarget(in.TargetBaseURL) {
+			if err := rejectUnsupportedAntigravityParams(body); err != nil {
+				return nil, err
+			}
 		}
-		return out
+		return transformToGeminiE(in)
 	}
 
 	var result []byte
+	var convErr error
 	switch {
 	case sameProtocol(in.ClientProtocol, in.TargetProtocol):
 		if strings.EqualFold(in.ClientProtocol, "OpenAI") {
@@ -153,59 +166,46 @@ func PrepareRequestBody(in *TransformRequestInput) []byte {
 		}
 	case eq(in.ClientProtocol, "OpenAI") && eq(in.TargetProtocol, "Responses"):
 		if in.Converters != nil && in.Converters.ChatToResponses != nil {
-			if out, err := in.Converters.ChatToResponses(body, in.TargetModelName, in.EnableStreaming); err == nil {
-				result = out
-			} else {
-				result = body
-			}
+			result, convErr = in.Converters.ChatToResponses(body, in.TargetModelName, in.EnableStreaming)
 		} else {
-			result = body // 桥接器未装配：原样透传（Phase 4 渐进接线）
+			result = body
 		}
 	case eq(in.ClientProtocol, "Responses") && eq(in.TargetProtocol, "OpenAI"):
 		keep := hasKeepReasoning(in.CompatibilityRules)
 		if in.Converters != nil && in.Converters.ResponsesToChat != nil {
-			if out, err := in.Converters.ResponsesToChat(body, in.TargetModelName, in.EnableStreaming, keep); err == nil {
-				result = out
-			} else {
-				result = body
-			}
+			result, convErr = in.Converters.ResponsesToChat(body, in.TargetModelName, in.EnableStreaming, keep)
 		} else {
 			result = body
 		}
 	case eq(in.ClientProtocol, "Responses") && eq(in.TargetProtocol, "Anthropic"):
 		if in.Converters != nil && in.Converters.ResponsesToAnthropic != nil {
-			if out, err := in.Converters.ResponsesToAnthropic(body, in.TargetModelName, in.EnableStreaming); err == nil {
-				result = out
-			} else {
-				result = body
-			}
+			result, convErr = in.Converters.ResponsesToAnthropic(body, in.TargetModelName, in.EnableStreaming)
 		} else {
 			result = body
 		}
 	default:
 		keep := hasKeepReasoning(in.CompatibilityRules)
-		var converted bool
 		if eq(in.ClientProtocol, "Anthropic") && eq(in.TargetProtocol, "Responses") &&
 			in.Converters != nil && in.Converters.AnthropicToResponses != nil {
-			if out, err := in.Converters.AnthropicToResponses(body, in.TargetModelName, in.EnableStreaming); err == nil {
-				result, converted = out, true
-			}
+			result, convErr = in.Converters.AnthropicToResponses(body, in.TargetModelName, in.EnableStreaming)
 		} else if eq(in.ClientProtocol, "Anthropic") && in.Converters != nil && in.Converters.AnthropicToOpenAI != nil {
-			if out, err := in.Converters.AnthropicToOpenAI(body, in.TargetModelName, in.EnableStreaming, keep); err == nil {
-				result, converted = out, true
-			}
+			result, convErr = in.Converters.AnthropicToOpenAI(body, in.TargetModelName, in.EnableStreaming, keep)
 		} else if in.Converters != nil && in.Converters.OpenAIToAnthropic != nil {
-			if out, err := in.Converters.OpenAIToAnthropic(body, in.TargetModelName, in.EnableStreaming, keep); err == nil {
-				result, converted = out, true
-			}
-		}
-		if !converted {
+			result, convErr = in.Converters.OpenAIToAnthropic(body, in.TargetModelName, in.EnableStreaming, keep)
+		} else {
 			result = body
 		}
 	}
+	if convErr != nil {
+		return nil, convErr
+	}
 
 	if strings.TrimSpace(in.OverrideReasoningEffort) != "" {
-		result = ApplyReasoningEffort(result, in.OverrideReasoningEffort, in.TargetProtocol)
+		var rerr error
+		result, rerr = ApplyReasoningEffortE(result, in.OverrideReasoningEffort, in.TargetProtocol)
+		if rerr != nil {
+			return nil, rerr
+		}
 	}
 	if eq(in.TargetProtocol, "Responses") {
 		result = NormalizeResponsesBody(result, isCodex, in.IsCompact)
@@ -213,69 +213,90 @@ func PrepareRequestBody(in *TransformRequestInput) []byte {
 	if len(in.CompatibilityRules) > 0 {
 		result = ApplyCompatibilityProfile(result, in.CompatibilityRules, in.IsPassthrough)
 	}
-	return result
+	return result, nil
 }
 
-// transformToGemini Gemini 封套链（内层构建 → 规范化 → effort → 封套 → 规则）。
-// 内层构建器未装配（Phase 4 G4.5）时原样透传。
-func transformToGemini(in *TransformRequestInput) ([]byte, bool) {
+func rejectUnsupportedAntigravityParams(body []byte) error {
+	var root map[string]any
+	if json.Unmarshal(body, &root) != nil || root == nil {
+		return nil
+	}
+	for _, k := range []string{"stop", "stop_sequences", "presence_penalty", "frequency_penalty"} {
+		if v, ok := root[k]; ok && v != nil {
+			if arr, isArr := v.([]any); isArr && len(arr) == 0 {
+				continue
+			}
+			if s, isStr := v.(string); isStr && strings.TrimSpace(s) == "" {
+				continue
+			}
+			return fmt.Errorf("Antigravity Gemini target does not support parameter %q", k)
+		}
+	}
+	return nil
+}
+
+// transformToGeminiE Gemini 封套链（内层构建 → effort → 封套 → 规则；错误显式上抛）。
+func transformToGeminiE(in *TransformRequestInput) ([]byte, error) {
 	if in.Converters == nil {
-		return in.RequestBody, false
+		return in.RequestBody, nil
 	}
 	var inner []byte
 	var err error
 	switch {
 	case eq(in.ClientProtocol, "Anthropic") && in.Converters.GeminiInnerFromAnthro != nil:
-		if inner, err = in.Converters.GeminiInnerFromAnthro(in.RequestBody, in.TargetModelName); err != nil {
-			return in.RequestBody, false
-		}
+		inner, err = in.Converters.GeminiInnerFromAnthro(in.RequestBody, in.TargetModelName)
 	case eq(in.ClientProtocol, "OpenAI") && in.Converters.GeminiInnerFromOpenAI != nil:
-		if inner, err = in.Converters.GeminiInnerFromOpenAI(in.RequestBody, in.TargetModelName); err != nil {
-			return in.RequestBody, false
-		}
+		inner, err = in.Converters.GeminiInnerFromOpenAI(in.RequestBody, in.TargetModelName)
 	case in.Converters.GeminiInnerFromResponses != nil:
-		if inner, err = in.Converters.GeminiInnerFromResponses(in.RequestBody, in.TargetModelName); err != nil {
-			return in.RequestBody, false
-		}
+		inner, err = in.Converters.GeminiInnerFromResponses(in.RequestBody, in.TargetModelName)
 	case in.Converters.ResponsesToAnthropic != nil && in.Converters.GeminiInnerFromAnthro != nil:
-		mid, err2 := in.Converters.ResponsesToAnthropic(in.RequestBody, in.TargetModelName, in.EnableStreaming)
-		if err2 != nil {
-			return in.RequestBody, false
-		}
-		if inner, err = in.Converters.GeminiInnerFromAnthro(mid, in.TargetModelName); err != nil {
-			return in.RequestBody, false
+		var mid []byte
+		mid, err = in.Converters.ResponsesToAnthropic(in.RequestBody, in.TargetModelName, in.EnableStreaming)
+		if err == nil {
+			inner, err = in.Converters.GeminiInnerFromAnthro(mid, in.TargetModelName)
 		}
 	default:
-		return in.RequestBody, false
+		return in.RequestBody, nil
 	}
-	_ = err
-	// effort
+	if err != nil {
+		return nil, err
+	}
 	if strings.TrimSpace(in.OverrideReasoningEffort) != "" && in.Converters.ApplyGeminiThinking != nil {
-		if out, e := in.Converters.ApplyGeminiThinking(inner, strings.TrimSpace(strings.ToLower(in.OverrideReasoningEffort)), in.TargetModelName); e == nil {
-			inner = out
+		out, e := in.Converters.ApplyGeminiThinking(inner, strings.TrimSpace(strings.ToLower(in.OverrideReasoningEffort)), in.TargetModelName)
+		if e != nil {
+			return nil, e
 		}
+		inner = out
 	}
 	if in.Converters.WrapGeminiUpstream == nil {
-		return inner, true
+		return inner, nil
 	}
 	result, err := in.Converters.WrapGeminiUpstream(inner, in.TargetModelName, in.GeminiProjectID, IsAntigravityTarget(in.TargetBaseURL))
 	if err != nil {
-		return in.RequestBody, false
+		return nil, err
 	}
 	if len(in.CompatibilityRules) > 0 {
 		result = ApplyCompatibilityProfile(result, in.CompatibilityRules, false)
 	}
-	return result, true
+	return result, nil
 }
 
 // ---- 后处理链 ----
 
-// ApplyReasoningEffort 思考等级覆盖（Anthropic output_config+thinking budget /
-// Responses reasoning.effort / OpenAI reasoning_effort）。
+// ApplyReasoningEffort 思考等级覆盖（无 error 兼容封装）。
 func ApplyReasoningEffort(body []byte, overrideEffort, targetProtocol string) []byte {
+	out, err := ApplyReasoningEffortE(body, overrideEffort, targetProtocol)
+	if err != nil {
+		return body
+	}
+	return out
+}
+
+// ApplyReasoningEffortE 思考等级覆盖（Anthropic max_tokens <= 1024 返回错误，对齐 .NET）。
+func ApplyReasoningEffortE(body []byte, overrideEffort, targetProtocol string) ([]byte, error) {
 	var root map[string]any
 	if json.Unmarshal(body, &root) != nil {
-		return body
+		return body, nil
 	}
 	normalized := strings.ToLower(strings.TrimSpace(overrideEffort))
 	if eq(targetProtocol, "Anthropic") {
@@ -294,8 +315,8 @@ func ApplyReasoningEffort(body []byte, overrideEffort, targetProtocol string) []
 			budget = 16384
 		}
 		if limit, ok := root["max_tokens"].(float64); ok {
-			if uint64(limit) <= 1024 {
-				return body // 对齐 .NET：max_tokens 不足直接拒绝（异常上抛路径由桥接调用方处理）
+			if limit <= 1024 {
+				return nil, errors.New("Anthropic thinking budget requires max_tokens > 1024")
 			}
 			if float64(budget) > limit-1 {
 				budget = int(limit - 1)
@@ -314,9 +335,9 @@ func ApplyReasoningEffort(body []byte, overrideEffort, targetProtocol string) []
 	}
 	out, err := json.Marshal(root)
 	if err != nil {
-		return body
+		return body, nil
 	}
-	return out
+	return out, nil
 }
 
 // NormalizeResponsesBody Responses 体归一：store=false 兜底；Codex 剔 12 参数 +

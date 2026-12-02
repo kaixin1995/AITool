@@ -136,10 +136,17 @@ func (p *Plugin) prepareTargetForward(
 			extraCompat = append(extraCompat, p.d.DeclarativeCompat(cand.ExternalModelName)...)
 		}
 	}
-	prepBody, targetPath, upstreamStream, _ := prepareCandidateRequest(
+	prepBody, targetPath, upstreamStream, _, prepErr := prepareCandidateRequest(
 		in.ClientProtocol, actualProto, in.RawBody, cand,
 		in.EnableStreaming, in.ReasoningEffort, false, false, false, false, false, p.d.Converters, extraCompat...,
 	)
+	if prepErr != nil {
+		releaseAll()
+		return nil, actualProto, in.RawBody, nil, &core.ForwardResult{
+			StatusCode:   http.StatusBadRequest,
+			ErrorMessage: "protocol conversion failed: " + prepErr.Error(),
+		}
+	}
 	isAntigravity := isGoogleManagedTarget(cand.BaseUrl, cand.ManagedSource)
 	headers, herr := resolveCandidateHeaders(cand, actualProto, isAntigravity, nil, p.d.HeaderProfiles, prepBody)
 	if herr != nil {

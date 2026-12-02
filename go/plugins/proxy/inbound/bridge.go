@@ -26,7 +26,7 @@ func prepareCandidateRequest(
 	plainSummary bool,
 	converters *protocore.ConverterRegistry,
 	extraCompat ...protocore.CompatibilityRule,
-) (preparedBody []byte, targetPath string, upstreamStreaming bool, bridgeMode bool) {
+) (preparedBody []byte, targetPath string, upstreamStreaming bool, bridgeMode bool, convErr error) {
 	isPassthrough := strings.EqualFold(clientProtocol, actualProtocol)
 	bodyForBridge := rawBody
 
@@ -41,8 +41,11 @@ func prepareCandidateRequest(
 			IsPassthrough:      true,
 			Converters:         converters,
 		}
-		prepared := protocore.PrepareRequestBody(in)
-		return prepared, "embeddings", false, false
+		prepared, err := protocore.PrepareRequestBodyE(in)
+		if err != nil {
+			return nil, "embeddings", false, false, err
+		}
+		return prepared, "embeddings", false, false, nil
 	}
 
 	// Legacy /v1/completions 先规整为 Chat 请求再参与路由协议矩阵转换。
@@ -90,7 +93,10 @@ func prepareCandidateRequest(
 		GeminiProjectID:         cand.GoogleProjectId,
 		Converters:              converters,
 	}
-	preparedBody = protocore.PrepareRequestBody(in)
+	preparedBody, convErr = protocore.PrepareRequestBodyE(in)
+	if convErr != nil {
+		return nil, "", false, !isPassthrough || isCompletions || summarizeCompact, convErr
+	}
 
 	// OpenAI Codex 目标（chatgpt.com / backend-api/codex）Responses 强制流式上游聚合。
 	if !summarizeCompact && !(isCompact && isPassthrough) && strings.EqualFold(actualProtocol, "Responses") && protocore.IsCodexTarget(cand.BaseUrl) {
@@ -99,7 +105,7 @@ func prepareCandidateRequest(
 
 	targetPath = resolveTargetPath(actualProtocol, isEmbeddings, isCompact && isPassthrough && !summarizeCompact)
 	bridgeMode = !isPassthrough || isCompletions || summarizeCompact
-	return preparedBody, targetPath, upstreamStreaming, bridgeMode
+	return preparedBody, targetPath, upstreamStreaming, bridgeMode, nil
 }
 
 func resolveTargetPath(actualProtocol string, isEmbeddings, isRemoteCompact bool) string {

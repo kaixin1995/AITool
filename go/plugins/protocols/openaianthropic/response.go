@@ -4,6 +4,7 @@ package openaianthropic
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"time"
 )
@@ -103,15 +104,16 @@ func BuildOpenAIResponseFromAnthropic(body []byte, model string, inputTokens, ca
 func BuildAnthropicResponseFromOpenAI(body []byte, model string, inputTokens, cachedTokens, outputTokens int64) ([]byte, error) {
 	var root map[string]any
 	if json.Unmarshal(body, &root) != nil {
-		return body, nil
+		return nil, errors.New("invalid OpenAI response JSON")
 	}
-	var message map[string]any
-	_ = time.Now
-	if choices := arr(root["choices"]); len(choices) > 0 {
-		message = obj(obj(choices[0])["message"])
+	choices := arr(root["choices"])
+	if len(choices) == 0 {
+		return nil, errors.New("OpenAI response contains no choices")
 	}
+	chosen := selectPreferredOpenAIChoice(choices)
+	message := obj(chosen["message"])
 	if message == nil {
-		message = map[string]any{"role": "assistant", "content": ""}
+		return nil, errors.New("OpenAI response choice missing message")
 	}
 	contentBlocks := []any{}
 	if reasoning := extractOpenAIReasoning(message); reasoning != "" {
@@ -157,6 +159,9 @@ func BuildAnthropicResponseFromOpenAI(body []byte, model string, inputTokens, ca
 			}
 		}
 	}
+	if refusal, ok := message["refusal"].(string); ok && refusal != "" {
+		contentBlocks = append(contentBlocks, map[string]any{"type": "text", "text": refusal})
+	}
 	if tcs := arr(message["tool_calls"]); len(tcs) > 0 {
 		for _, tc := range tcs {
 			tcObj := obj(tc)
@@ -170,14 +175,22 @@ func BuildAnthropicResponseFromOpenAI(body []byte, model string, inputTokens, ca
 				input = map[string]any{}
 			}
 			contentBlocks = append(contentBlocks, map[string]any{
-				"type": "tool_use", "id": str(tcObj["id"]), "name": str(fn["name"]), "input": input,
+				"type": "tool_use", "id": orDefault(str(tcObj["id"]), "call_"+randHex12()), "name": str(fn["name"]), "input": input,
 			})
 		}
+	} else if legacyFn := obj(message["function_call"]); legacyFn != nil && str(legacyFn["name"]) != "" {
+		var input any
+		if json.Unmarshal([]byte(str(legacyFn["arguments"])), &input) != nil {
+			input = map[string]any{}
+		}
+		contentBlocks = append(contentBlocks, map[string]any{
+			"type": "tool_use", "id": "call_" + randHex12(), "name": str(legacyFn["name"]), "input": input,
+		})
 	}
 	if len(contentBlocks) == 0 {
 		contentBlocks = append(contentBlocks, map[string]any{"type": "text", "text": ""})
 	}
-	finish := str(obj(arr(root["choices"])[0])["finish_reason"])
+	finish := str(chosen["finish_reason"])
 	stopReason := mapFinishReason(finish)
 	usage := mapOf(root["usage"])
 	upstreamInput := int64(num(usage["prompt_tokens"]))
@@ -249,3 +262,30 @@ func mapFinishReason(fr string) string {
 var _ = time.Now
 
 func mapOf(v any) map[string]any { m, _ := v.(map[string]any); return m }
+
+func selectPreferredOpenAIChoice(choices []any) map[string]any {
+	var first map[string]any
+	for _, item := range choices {
+		c := obj(item)
+		if c == nil {
+			continue
+		}
+		if first == nil {
+			first = c
+		}
+		msg := obj(c["message"])
+		if msg == nil {
+			continue
+		}
+		if extractOpenAIReasoning(msg) != "" || str(msg["refusal"]) != "" || len(arr(msg["tool_calls"])) > 0 || obj(msg["function_call"]) != nil {
+			return c
+		}
+		if s, ok := msg["content"].(string); ok && strings.TrimSpace(s) != "" {
+			return c
+		}
+		if a, ok := msg["content"].([]any); ok && len(a) > 0 {
+			return c
+		}
+	}
+	return first
+}

@@ -52,6 +52,13 @@ func newGUID() string {
 	return fmt.Sprintf("%s-%s-%s-%s-%s", h[0:8], h[8:12], h[12:16], h[16:20], h[20:32])
 }
 
+func (s *PolicyStore) now() time.Time {
+	if s != nil && s.Now != nil {
+		return s.Now()
+	}
+	return time.Now()
+}
+
 func utcTicks(t time.Time) int64 {
 	// .NET DateTimeOffset.UtcTicks（100ns units since 0001-01-01）。
 	const ticksPerSecond = 10_000_000
@@ -193,7 +200,7 @@ func (s *PolicyStore) setInTx(ctx context.Context, conn sqlExecer, account Accou
 	if _, err := s.resolveSelection(ctx, conn, selection, expectedProfileRevision); err != nil {
 		return AccountNetworkPolicyState{}, err
 	}
-	now := utcTicks(s.Now())
+	now := utcTicks(s.now())
 	revision := newGUID()
 	createdAt := now
 	if previous != nil {

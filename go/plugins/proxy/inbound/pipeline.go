@@ -313,10 +313,6 @@ func (p *pipeline) execute(ctx context.Context, w http.ResponseWriter, r *http.R
 		)
 		applyAttemptToOutcome(outcome, attemptIdx, res)
 
-		if res != nil && res.IsCanceled {
-			outcome.Canceled = true
-			return false, res, nil
-		}
 		if res != nil && res.Success {
 			outcome.Success = true
 			if outcome.StatusCode == 0 {
@@ -334,6 +330,10 @@ func (p *pipeline) execute(ctx context.Context, w http.ResponseWriter, r *http.R
 				req.OnTurnSuccess(completedID, completedOut, cand, actualProto, lastOwner)
 			}
 			return true, res, nil
+		}
+		if res != nil && res.IsCanceled {
+			outcome.Canceled = true
+			return false, res, nil
 		}
 		if res != nil {
 			lastRes = res
@@ -451,12 +451,21 @@ func (p *pipeline) runSingleAttempt(
 	compactAsStream := req.EnableStreaming && summarizeCompact && !req.IsCompact && req.EmitWSFrame == nil
 
 	extraCompat := p.declarativeCompatFor(cand, req.ModelName)
-	preparedBody, targetPath, _, bridgeMode := prepareCandidateRequest(
+	preparedBody, targetPath, _, bridgeMode, prepErr := prepareCandidateRequest(
 		req.ClientProtocol, actualProto, req.RawBody, cand,
 		req.EnableStreaming && !summarizeCompact && !(req.IsCompact && isPassthrough),
 		req.ReasoningEffort, req.IsEmbeddings, req.IsCompletions,
 		req.IsCompact, summarizeCompact, false, p.d.Converters, extraCompat...,
 	)
+	if prepErr != nil {
+		failRes := &proxycore.ForwardResult{
+			StatusCode:   http.StatusBadRequest,
+			ErrorMessage: "protocol conversion failed: " + prepErr.Error(),
+		}
+		p.recordUsage(ak, req, cand, actualProto, reqID, attemptIdx, hasMoreAfter, bridgeMode, failRes)
+		p.notifyAttemptHooks(ctx, hc, enteredHooks, cand, actualProto, bridgeMode, req.EnableStreaming, req.RawBody, req.IncomingHeaders, "", "", "application/json", failRes)
+		return failRes, true, nil, "", "", 0
+	}
 
 	isAntigravity := isGoogleManagedTarget(cand.BaseUrl, cand.ManagedSource)
 	headers, herr := resolveCandidateHeaders(cand, actualProto, isAntigravity, req.IncomingHeaders, p.d.HeaderProfiles, preparedBody)
@@ -609,10 +618,13 @@ func (p *pipeline) runSingleAttempt(
 	if compactCanRetry && fwdRes != nil && !fwdRes.IsCanceled && !fwdRes.Success && (retryShape || summarizeCompact && fwdRes.StatusCode >= 200 && fwdRes.StatusCode < 300) {
 		compactRetried = true
 		summarizeCompact = true
-		plainPrep, plainPath, _, _ := prepareCandidateRequest(
+		plainPrep, plainPath, _, _, plainErr := prepareCandidateRequest(
 			req.ClientProtocol, actualProto, req.RawBody, cand,
 			false, req.ReasoningEffort, false, false, true, true, true, p.d.Converters, extraCompat...,
 		)
+		if plainErr != nil {
+			return fwdRes, true, nil, "", "", 0
+		}
 		if p.d.SessionGuard != nil && capturedSession != nil {
 			if isoBody, isoHdrs, serr := p.d.SessionGuard.Apply(ctx, capturedSession, cand, actualProto, isAntigravity, plainPrep, headers); serr == nil {
 				plainPrep = isoBody

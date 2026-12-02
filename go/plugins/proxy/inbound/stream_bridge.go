@@ -141,9 +141,9 @@ func bridgeSSEStream(
 		if captureBodies {
 			appendCapturedChunk(&clientBuf, &clientTrunc, block)
 		}
-		// 客户端侧 SSE 块若为 Responses 事件，暴露前原子提交归属引用。
+		// 客户端侧 SSE 块若为 Responses 事件，暴露前原子提交归属引用（跨协议转换单块可能含多个 SSE 事件，须逐事件提交）。
 		if refGuard != nil && commitCtx != nil && strings.EqualFold(clientProtocol, "Responses") {
-			if _, payload := parseSSEEventAndPayload(block); payload != "" && !strings.EqualFold(payload, "[DONE]") {
+			for _, payload := range extractWebSocketPayloadsFromSSE(block) {
 				if rerr := refGuard.CommitOutput(ctx, *commitCtx, payload, isPassthrough); rerr != nil {
 					outcome.ReferenceFault = rerr
 					return rerr
@@ -232,6 +232,8 @@ func bridgeSSEStream(
 	doneSent := false
 	seenDataBlock := false
 	receivedTerminator := false
+	sawMidStreamError := false
+	midStreamErrMsg := ""
 	wsCollector := &wsOutputCollector{}
 
 	observeOut := func(sseChunk string) {
@@ -288,10 +290,16 @@ func bridgeSSEStream(
 			return errors.New("upstream reply loop detected")
 		}
 
-		// 检测上游 SSE Error 事件在首字节前触发可回退（直通与跨协议均生效）
-		if outcome.BytesWritten == 0 && looksLikeSSEErrorPayload(payload) {
-			outcome.CanFallback = true
-			return errors.New("upstream sse error before content")
+		// 检测上游 SSE Error 事件：首字节前触发可回退，首字节后透传并标记本轮失败。
+		if looksLikeSSEErrorPayload(payload) {
+			if outcome.BytesWritten == 0 {
+				outcome.CanFallback = true
+				return errors.New("upstream sse error before content")
+			}
+			sawMidStreamError = true
+			if midStreamErrMsg == "" {
+				midStreamErrMsg = "upstream sse error during stream"
+			}
 		}
 
 		// 统一从上游原始事件提取规范化用量（直通与跨协议口径完全一致，避免 OpenAI/Responses 缓存 token 双算）
@@ -383,6 +391,10 @@ func bridgeSSEStream(
 	}
 
 	if ctx.Err() != nil {
+		if (receivedTerminator || (session != nil && session.Completed())) && !sawMidStreamError && outcome.BytesWritten > 0 {
+			outcome.Result.Success = true
+			return outcome
+		}
 		outcome.Result.IsCanceled = true
 		outcome.Result.ErrorMessage = ctx.Err().Error()
 		outcome.CanFallback = false
@@ -462,6 +474,13 @@ func bridgeSSEStream(
 
 	if w != nil && emitFrame == nil && !strings.EqualFold(clientProtocol, "Anthropic") && !strings.EqualFold(clientProtocol, "Responses") {
 		proxycore.EnsureSSEClosed(w, ctx.Err() != nil, doneSent, "")
+	}
+
+	if sawMidStreamError {
+		outcome.Result.Success = false
+		outcome.Result.IsStreamInterrupted = true
+		outcome.Result.ErrorMessage = midStreamErrMsg
+		return outcome
 	}
 
 	outcome.Result.Success = true

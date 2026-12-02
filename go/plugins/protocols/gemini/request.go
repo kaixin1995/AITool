@@ -155,7 +155,11 @@ func buildGeminiInnerFromOpenAINode(openAI map[string]any) (map[string]any, erro
 		return nil, gemErr("Gemini upstream requires at least one message; refusing to synthesize a placeholder turn.")
 	}
 	inner := map[string]any{"contents": contents, "generationConfig": generationConfig}
-	if systemInstruction := buildGeminiSystemInstructionFromOpenAI(arrOf(openAI["messages"])); systemInstruction != nil {
+	systemInstruction, err := buildGeminiSystemInstructionFromOpenAI(arrOf(openAI["messages"]))
+	if err != nil {
+		return nil, err
+	}
+	if systemInstruction != nil {
 		inner["systemInstruction"] = systemInstruction
 	}
 	tools, err := convertOpenAIToolsToGemini(arrOf(openAI["tools"]))
@@ -758,7 +762,9 @@ func convertOpenAIMessagesToGeminiContents(messages []any) ([]any, error) {
 		parts := []any{}
 
 		if calls, isArr := message["tool_calls"].([]any); isArr {
-			appendOpenAiTextParts(&parts, message["content"])
+			if err := appendOpenAiTextParts(&parts, message["content"]); err != nil {
+				return nil, err
+			}
 			for _, callNode := range calls {
 				call := mapOf(callNode)
 				if call == nil {
@@ -800,7 +806,9 @@ func convertOpenAIMessagesToGeminiContents(messages []any) ([]any, error) {
 				})
 			}
 		} else if message["content"] != nil {
-			appendOpenAiTextParts(&parts, message["content"])
+			if err := appendOpenAiTextParts(&parts, message["content"]); err != nil {
+				return nil, err
+			}
 		}
 
 		if len(parts) > 0 {
@@ -872,7 +880,7 @@ func appendOpenAiTextParts(parts *[]any, content any) error {
 	return nil
 }
 
-func buildGeminiSystemInstructionFromOpenAI(messages []any) map[string]any {
+func buildGeminiSystemInstructionFromOpenAI(messages []any) (map[string]any, error) {
 	parts := []any{}
 	for _, messageNode := range messages {
 		message := mapOf(messageNode)
@@ -882,14 +890,14 @@ func buildGeminiSystemInstructionFromOpenAI(messages []any) map[string]any {
 		role := str(message["role"])
 		if strings.EqualFold(role, "system") || strings.EqualFold(role, "developer") {
 			if err := appendOpenAiTextParts(&parts, message["content"]); err != nil {
-				return nil
+				return nil, err
 			}
 		}
 	}
 	if len(parts) == 0 {
-		return nil
+		return nil, nil
 	}
-	return map[string]any{"parts": parts}
+	return map[string]any{"parts": parts}, nil
 }
 
 func buildGeminiGenerationConfigFromOpenAI(openAI map[string]any) (map[string]any, error) {

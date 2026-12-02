@@ -979,6 +979,12 @@ func serializeOpenAIToolContent(content any) string {
 	}
 	textParts := []string{}
 	for _, p := range parts {
+		if s, isStr := p.(string); isStr {
+			if s != "" {
+				textParts = append(textParts, s)
+			}
+			continue
+		}
 		pi := obj(p)
 		if pi == nil {
 			continue
@@ -987,7 +993,9 @@ func serializeOpenAIToolContent(content any) string {
 			if t, ok := pi["text"].(string); ok {
 				textParts = append(textParts, t)
 			}
+			continue
 		}
+		textParts = append(textParts, jsonOf(pi))
 	}
 	return strings.Join(textParts, "\n")
 }
@@ -1005,14 +1013,29 @@ func serializeAnthropicToolResultContent(content any) string {
 	}
 	textParts := []string{}
 	for _, b := range blocks {
+		if s, isStr := b.(string); isStr {
+			if s != "" {
+				textParts = append(textParts, s)
+			}
+			continue
+		}
 		bi := obj(b)
 		if bi == nil {
 			continue
 		}
-		if str(bi["type"]) == "text" {
+		switch str(bi["type"]) {
+		case "text":
 			if t, ok := bi["text"].(string); ok {
 				textParts = append(textParts, t)
 			}
+		case "tool_reference":
+			if tn := strings.TrimSpace(str(bi["tool_name"])); tn != "" {
+				textParts = append(textParts, tn)
+			} else {
+				textParts = append(textParts, jsonOf(bi))
+			}
+		default:
+			textParts = append(textParts, jsonOf(bi))
 		}
 	}
 	return strings.Join(textParts, "\n")
