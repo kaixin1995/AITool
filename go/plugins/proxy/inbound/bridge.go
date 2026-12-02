@@ -31,8 +31,18 @@ func prepareCandidateRequest(
 	bodyForBridge := rawBody
 
 	if isEmbeddings {
-		bodyForBridge = rewriteModelField(rawBody, cand.SiteModelName)
-		return bodyForBridge, "embeddings", false, false
+		in := &protocore.TransformRequestInput{
+			ClientProtocol:     clientProtocol,
+			TargetProtocol:     actualProtocol,
+			RequestBody:        rawBody,
+			TargetModelName:    cand.SiteModelName,
+			TargetBaseURL:      cand.BaseUrl,
+			CompatibilityRules: append(protocore.RulesFromJSON(cand.CompatibilityRulesJson), extraCompat...),
+			IsPassthrough:      true,
+			Converters:         converters,
+		}
+		prepared := protocore.PrepareRequestBody(in)
+		return prepared, "embeddings", false, false
 	}
 
 	// Legacy /v1/completions 先规整为 Chat 请求再参与路由协议矩阵转换。
@@ -111,13 +121,26 @@ func resolveTargetPath(actualProtocol string, isEmbeddings, isRemoteCompact bool
 	}
 }
 
-// resolveCandidateHeaders 构建目标上游请求头（模板目录 -> 内置预设 -> 候选 ExtraHeaders）。
+var codexResponsesForwardHeaders = []string{
+	"Version",
+	"X-Codex-Beta-Features",
+	"X-Codex-Turn-Metadata",
+	"X-Client-Request-Id",
+	"X-Codex-Window-Id",
+	"Thread-Id",
+	"Session-Id",
+	"Conversation_id",
+	"X-Openai-Internal-Codex-Responses-Lite",
+}
+
+// resolveCandidateHeaders 构建目标上游请求头（模板目录 -> 内置预设 -> Codex 会话头 -> 候选 ExtraHeaders）。
 func resolveCandidateHeaders(
 	cand *metadata.RouteTarget,
 	actualProtocol string,
 	isAntigravity bool,
 	incomingHeaders http.Header,
 	profiles HeaderProfileSource,
+	preparedBody []byte,
 ) (http.Header, error) {
 	preset := proxycore.ResolveEffectivePreset(cand.ClientEmulation, actualProtocol, cand.ManagedSource)
 	extraMap := parseExtraHeadersJSON(cand.ExtraHeadersJson)
@@ -154,6 +177,26 @@ func resolveCandidateHeaders(
 				}
 				base.Set(h, val)
 			}
+		}
+	}
+
+	// Codex Responses：透传 Codex CLI 会话白名单头，并将 prompt_cache_key 写入 Session-Id。
+	if strings.EqualFold(cand.ManagedSource, "Codex") && strings.EqualFold(actualProtocol, "Responses") {
+		if incomingHeaders != nil {
+			for _, h := range codexResponsesForwardHeaders {
+				if val := strings.TrimSpace(incomingHeaders.Get(h)); val != "" {
+					if err := clientemulation.ValidateHeaderPair(h, val); err != nil {
+						return nil, err
+					}
+					base.Set(h, val)
+				}
+			}
+		}
+		if key := extractPromptCacheKey(preparedBody); key != "" {
+			if err := clientemulation.ValidateHeaderPair("Session-Id", key); err != nil {
+				return nil, err
+			}
+			base.Set("Session-Id", key)
 		}
 	}
 
@@ -251,7 +294,7 @@ func convertLegacyCompletionsRequestToChat(raw []byte, targetModel string, strea
 		},
 		"stream": streaming,
 	}
-	for _, k := range []string{"max_tokens", "temperature", "top_p", "stop", "seed", "user"} {
+	for _, k := range []string{"max_tokens", "temperature", "top_p", "stop", "seed", "user", "stream_options", "n", "presence_penalty", "frequency_penalty", "logprobs", "logit_bias"} {
 		if v, has := root[k]; has && v != nil {
 			chat[k] = v
 		}
@@ -261,6 +304,16 @@ func convertLegacyCompletionsRequestToChat(raw []byte, targetModel string, strea
 		return nil
 	}
 	return b
+}
+
+func extractPromptCacheKey(body []byte) string {
+	var root struct {
+		PromptCacheKey string `json:"prompt_cache_key"`
+	}
+	if json.Unmarshal(body, &root) != nil {
+		return ""
+	}
+	return strings.TrimSpace(root.PromptCacheKey)
 }
 
 func rewriteModelField(raw []byte, modelName string) []byte {

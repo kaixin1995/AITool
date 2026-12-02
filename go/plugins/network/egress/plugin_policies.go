@@ -15,6 +15,15 @@ import (
 )
 
 func (p *Plugin) mountNetworkPolicies(r chi.Router) {
+	r.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			if !p.oauthFeaturesEnabled(req.Context()) {
+				writeJSON(w, http.StatusNotFound, map[string]string{"message": "OAuth 账号功能未启用"})
+				return
+			}
+			next.ServeHTTP(w, req)
+		})
+	})
 	r.Get("/capabilities", p.policyCapabilities)
 	r.Get("/proxy-options", p.policyProxyOptions)
 	r.Get("/", p.policyList)
@@ -207,16 +216,16 @@ func (p *Plugin) policyBatch(w http.ResponseWriter, r *http.Request) {
 		seen[key] = true
 		entry := map[string]any{
 			"providerKey": account.ProviderKey, "accountId": account.AccountID,
-			"Success": true, "ErrorCode": nil, "Error": nil,
+			"success": true, "errorCode": nil, "error": nil,
 		}
 		if _, err := p.store.Set(r.Context(), account, selection, nil); err != nil {
 			code, msg := "storage_error", err.Error()
 			if pe, isPE := err.(*PolicyError); isPE {
 				code, msg = pe.Code, pe.Message
 			}
-			entry["Success"] = false
-			entry["ErrorCode"] = code
-			entry["Error"] = msg
+			entry["success"] = false
+			entry["errorCode"] = code
+			entry["error"] = msg
 		} else {
 			succeeded++
 		}

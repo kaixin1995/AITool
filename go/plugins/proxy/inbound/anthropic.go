@@ -127,8 +127,8 @@ func (p *AnthropicPlugin) handleCountTokens(w http.ResponseWriter, r *http.Reque
 					continue
 				}
 				isAnti := isGoogleManagedTarget(cand.BaseUrl, cand.ManagedSource)
-				hdrs, _ := resolveCandidateHeaders(cand, actualProto, isAnti, r.Header, pipe.d.HeaderProfiles)
 				bodyCopy := rewriteModelField(rawBody, cand.SiteModelName)
+				hdrs, _ := resolveCandidateHeaders(cand, actualProto, isAnti, r.Header, pipe.d.HeaderProfiles, bodyCopy)
 				res := pipe.d.Forwarder.Forward(r.Context(), &proxycore.ForwardRequest{
 					TargetBaseURL:         cand.BaseUrl,
 					EndpointPathMode:      cand.EndpointPathMode,

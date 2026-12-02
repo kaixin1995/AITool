@@ -48,3 +48,57 @@ func TestOpenAIAnthropicThinkingAndUsageFallback(t *testing.T) {
 		t.Fatalf("stream output mismatch: %s", ev)
 	}
 }
+
+func TestMergedSameRoleMessagesAndParallelToolCalls(t *testing.T) {
+	// 1. Consecutive same-role messages (starting from single text string) must preserve merged content.
+	reqBody := `{
+		"model":"claude-3-7-sonnet",
+		"messages":[
+			{"role":"user","content":"first part"},
+			{"role":"user","content":"second part"}
+		],
+		"tools":[{"type":"function","function":{"name":"lookup","parameters":{"type":"object"}}}],
+		"tool_choice":{"type":"function","function":{"name":"lookup"}},
+		"parallel_tool_calls":false,
+		"web_search_options":{"search_context_size":"high","user_location":{"approximate":{"city":"Shanghai","country":"CN"}}}
+	}`
+	anthBytes, err := OpenAIToAnthropic([]byte(reqBody), "claude-3-7-sonnet", false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	anthStr := string(anthBytes)
+	if !strings.Contains(anthStr, "first part") || !strings.Contains(anthStr, "second part") {
+		t.Fatalf("consecutive user messages lost merged content: %s", anthStr)
+	}
+	if !strings.Contains(anthStr, `"disable_parallel_tool_use":true`) || strings.Contains(anthStr, `"parallel_tool_calls"`) {
+		t.Fatalf("parallel_tool_calls should map to tool_choice.disable_parallel_tool_use: %s", anthStr)
+	}
+	if !strings.Contains(anthStr, `"max_uses":10`) || !strings.Contains(anthStr, `"city":"Shanghai"`) {
+		t.Fatalf("web_search_options max_uses/user_location missing: %s", anthStr)
+	}
+
+	// 2. Anthropic -> OpenAI preserves disable_parallel_tool_use on specific tool & strips billing header.
+	anthReq := `{
+		"model":"gpt-4o",
+		"system":[{"type":"text","text":"x-anthropic-billing-header: cc_version=1\nBe concise."}],
+		"messages":[{"role":"user","content":"hi"}],
+		"tool_choice":{"type":"tool","name":"lookup","disable_parallel_tool_use":true}
+	}`
+	oaBytes, err := AnthropicToOpenAI([]byte(anthReq), "gpt-4o", false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oaStr := string(oaBytes)
+	if !strings.Contains(oaStr, `"parallel_tool_calls":false`) {
+		t.Fatalf("expected parallel_tool_calls:false for specific tool: %s", oaStr)
+	}
+	if strings.Contains(oaStr, "x-anthropic-billing-header") || !strings.Contains(oaStr, "Be concise.") {
+		t.Fatalf("billing header should be stripped from system: %s", oaStr)
+	}
+
+	// 3. Legacy completions SSE chunk with empty choices emits [] instead of null.
+	legacy := ConvertChatCompletionSSEBlockToCompletions("data: {\"id\":\"chatcmpl-1\",\"choices\":[],\"usage\":{\"prompt_tokens\":1}}\n\n")
+	if !strings.Contains(legacy, `"choices":[]`) {
+		t.Fatalf("expected non-null empty choices array: %s", legacy)
+	}
+}

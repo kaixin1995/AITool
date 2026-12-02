@@ -113,6 +113,14 @@ func (p *Plugin) proxyProfilesEnabled(ctx context.Context) bool {
 	return settings.DeveloperProxyProfilesEnabled
 }
 
+func (p *Plugin) oauthFeaturesEnabled(ctx context.Context) bool {
+	var settings domain.SystemRuntimeSettings
+	if _, err := storage.QueryFirst(ctx, p.store.Reader, &settings, "Id = 1"); err != nil {
+		return false
+	}
+	return settings.CodexFeaturesEnabled
+}
+
 // ---- proxy-profiles 端点 ----
 
 func (p *Plugin) mountProxyProfiles(r chi.Router) {

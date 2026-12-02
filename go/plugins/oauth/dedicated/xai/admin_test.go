@@ -241,8 +241,8 @@ func TestXaiAdminModelsImportBatchAndQuota(t *testing.T) {
 	if _, err := f.writer.ExecContext(ctx, `UPDATE SystemRuntimeSettings SET CodexFeaturesEnabled=0 WHERE Id=1`); err != nil {
 		t.Fatal(err)
 	}
-	if rec404 := f.do(http.MethodGet, "/accounts", "", ""); rec404.Code != 404 {
-		t.Fatalf("feature disabled should 404, got %d", rec404.Code)
+	if rec404 := f.do(http.MethodGet, "/accounts", "", ""); rec404.Code != 404 || !strings.Contains(rec404.Body.String(), "OAuth 账号功能未启用") {
+		t.Fatalf("feature disabled should return JSON 404, got %d %s", rec404.Code, rec404.Body.String())
 	}
 	_ = bytes.NewReader
 	_ = sqlite.Open

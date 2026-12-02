@@ -806,3 +806,73 @@ func (fakePolicies) SetInTx(_ context.Context, _ *sql.Tx, _ netpolicy.AccountIde
 func (fakePolicies) DeleteInTx(context.Context, *sql.Tx, netpolicy.AccountIdentity, *string) error {
 	return nil
 }
+
+type spyBoundFactory struct {
+	rt         http.RoundTripper
+	accountOps []string
+	opPurposes []string
+}
+
+func (s *spyBoundFactory) NewRoundTripper(acct netpolicy.AccountIdentity, purpose string) http.RoundTripper {
+	s.accountOps = append(s.accountOps, acct.ProviderKey+":"+acct.AccountID+":"+purpose)
+	return s.rt
+}
+
+func (s *spyBoundFactory) NewOperationRoundTripper(_ netpolicy.NetworkOperationContext, purpose string) http.RoundTripper {
+	s.opPurposes = append(s.opPurposes, purpose)
+	return s.rt
+}
+
+func TestGoogleNetworkBindingPropagation(t *testing.T) {
+	f := newGFixture(t)
+	ctx := context.Background()
+	spy := &spyBoundFactory{rt: http.DefaultTransport}
+
+	now := f.clock
+	p := NewPlugin(PluginDeps{
+		Writer:   f.writer,
+		Reader:   f.reader,
+		HTTP:     http.DefaultClient,
+		Network:  spy,
+		Now:      func() time.Time { return now },
+	})
+	acct, err := p.Provisioner().ProvisionFromTokens(ctx, ProvisionInput{
+		AccountKind:    KindAntigravity,
+		Email:          strp("net@example.com"),
+		AccessToken:    "old-at",
+		RefreshToken:   strp("rt-net"),
+		TokenExpiresAt: now.Add(-time.Minute),
+	}, ProvisionOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.tokens.refresh = okJSON(`{"access_token":"new-at","expires_in":3600}`)
+	f.quota.models = func() (int, string) {
+		return 200, `{"models":{"gemini-x":{"quotaInfo":{"remainingFraction":0.5}}}}`
+	}
+
+	if _, err := p.Quota().Query(ctx, acct, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Refresher().RefreshForAccount(ctx, acct.Id, "old-at"); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(2 * time.Hour)
+	if out, err := p.TokenRefresher().RefreshDueAccounts(ctx); err != nil || out.Refreshed != 1 {
+		t.Fatalf("expected renewal to run on due account: %+v %v", out, err)
+	}
+	// Trigger fetchModels over HTTP router wired from Plugin
+	r := chi.NewRouter()
+	r.Route("/api/admin/google-accounts", p.Admin().Mount)
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/admin/google-accounts/accounts/"+acct.Id+"/fetch-models", nil))
+	if rec.Code != 200 {
+		t.Fatalf("fetch-models failed: %d %s", rec.Code, rec.Body.String())
+	}
+	joined := strings.Join(spy.accountOps, ",")
+	for _, want := range []string{acct.Id + ":quota", acct.Id + ":token-refresh", acct.Id + ":models"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("expected %q in google spy network calls, got %v", want, spy.accountOps)
+		}
+	}
+}

@@ -276,6 +276,9 @@ func (p *TransportPool) createClient(cfg ResolvedConfiguration) *http.Client {
 		case "http", "https":
 			transport.Proxy = http.ProxyURL(&proxyURL)
 		case "socks5":
+			if cfg.Credentials != nil {
+				proxyURL.User = url.UserPassword(cfg.Credentials.UserName, cfg.Credentials.Password)
+			}
 			transport.Proxy = http.ProxyURL(&proxyURL)
 		case "socks4", "socks4a":
 			// stdlib 不支持 SOCKS4：自实现 dialer（socks4a 由代理解析域名）。

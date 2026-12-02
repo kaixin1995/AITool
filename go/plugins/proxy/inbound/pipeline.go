@@ -281,6 +281,14 @@ func (p *pipeline) execute(ctx context.Context, w http.ResponseWriter, r *http.R
 
 		actualProto := cand.ResolveProtocolForClient(req.ClientProtocol)
 
+		if req.IsEmbeddings && !strings.EqualFold(actualProto, "OpenAI") {
+			continue
+		}
+		if strings.EqualFold(req.ClientProtocol, "Responses") && reqHasPreviousResponseID(req.RawBody) &&
+			(!strings.EqualFold(actualProto, "Responses") || protocore.IsCodexTarget(cand.BaseUrl)) {
+			continue
+		}
+
 		// 若请求带有上游引用约束，严格校验 candidate owner + namespace。
 		var ownerProvider, ownerAccount string
 		var ownerKeyGen *string
@@ -443,7 +451,7 @@ func (p *pipeline) runSingleAttempt(
 	compactAsStream := req.EnableStreaming && summarizeCompact && !req.IsCompact && req.EmitWSFrame == nil
 
 	extraCompat := p.declarativeCompatFor(cand, req.ModelName)
-	preparedBody, targetPath, upstreamStream, bridgeMode := prepareCandidateRequest(
+	preparedBody, targetPath, _, bridgeMode := prepareCandidateRequest(
 		req.ClientProtocol, actualProto, req.RawBody, cand,
 		req.EnableStreaming && !summarizeCompact && !(req.IsCompact && isPassthrough),
 		req.ReasoningEffort, req.IsEmbeddings, req.IsCompletions,
@@ -451,7 +459,7 @@ func (p *pipeline) runSingleAttempt(
 	)
 
 	isAntigravity := isGoogleManagedTarget(cand.BaseUrl, cand.ManagedSource)
-	headers, herr := resolveCandidateHeaders(cand, actualProto, isAntigravity, req.IncomingHeaders, p.d.HeaderProfiles)
+	headers, herr := resolveCandidateHeaders(cand, actualProto, isAntigravity, req.IncomingHeaders, p.d.HeaderProfiles, preparedBody)
 	if herr != nil {
 		failRes := &proxycore.ForwardResult{
 			StatusCode:   http.StatusBadRequest,
@@ -528,7 +536,7 @@ func (p *pipeline) runSingleAttempt(
 		TargetModelName:          cand.SiteModelName,
 		RequestBody:              req.RawBody,
 		PreparedRequestBody:      preparedBody,
-		EnableStreaming:          upstreamStream,
+		EnableStreaming:          req.EnableStreaming && !req.IsCompact && !summarizeCompact,
 		RequestTimeoutSeconds:    reqTimeoutSec,
 		RetryCount:               maxInt(rt.ProxyRetryCount, 0),
 		RateLimitRetryCount:      maxInt(rt.RateLimitRetryCount, 0),
@@ -688,7 +696,19 @@ func (p *pipeline) runSingleAttempt(
 			}
 		}
 		if req.EmitWSFrame != nil {
-			for _, frame := range extractWebSocketPayloadsFromSSE(string(adaptedBody)) {
+			frames := extractWebSocketPayloadsFromSSE(string(adaptedBody))
+			if len(frames) == 0 && strings.TrimSpace(string(adaptedBody)) != "" {
+				var respObj map[string]any
+				if json.Unmarshal(adaptedBody, &respObj) == nil && respObj != nil {
+					if wrapped, werr := json.Marshal(map[string]any{
+						"type":     "response.completed",
+						"response": respObj,
+					}); werr == nil {
+						frames = []string{string(wrapped)}
+					}
+				}
+			}
+			for _, frame := range frames {
 				_ = req.EmitWSFrame(frame)
 			}
 			return fwdRes, false, nil, completedID, completedOut, int64(len(adaptedBody))
@@ -1372,6 +1392,15 @@ func clientIPOnly(remoteAddr string) string {
 		return host
 	}
 	return s
+}
+
+func reqHasPreviousResponseID(raw []byte) bool {
+	var root map[string]any
+	if json.Unmarshal(raw, &root) != nil || root == nil {
+		return false
+	}
+	v, ok := root["previous_response_id"].(string)
+	return ok && strings.TrimSpace(v) != ""
 }
 
 func requestPathForTrace(r *http.Request, req *inboundRequest) string {

@@ -675,7 +675,7 @@ func populateSummaryPercents(res *AccountResult) {
 			continue
 		}
 		switch strings.ToLower(w.ID) {
-		case "five_hour", "minimax_interval", "gemini-5h":
+		case "five_hour", "five-hour", "minimax_interval", "gemini-5h":
 			if res.FiveHourUsedPercent == nil {
 				v := *w.UsedPercent
 				res.FiveHourUsedPercent = &v

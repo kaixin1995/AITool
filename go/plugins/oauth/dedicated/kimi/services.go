@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/kaixin1995/AITool/go/internal/domain"
+	"github.com/kaixin1995/AITool/go/internal/netpolicy"
 	oauthcore "github.com/kaixin1995/AITool/go/plugins/oauth/core"
 )
 
@@ -32,12 +33,13 @@ const (
 
 // CredentialRefresher 账号级凭据刷新。
 type CredentialRefresher struct {
-	Writer *sql.DB
-	Reader dbQuerier
-	OAuth  *OAuthClient
-	Cache  CacheInvalidator
-	Logger *slog.Logger
-	Now    func() time.Time
+	Writer         *sql.DB
+	Reader         dbQuerier
+	OAuth          *OAuthClient
+	NetworkFactory netpolicy.BoundClientFactory
+	Cache          CacheInvalidator
+	Logger         *slog.Logger
+	Now            func() time.Time
 }
 
 func (r *CredentialRefresher) now() time.Time {
@@ -143,7 +145,12 @@ func (r *CredentialRefresher) RefreshCredential(ctx context.Context, accountID s
 
 // refreshInternal 上游刷新 + 五列落库 + 站点 ApiKey 同步（先账号后站点，站点失败不回滚账号）。
 func (r *CredentialRefresher) refreshInternal(ctx context.Context, account *domain.KimiAccount) (string, error) {
-	tokens, err := r.OAuth.RefreshToken(ctx, deref(account.RefreshToken), deref(account.DeviceId))
+	oauth := r.OAuth
+	if r.NetworkFactory != nil && strings.TrimSpace(account.Id) != "" {
+		rt := r.NetworkFactory.NewRoundTripper(netpolicy.AccountIdentity{ProviderKey: ProviderKey, AccountID: account.Id}, "token-refresh")
+		oauth = oauth.WithTransport(rt)
+	}
+	tokens, err := oauth.RefreshToken(ctx, deref(account.RefreshToken), deref(account.DeviceId))
 	if err != nil {
 		return "", err
 	}
@@ -201,8 +208,9 @@ type QuotaService struct {
 	Writer *sql.DB
 	Reader dbQuerier
 	// HTTP 额度端点请求客户端（nil = http.DefaultClient）。
-	HTTP      *http.Client
-	Refresher *CredentialRefresher
+	HTTP           *http.Client
+	NetworkFactory netpolicy.BoundClientFactory
+	Refresher      *CredentialRefresher
 	// Invalidator 凭据失效服务（刷新被拒时标记需重新授权）。
 	Invalidator *oauthcore.InvalidationService
 	State       *oauthcore.StateWriter
@@ -481,6 +489,12 @@ func (s *QuotaService) doUpstream(ctx context.Context, account *domain.KimiAccou
 		request.Header.Set("X-Msh-Device-Id", strings.TrimSpace(deref(account.DeviceId)))
 	}
 	client := s.HTTP
+	if s.NetworkFactory != nil && strings.TrimSpace(account.Id) != "" {
+		client = &http.Client{
+			Transport: s.NetworkFactory.NewRoundTripper(netpolicy.AccountIdentity{ProviderKey: ProviderKey, AccountID: account.Id}, "quota"),
+			Timeout:   s.timeout(),
+		}
+	}
 	if client == nil {
 		client = http.DefaultClient
 	}
@@ -560,12 +574,13 @@ type RenewalOutcome struct {
 
 // TokenRefresher 周期扫描临期的 Kimi 账号（RefreshLead 30 分钟）。
 type TokenRefresher struct {
-	Writer *sql.DB
-	Reader dbQuerier
-	OAuth  *OAuthClient
-	Cache  CacheInvalidator
-	Logger *slog.Logger
-	Now    func() time.Time
+	Writer         *sql.DB
+	Reader         dbQuerier
+	OAuth          *OAuthClient
+	NetworkFactory netpolicy.BoundClientFactory
+	Cache          CacheInvalidator
+	Logger         *slog.Logger
+	Now            func() time.Time
 	// Delay 错峰（测试可置空）。
 	Delay func(d time.Duration)
 
@@ -675,7 +690,12 @@ func (t *TokenRefresher) refreshOne(ctx context.Context, account *domain.KimiAcc
 			deref(current.AccessToken) != deref(account.AccessToken) {
 			return false, nil
 		}
-		tokens, err := t.OAuth.RefreshToken(ctx, deref(current.RefreshToken), deref(current.DeviceId))
+		oauth := t.OAuth
+		if t.NetworkFactory != nil && strings.TrimSpace(current.Id) != "" {
+			rt := t.NetworkFactory.NewRoundTripper(netpolicy.AccountIdentity{ProviderKey: ProviderKey, AccountID: current.Id}, "token-refresh")
+			oauth = oauth.WithTransport(rt)
+		}
+		tokens, err := oauth.RefreshToken(ctx, deref(current.RefreshToken), deref(current.DeviceId))
 		if err != nil {
 			return false, err
 		}

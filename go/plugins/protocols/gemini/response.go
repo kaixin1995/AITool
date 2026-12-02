@@ -224,6 +224,7 @@ func BuildAnthropicResponseFromGeminiSSE(sseText, modelName string) ([]byte, err
 	for _, payload := range extractGeminiSseDataPayloads(sseText) {
 		root := parseJSONObj(payload)
 		if root == nil {
+			conversionFailed = true
 			continue
 		}
 		response := unwrapGeminiResponse(root)
@@ -251,8 +252,7 @@ func BuildAnthropicResponseFromGeminiSSE(sseText, modelName string) ([]byte, err
 			state.FinishReason = finish
 		}
 	}
-	_ = conversionFailed
-	if state.FinishReason == "" {
+	if conversionFailed || state.FinishReason == "" {
 		return nil, errConvFailedG
 	}
 
@@ -278,10 +278,12 @@ func BuildOpenAIResponseFromGeminiSSE(sseText, modelName string) ([]byte, error)
 	var textBuilder, reasoningBuilder strings.Builder
 	var toolCalls []any
 	hasToolUse := false
+	conversionFailed := false
 
 	for _, payload := range extractGeminiSseDataPayloads(sseText) {
 		root := parseJSONObj(payload)
 		if root == nil {
+			conversionFailed = true
 			continue
 		}
 		response := unwrapGeminiResponse(root)
@@ -335,7 +337,7 @@ func BuildOpenAIResponseFromGeminiSSE(sseText, modelName string) ([]byte, error)
 		}
 	}
 
-	if state.FinishReason == "" {
+	if conversionFailed || state.FinishReason == "" {
 		return nil, errConvFailedG
 	}
 	message := map[string]any{"role": "assistant"}

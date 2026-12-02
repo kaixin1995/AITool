@@ -198,7 +198,11 @@ type accountSummary struct {
 	Email              *string         `json:"email"`
 	UserID             *string         `json:"userId"`
 	DeviceID           *string         `json:"deviceId"`
+	PlanType           string          `json:"planType"`
 	IsEnabled          bool            `json:"isEnabled"`
+	RequiresReauth     bool            `json:"requiresReauth"`
+	IsQuotaCooling     bool            `json:"isQuotaCooling"`
+	QuotaCoolingUntil  *string         `json:"quotaCoolingUntil"`
 	TokenExpiresAt     stjTime         `json:"tokenExpiresAt"`
 	LastRefreshAt      stjTime         `json:"lastRefreshAt"`
 	CreatedAt          stjTime         `json:"createdAt"`
@@ -213,7 +217,9 @@ type accountSummary struct {
 func (a *AdminAPI) summary(acct *domain.KimiAccount, message *string, selectedModels []string) accountSummary {
 	s := accountSummary{
 		ID: acct.Id, DisplayName: acct.DisplayName, Email: acct.Email, UserID: acct.UserId, DeviceID: acct.DeviceId,
-		IsEnabled: acct.IsEnabled, TokenExpiresAt: stjTimeDb(acct.TokenExpiresAt), LastRefreshAt: stjTimeDb(acct.LastRefreshAt),
+		PlanType: "Kimi Code", IsEnabled: acct.IsEnabled, RequiresReauth: acct.RequiresReauth,
+		IsQuotaCooling: false, QuotaCoolingUntil: nil,
+		TokenExpiresAt: stjTimeDb(acct.TokenExpiresAt), LastRefreshAt: stjTimeDb(acct.LastRefreshAt),
 		CreatedAt: stjTimeDb(&acct.CreatedAt), LinkedSiteID: acct.LinkedSiteId, SelectedModels: selectedModels,
 		LastQuotaCheckedAt: stjTimeDb(acct.LastQuotaCheckedAt), Message: message,
 	}
@@ -598,7 +604,28 @@ type remoteModelItem struct {
 	IsEnabled         bool    `json:"isEnabled"`
 }
 
-// fetchModels 拉取账号可用模型（基准目录 + 上游归并，附映射状态）。
+func (a *AdminAPI) fetcherForAccount(acct netpolicy.AccountIdentity, purpose string) *ModelFetcher {
+	base := a.d.ModelFetcher
+	if base == nil {
+		base = &ModelFetcher{}
+	}
+	if a.d.NetworkFactory == nil {
+		return base
+	}
+	timeout := base.Timeout
+	if timeout == 0 && base.HTTP != nil && base.HTTP.Timeout > 0 {
+		timeout = base.HTTP.Timeout
+	}
+	rt := a.d.NetworkFactory.NewRoundTripper(acct, purpose)
+	return &ModelFetcher{
+		HTTP:     &http.Client{Transport: rt, Timeout: timeout},
+		Logger:   base.Logger,
+		Timeout:  base.Timeout,
+		Endpoint: base.Endpoint,
+	}
+}
+
+// fetchModels 拉取账号可用模型（基准目录 + 上游归并，附映射状态；401 经凭据恢复链刷新一次后重试）。
 func (a *AdminAPI) fetchModels(w http.ResponseWriter, r *http.Request) {
 	if !a.featureOn(w, r) {
 		return
@@ -612,15 +639,31 @@ func (a *AdminAPI) fetchModels(w http.ResponseWriter, r *http.Request) {
 		writeBare(w, http.StatusNotFound, bareMessage{"账号不存在"})
 		return
 	}
-	fetcher := a.d.ModelFetcher
-	if fetcher == nil {
-		fetcher = &ModelFetcher{}
+	fetcher := a.fetcherForAccount(netpolicy.AccountIdentity{ProviderKey: ProviderKey, AccountID: account.Id}, "models")
+	var invCache func()
+	if a.d.Refresher != nil {
+		invCache = a.d.Refresher.invalidate
 	}
-	models, err := fetcher.Fetch(r.Context(), deref(account.AccessToken), deref(account.DeviceId))
+	recovery := &oauthcore.ModelRefetch{
+		Writer:      a.d.Writer,
+		Reader:      a.d.Reader,
+		Invalidator: &oauthcore.InvalidationService{Writer: a.d.Writer, InvalidateCache: invCache},
+		Providers:   map[string]oauthcore.RefreshProvider{ProviderKey: a.d.Refresher},
+	}
+	raw, err := recovery.FetchWithRecovery(r.Context(), credentialSnapshot(account), func(ctx context.Context, token string) (any, error) {
+		return fetcher.Fetch(ctx, token, deref(account.DeviceId))
+	}, false)
+	var models []RemoteModel
 	if err != nil {
-		// 失败回落默认目录（对齐 .NET catch → fallback）。
+		var unauth oauthcore.ModelAccessTokenUnauthorized
+		if errors.As(err, &unauth) || errors.Is(err, oauthcore.ModelAccessTokenUnauthorized{}) {
+			writeBare(w, http.StatusUnauthorized, bareMessage{err.Error()})
+			return
+		}
 		a.d.Logger.Warn("Kimi fetch models failed, fallback to default catalog", "error", err)
 		models = defaultCatalog()
+	} else {
+		models, _ = raw.([]RemoteModel)
 	}
 	mappings, err := queryMappingsT(r.Context(), a.d.Reader, account.LinkedSiteId)
 	if err != nil {

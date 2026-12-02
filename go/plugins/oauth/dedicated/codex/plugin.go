@@ -208,15 +208,15 @@ func (p *Plugin) build() *services {
 	if state == nil {
 		state = oauthcore.NewStateWriter(d.Writer, d.Reader)
 	}
-	refresher := &CredentialRefresher{Writer: d.Writer, Reader: d.Reader, OAuth: oauth, Now: p.now(), Invalidate: invalidate}
+	refresher := &CredentialRefresher{Writer: d.Writer, Reader: d.Reader, OAuth: oauth, Network: d.Network, Now: p.now(), Invalidate: invalidate}
 	renewal := NewTokenRefresher(d.Writer, d.Reader, oauth, logger)
-	renewal.Now, renewal.Invalidate = p.now(), invalidate
+	renewal.Now, renewal.Network, renewal.Invalidate = p.now(), d.Network, invalidate
 	// CodexQuotaService：HttpClient 20s。
 	quota := NewQuotaService(d.Writer, d.Reader, versions, refresher, invalidator, state, logger)
-	quota.HTTP, quota.Now, quota.Pricing = client(20*time.Second), p.now(), d.Pricing
-	cooldown := &CooldownService{Writer: d.Writer, Reader: d.Reader, OAuth: oauth, Logger: logger, Now: p.now(), Invalidate: invalidate}
+	quota.HTTP, quota.Network, quota.Now, quota.Pricing = client(20*time.Second), d.Network, p.now(), d.Pricing
+	cooldown := &CooldownService{Writer: d.Writer, Reader: d.Reader, OAuth: oauth, Network: d.Network, Logger: logger, Now: p.now(), Invalidate: invalidate}
 	// ICodexResetCreditsService：30s。
-	reset := &ResetCreditsService{HTTP: client(30 * time.Second), Logger: logger}
+	reset := &ResetCreditsService{HTTP: client(30 * time.Second), Network: d.Network, Logger: logger}
 	var policies PolicyStore
 	if ps, ok := d.Operations.(PolicyStore); ok {
 		policies = ps

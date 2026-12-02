@@ -57,6 +57,8 @@ type AdminDeps struct {
 	ModelRecovery *oauthcore.ModelRefetch
 	// Invalidator 凭据失效服务。
 	Invalidator *oauthcore.InvalidationService
+	// Network 账号 / 操作级出口网络绑定（可空 = 不绑定）。
+	Network netpolicy.BoundClientFactory
 	// Operations 登录 / 导入的操作级网络上下文构造方（nil = 策略服务不可用）。
 	Operations netpolicy.OperationPreparer
 	// FeatureEnabled OAuth 功能总开关（false → 全部 404）。
@@ -516,14 +518,44 @@ func (a *AdminAPI) completeOAuth(w http.ResponseWriter, r *http.Request) {
 
 // oauthFor 操作级绑定的 OAuth 客户端（未配置网络绑定时走共享客户端）。
 func (a *AdminAPI) oauthFor(op netpolicy.NetworkOperationContext, purpose string) *OAuthClient {
+	if a.d.Network != nil {
+		return a.d.OAuth.WithTransport(a.d.Network.NewOperationRoundTripper(op, purpose), persistTimeout)
+	}
 	return a.d.OAuth
+}
+
+func (a *AdminAPI) modelFetcherForAccount(accountID, purpose string) *ModelFetcher {
+	base := a.d.ModelFetcher
+	if base == nil {
+		base = &ModelFetcher{}
+	}
+	if a.d.Network == nil {
+		return base
+	}
+	timeout := persistTimeout
+	if base.Timeout > 0 {
+		timeout = base.Timeout
+	} else if base.HTTP != nil && base.HTTP.Timeout > 0 {
+		timeout = base.HTTP.Timeout
+	}
+	rt := a.d.Network.NewRoundTripper(netpolicy.AccountIdentity{ProviderKey: ProviderKey, AccountID: accountID}, purpose)
+	return &ModelFetcher{
+		HTTP:     &http.Client{Transport: rt, Timeout: timeout},
+		Profiles: base.Profiles,
+		Endpoint: base.Endpoint,
+		Timeout:  base.Timeout,
+	}
 }
 
 // buildProvisionInput 对齐 BuildProvisionInputAsync：经 loadCodeAssist 探测项目 / tier / 积分，经 userinfo 取邮箱。
 func (a *AdminAPI) buildProvisionInput(ctx context.Context, accountKind string, tokens *TokenSet, displayName, projectId *string,
 	operation *netpolicy.NetworkOperationContext) (ProvisionInput, error) {
 	kind := NormalizeKind(accountKind)
-	oauth := a.oauthFor(netpolicy.NetworkOperationContext{}, "account-metadata")
+	var op netpolicy.NetworkOperationContext
+	if operation != nil {
+		op = *operation
+	}
+	oauth := a.oauthFor(op, "account-metadata")
 	profile := oauth.LoadCodeAssistProfile(ctx, kind, tokens.AccessToken)
 	if isEmptyPtr(projectId) {
 		projectId = profile.ProjectID
@@ -608,7 +640,7 @@ func (a *AdminAPI) importCredential(w http.ResponseWriter, r *http.Request) {
 				if selection == nil {
 					return policyError("network_selection_required", "An explicit network selection is required for an unknown credential.")
 				}
-				unknownTokens, err := a.refreshWithSafety(r.Context(), kind, *refreshToken)
+				unknownTokens, err := a.refreshWithSafety(r.Context(), kind, *refreshToken, importOperation, "credential-import")
 				if err != nil {
 					return err
 				}
@@ -667,7 +699,7 @@ func (a *AdminAPI) importCredential(w http.ResponseWriter, r *http.Request) {
 				return policyError("account_identity_required", "Google account identity is ambiguous.")
 			}
 			refreshKind := current.AccountKind
-			tokens, err := a.refreshWithSafety(r.Context(), refreshKind, *refreshToken)
+			tokens, err := a.refreshWithSafety(r.Context(), refreshKind, *refreshToken, operation, "credential-import")
 			if err != nil {
 				return err
 			}
@@ -731,13 +763,13 @@ type importMessage struct{ message string }
 func (e *importMessage) Error() string { return e.message }
 
 // refreshWithSafety 刷新令牌：刷新一旦开始，取消不得丢弃已成功轮换的凭证（独立 30s 超时）。
-func (a *AdminAPI) refreshWithSafety(ctx context.Context, kind, refreshToken string) (*TokenSet, error) {
+func (a *AdminAPI) refreshWithSafety(ctx context.Context, kind, refreshToken string, op netpolicy.NetworkOperationContext, purpose string) (*TokenSet, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	safety, cancel := context.WithTimeout(context.WithoutCancel(ctx), persistTimeout)
 	defer cancel()
-	return a.d.OAuth.RefreshToken(safety, kind, refreshToken)
+	return a.oauthFor(op, purpose).RefreshToken(safety, kind, refreshToken)
 }
 
 func withRefreshFallback(tokens *TokenSet, fallback string) *TokenSet {
@@ -1098,7 +1130,12 @@ func (a *AdminAPI) updateAccount(w http.ResponseWriter, r *http.Request) {
 			writeBare(w, http.StatusNotFound, bareMessage{"账号不存在"})
 			return
 		}
-		tokens, err := a.refreshWithSafety(r.Context(), account.AccountKind, *req.RefreshToken)
+		legacy := netpolicy.NetworkOperationContext{
+			Account:      &netpolicy.AccountIdentity{ProviderKey: ProviderKey, AccountID: account.Id},
+			IsolationKey: strings.ToLower(strings.ReplaceAll(account.Id, "-", "")),
+			Selection:    netpolicy.AccountNetworkSelection{Mode: netpolicy.ModeLegacy},
+		}
+		tokens, err := a.refreshWithSafety(r.Context(), account.AccountKind, *req.RefreshToken, legacy, "token-refresh")
 		if err != nil {
 			a.internalError(w, err)
 			return
@@ -1107,11 +1144,6 @@ func (a *AdminAPI) updateAccount(w http.ResponseWriter, r *http.Request) {
 		if _, err := a.d.Provisioner.PersistImportedRotation(r.Context(), account.Id, tokens); err != nil {
 			a.internalError(w, err)
 			return
-		}
-		legacy := netpolicy.NetworkOperationContext{
-			Account:      &netpolicy.AccountIdentity{ProviderKey: ProviderKey, AccountID: account.Id},
-			IsolationKey: strings.ToLower(strings.ReplaceAll(account.Id, "-", "")),
-			Selection:    netpolicy.AccountNetworkSelection{Mode: netpolicy.ModeLegacy},
 		}
 		input, err := a.buildProvisionInput(r.Context(), account.AccountKind, tokens, req.DisplayName, account.ProjectId, &legacy)
 		if err != nil {
@@ -1182,10 +1214,7 @@ func (a *AdminAPI) fetchModels(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	snapshot := credentialSnapshot(credentialAccount)
-	fetcher := a.d.ModelFetcher
-	if fetcher == nil {
-		fetcher = &ModelFetcher{}
-	}
+	fetcher := a.modelFetcherForAccount(account.Id, "models")
 	alreadyRefreshed := credentialAccount != account
 	result, err := a.modelRecovery().FetchWithRecovery(ctx, snapshot, func(ctx context.Context, token string) (any, error) {
 		return fetcher.Fetch(ctx, account.AccountKind, token)

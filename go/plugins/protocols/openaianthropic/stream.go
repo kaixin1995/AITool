@@ -112,6 +112,7 @@ func (s *AnthropicStreamState) ConvertChunk(chunkJSON string) string {
 	var out strings.Builder
 	var root map[string]any
 	if json.Unmarshal([]byte(chunkJSON), &root) != nil {
+		s.ConversionFailed = true
 		return ""
 	}
 	// usage 提取（覆盖语义：非零才覆盖）
@@ -151,6 +152,10 @@ func (s *AnthropicStreamState) ConvertChunk(chunkJSON string) string {
 		choice := obj(c)
 		if choice == nil {
 			continue
+		}
+		// finish_reason（允许无 delta 仅含 finish_reason 的收尾块）
+		if fr, ok := choice["finish_reason"].(string); ok && fr != "" && s.StopReason == "" {
+			s.StopReason = mapFinish(fr)
 		}
 		delta := obj(choice["delta"])
 		if delta == nil {
@@ -206,7 +211,7 @@ func (s *AnthropicStreamState) ConvertChunk(chunkJSON string) string {
 					})))
 					s.thinkingOpen = false
 				}
-				id := str(tcObj["id"])
+				id := orDefault(str(tcObj["id"]), "call_"+randHex12())
 				name := ""
 				if fn != nil {
 					name = str(fn["name"])
@@ -232,10 +237,7 @@ func (s *AnthropicStreamState) ConvertChunk(chunkJSON string) string {
 				}
 			}
 		}
-		// finish_reason
-		if fr, ok := choice["finish_reason"].(string); ok && fr != "" && s.StopReason == "" {
-			s.StopReason = mapFinish(fr)
-		}
+		// finish_reason 已在块首处理
 	}
 	return out.String()
 }
@@ -246,6 +248,8 @@ func mapFinish(fr string) string {
 		return "max_tokens"
 	case "tool_calls":
 		return "tool_use"
+	case "content_filter":
+		return "refusal"
 	default:
 		return "end_turn"
 	}

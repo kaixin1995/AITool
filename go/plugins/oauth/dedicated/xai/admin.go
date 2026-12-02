@@ -126,8 +126,12 @@ func (a *AdminAPI) invalidate() {
 func (a *AdminAPI) requireFeature(w http.ResponseWriter, r *http.Request) bool {
 	if a.d.FeatureEnabled != nil {
 		enabled, err := a.d.FeatureEnabled(r.Context())
-		if err != nil || !enabled {
-			http.NotFound(w, r)
+		if err != nil {
+			mvcbind.WriteInternalError(w)
+			return false
+		}
+		if !enabled {
+			writeMsg(w, http.StatusNotFound, "OAuth 账号功能未启用")
 			return false
 		}
 		return true
@@ -135,7 +139,7 @@ func (a *AdminAPI) requireFeature(w http.ResponseWriter, r *http.Request) bool {
 	if a.d.Reader != nil {
 		var enabled int
 		if err := a.d.Reader.QueryRowContext(r.Context(), `SELECT CodexFeaturesEnabled FROM SystemRuntimeSettings WHERE Id=1`).Scan(&enabled); err == nil && enabled == 0 {
-			http.NotFound(w, r)
+			writeMsg(w, http.StatusNotFound, "OAuth 账号功能未启用")
 			return false
 		}
 	}
@@ -989,8 +993,11 @@ func (a *AdminAPI) importCredential(w http.ResponseWriter, r *http.Request) {
 			op.Account = &idCopy
 		}
 		if a.d.NetworkFactory != nil && selection == nil && existing == nil && strings.TrimSpace(input.AccessToken) == "" {
-			writeXaiError(w, "", netpolicy.Err("network_selection_required", "An explicit network selection is required for credentials whose account cannot be identified before refresh."))
-			return
+			failures = append(failures, map[string]any{
+				"fileName": item.fileName,
+				"error":    "An explicit network selection is required for credentials whose account cannot be identified before refresh.",
+			})
+			continue
 		}
 		if strings.TrimSpace(input.AccessToken) == "" && !isBlankPtr(input.RefreshToken) {
 			tokens, err := a.oauthForOperation(op, "credential-import").RefreshToken(r.Context(), *input.RefreshToken)

@@ -85,7 +85,7 @@ func (s *anthToOpenAISession) Feed(ev, payload string) string {
 }
 func (s *anthToOpenAISession) Complete() string { return "" }
 func (s *anthToOpenAISession) Usage() (int64, int64, int64) {
-	return s.state.InputTokens, s.state.CachedTokens, s.state.OutputTokens
+	return s.state.InputTokens, s.state.CachedTokens + s.state.CacheCreationTokens, s.state.OutputTokens
 }
 func (s *anthToOpenAISession) ConversionFailed() bool { return false }
 func (s *anthToOpenAISession) Completed() bool        { return s.state.ReceivedMessageStop }
@@ -168,7 +168,7 @@ func (s *openAIToAnthSession) Complete() string {
 	return out.String()
 }
 func (s *openAIToAnthSession) Usage() (int64, int64, int64) {
-	return s.state.InputTokens, s.state.CachedTokens, s.state.OutputTokens
+	return s.state.InputTokens, s.state.CachedTokens + s.state.CacheCreationTokens, s.state.OutputTokens
 }
 func (s *openAIToAnthSession) ConversionFailed() bool { return s.state.ConversionFailed }
 func (s *openAIToAnthSession) Completed() bool        { return s.completed }
@@ -217,15 +217,23 @@ func (s *respToAnthSession) Complete() string {
 	return out.String()
 }
 func (s *respToAnthSession) Usage() (int64, int64, int64) {
-	var in, cached, out int64
+	var totalIn, cacheRead, cacheWrite, out int64
 	if s.state.TotalInput != nil {
-		in = int64(*s.state.TotalInput)
+		totalIn = int64(*s.state.TotalInput)
 	}
 	if s.state.CacheRead != nil {
-		cached = int64(*s.state.CacheRead)
+		cacheRead = int64(*s.state.CacheRead)
+	}
+	if s.state.CacheWrite != nil {
+		cacheWrite = int64(*s.state.CacheWrite)
 	}
 	if s.state.Output != nil {
 		out = int64(*s.state.Output)
+	}
+	cached := cacheRead + cacheWrite
+	in := totalIn - cached
+	if in < 0 {
+		in = 0
 	}
 	return in, cached, out
 }

@@ -14,7 +14,7 @@ func AnthropicToResponses(body []byte, model string, streaming bool) ([]byte, er
 	if json.Unmarshal(body, &root) != nil || root == nil {
 		return body, nil
 	}
-	_, toolNameForwardMap := buildResponsesToolNameMaps(extractAnthropicToolNames(root))
+	toolNameForwardMap, _ := buildResponsesToolNameMaps(extractAnthropicToolNames(root))
 
 	input := []any{}
 	var instructions string
@@ -506,7 +506,9 @@ func parseResponsesInputToAnthropicMessages(inputNode any, messages []any, syste
 			var arguments string
 			if typ == "custom_tool_call" {
 				inputRaw := ""
-				if itemObj["input"] != nil {
+				if s, isStr := itemObj["input"].(string); isStr {
+					inputRaw = s
+				} else if itemObj["input"] != nil {
 					b, _ := json.Marshal(itemObj["input"])
 					inputRaw = string(b)
 				}

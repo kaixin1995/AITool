@@ -136,10 +136,12 @@ func (f *Forwarder) Forward(ctx context.Context, req *ForwardRequest) *ForwardRe
 	body, bodyIsPrepared := prepareRequestBody(req)
 	body = f.applyChannelRewrite(req, body)
 	isStreaming := req.EnableStreaming || (!bodyIsPrepared && isStreamingRequest(req.RequestBody))
-	fsHdr := strings.TrimSpace(req.ForwardHeaders.Get(ForceStreamHeader))
-	forceUpstreamStream := !isStreaming && (strings.EqualFold(fsHdr, "true") || fsHdr == "1")
-	if forceUpstreamStream {
-		body = forceStreamTrue(body)
+	fsHdr := strings.TrimSpace(headerGetCI(req.ForwardHeaders, ForceStreamHeader))
+	hasForceStream := strings.EqualFold(fsHdr, "true") || fsHdr == "1"
+	upstreamBodyStream := bodyIsPrepared && isStreamingRequest(body)
+	forceUpstreamStream := !isStreaming && (hasForceStream || upstreamBodyStream)
+	if forceUpstreamStream && hasForceStream {
+		body = forceStreamTrue(body, req.ProtocolType)
 	}
 	totalStart := time.Now()
 
@@ -182,7 +184,7 @@ func (f *Forwarder) Forward(ctx context.Context, req *ForwardRequest) *ForwardRe
 				return nil, advance // false → 401 刷新/429 退避重发不消耗预算
 			}
 
-			if isStreaming || forceUpstreamStream {
+			if isStreaming || (forceUpstreamStream && strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream")) {
 				res := f.consumeStreaming(ctx, resp, req, start, totalStart, forceUpstreamStream)
 				res.RateLimitRetryCount = rateLimit429Retries
 				if res.Success || res.IsCanceled || res.HasStartedStreaming || attempt >= maxAttempts-1 {
@@ -317,6 +319,36 @@ func (f *Forwarder) consumeStreaming(ctx context.Context, resp *http.Response, r
 	firstAt := int64(-1)
 	var sawDone bool
 	var sseBuf bytes.Buffer
+	var eventData strings.Builder
+	flushSSEEvent := func() bool {
+		payload := strings.TrimSpace(eventData.String())
+		eventData.Reset()
+		if payload == "" {
+			return false
+		}
+		if payload == "[DONE]" {
+			sawDone = true
+			return true
+		}
+		if strings.Contains(payload, `"type":"response.completed"`) || strings.Contains(payload, `"type": "response.completed"`) ||
+			strings.Contains(payload, `"type":"response.incomplete"`) || strings.Contains(payload, `"type": "response.incomplete"`) {
+			sawDone = true
+		} else if strings.EqualFold(req.ProtocolType, "Gemini") && geminiPayloadHasFinishReason(payload) {
+			sawDone = true
+		}
+		if in, cached, out, ok := extractUsageFromSSEPayload(payload, req.ProtocolType); ok {
+			if in > 0 {
+				res.InputTokens = in
+			}
+			if cached > 0 {
+				res.CachedTokens = cached
+			}
+			if out > 0 {
+				res.OutputTokens = out
+			}
+		}
+		return false
+	}
 	for scanner.Scan() {
 		if idleTimer != nil {
 			idleTimer.Reset(idle)
@@ -331,6 +363,9 @@ func (f *Forwarder) consumeStreaming(ctx context.Context, resp *http.Response, r
 			sseBuf.WriteByte('\n')
 		}
 		if len(line) == 0 {
+			if flushSSEEvent() {
+				break
+			}
 			continue
 		}
 		if firstAt < 0 {
@@ -344,17 +379,22 @@ func (f *Forwarder) consumeStreaming(ctx context.Context, resp *http.Response, r
 			sawDone = true
 		}
 		if strings.HasPrefix(lineStr, "data:") {
-			payload := strings.TrimSpace(lineStr[5:])
-			if payload == "[DONE]" || strings.Contains(payload, `"type":"response.completed"`) || strings.Contains(payload, `"type": "response.completed"`) || strings.Contains(payload, `"finishReason"`) {
-				sawDone = true
+			part := strings.TrimSpace(lineStr[5:])
+			if eventData.Len() > 0 {
+				prev := strings.TrimSpace(eventData.String())
+				if prev == "[DONE]" || part == "[DONE]" || json.Valid([]byte(prev)) {
+					if flushSSEEvent() {
+						break
+					}
+				} else {
+					eventData.WriteByte('\n')
+				}
 			}
-			if payload == "[DONE]" {
-				break
-			}
-			if in, cached, out, ok := extractUsageFromSSEPayload(payload, req.ProtocolType); ok {
-				res.InputTokens, res.CachedTokens, res.OutputTokens = in, cached, out
-			}
+			eventData.WriteString(part)
 		}
+	}
+	if !res.IsCanceled && eventData.Len() > 0 {
+		_ = flushSSEEvent()
 	}
 	if ctx.Err() != nil {
 		res.IsCanceled = true
@@ -576,13 +616,24 @@ func (f *Forwarder) send(ctx context.Context, req *ForwardRequest, body []byte, 
 	case googleAccount:
 		httpReq.Header.Set("Authorization", "Bearer "+apiKey)
 	case strings.EqualFold(proto, "Anthropic"):
-		if strings.EqualFold(strings.TrimSpace(req.ForwardHeaders.Get(AuthModeHeader)), "bearer") {
+		isBearer := strings.EqualFold(strings.TrimSpace(headerGetCI(req.ForwardHeaders, AuthModeHeader)), "bearer")
+		if isBearer {
 			httpReq.Header.Set("Authorization", "Bearer "+apiKey)
 		} else {
 			httpReq.Header.Set("x-api-key", apiKey)
 		}
-		if req.ForwardHeaders.Get("anthropic-version") != "" {
-			httpReq.Header.Set("anthropic-version", req.ForwardHeaders.Get("anthropic-version"))
+		if ver := strings.TrimSpace(headerGetCI(req.ForwardHeaders, "anthropic-version")); ver != "" {
+			httpReq.Header.Set("anthropic-version", ver)
+		} else {
+			httpReq.Header.Set("anthropic-version", "2023-06-01")
+		}
+		if isBearer {
+			beta := strings.TrimSpace(headerGetCI(req.ForwardHeaders, "anthropic-beta"))
+			if beta == "" {
+				httpReq.Header.Set("anthropic-beta", "oauth-2025-04-20")
+			} else if !strings.Contains(strings.ToLower(beta), "oauth-2025-04-20") {
+				httpReq.Header.Set("anthropic-beta", beta+",oauth-2025-04-20")
+			}
 		}
 	case strings.EqualFold(proto, "Gemini"):
 		httpReq.Header.Set("x-goog-api-key", apiKey)
@@ -600,6 +651,10 @@ func (f *Forwarder) send(ctx context.Context, req *ForwardRequest, body []byte, 
 		case "authorization", "x-api-key", "x-goog-api-key", "anthropic-version", "host", "content-length",
 			"x-aitool-rewrite-channel", "x-aitool-force-stream", "x-aitool-auth-mode":
 			continue // 保留上文设置的鉴权头；禁透传 hop 与内部标记头
+		case "anthropic-beta":
+			if httpReq.Header.Get("anthropic-beta") != "" {
+				continue // 已在上文并入 oauth-2025-04-20
+			}
 		}
 		for _, v := range vs {
 			httpReq.Header.Add(k, v)
@@ -677,18 +732,59 @@ func isStreamingRequest(body []byte) bool {
 	return *probe.Stream
 }
 
-// forceStreamTrue 注入 stream:true（保留既有字段）。
-func forceStreamTrue(body []byte) []byte {
+// forceStreamTrue 注入 stream:true（Chat 形态补齐 stream_options.include_usage=true）。
+func forceStreamTrue(body []byte, protocolType string) []byte {
 	var root map[string]any
 	if json.Unmarshal(body, &root) != nil {
 		return body
 	}
 	root["stream"] = true
+	if !strings.EqualFold(protocolType, "Responses") &&
+		!strings.EqualFold(protocolType, "Anthropic") &&
+		!strings.EqualFold(protocolType, "Gemini") {
+		if opts, ok := root["stream_options"].(map[string]any); ok && opts != nil {
+			opts["include_usage"] = true
+		} else {
+			root["stream_options"] = map[string]any{"include_usage": true}
+		}
+	}
 	out, err := json.Marshal(root)
 	if err != nil {
 		return body
 	}
 	return out
+}
+
+func headerGetCI(h http.Header, key string) string {
+	if h == nil {
+		return ""
+	}
+	if v := h.Get(key); v != "" {
+		return v
+	}
+	for k, vs := range h {
+		if strings.EqualFold(k, key) && len(vs) > 0 {
+			return vs[0]
+		}
+	}
+	return ""
+}
+
+func geminiPayloadHasFinishReason(payload string) bool {
+	var root map[string]any
+	if json.Unmarshal([]byte(payload), &root) != nil {
+		return false
+	}
+	for _, c := range candidatesOf(root) {
+		cand, _ := c.(map[string]any)
+		if fr, ok := cand["finishReason"].(string); ok && strings.TrimSpace(fr) != "" {
+			return true
+		}
+		if fr, ok := cand["finish_reason"].(string); ok && strings.TrimSpace(fr) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // ---- 429 退避 ----

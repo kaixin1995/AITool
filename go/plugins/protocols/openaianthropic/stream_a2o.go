@@ -186,6 +186,8 @@ func mapAnthropicStop(stop string) string {
 		return "length"
 	case "tool_use":
 		return "tool_calls"
+	case "refusal":
+		return "content_filter"
 	default:
 		return "stop"
 	}
@@ -270,7 +272,7 @@ func ConvertChatCompletionSSEBlockToCompletions(block string) string {
 		created = int64(c)
 	}
 	model, _ := root["model"].(string)
-	var outChoices []any
+	outChoices := make([]any, 0)
 	if choices, ok := root["choices"].([]any); ok {
 		for idx, rawChoice := range choices {
 			c, _ := rawChoice.(map[string]any)

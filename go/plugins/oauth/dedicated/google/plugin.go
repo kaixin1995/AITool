@@ -166,11 +166,11 @@ func (p *Plugin) build() *services {
 	}
 	oauth := NewOAuthClient(client(30*time.Second), d.Profiles)
 	models := &ModelFetcher{HTTP: client(30 * time.Second), Profiles: d.Profiles}
-	refresher := &CredentialRefresher{Writer: d.Writer, Reader: d.Reader, OAuth: oauth, Cache: d.Cache, Logger: logger, Now: p.now()}
+	refresher := &CredentialRefresher{Writer: d.Writer, Reader: d.Reader, OAuth: oauth, Network: d.Network, Cache: d.Cache, Logger: logger, Now: p.now()}
 	renewal := NewTokenRefresher(d.Writer, d.Reader, oauth, d.Cache, logger)
-	renewal.Now = p.now()
+	renewal.Now, renewal.Network = p.now(), d.Network
 	quota := NewQuotaService(d.Writer, d.Reader, refresher, invalidator, state, logger)
-	quota.HTTP, quota.Now = client(30*time.Second), p.now()
+	quota.HTTP, quota.Network, quota.Now = client(30*time.Second), d.Network, p.now()
 	quota.Headers = &DesktopHeaders{Profiles: d.Profiles}
 	var policies PolicyStore
 	if ps, ok := d.Operations.(PolicyStore); ok {
@@ -181,7 +181,7 @@ func (p *Plugin) build() *services {
 	recovery := &oauthcore.ModelRefetch{Writer: d.Writer, Reader: d.Reader, Invalidator: invalidator,
 		Providers: map[string]oauthcore.RefreshProvider{ProviderKey: refresher}}
 	admin := NewAdminAPI(AdminDeps{Writer: d.Writer, Reader: d.Reader, OAuth: oauth, ModelFetcher: models, Provisioner: provisioner,
-		Quota: quota, Refresher: refresher, ModelRecovery: recovery, Invalidator: invalidator, Operations: d.Operations,
+		Quota: quota, Refresher: refresher, ModelRecovery: recovery, Invalidator: invalidator, Network: d.Network, Operations: d.Operations,
 		FeatureEnabled: p.settingEnabled("CodexFeaturesEnabled"), Now: p.now(), Logger: logger})
 	return &services{oauth: oauth, models: models, refresher: refresher, renewal: renewal, quota: quota, provisioner: provisioner,
 		recovery: recovery, admin: admin}

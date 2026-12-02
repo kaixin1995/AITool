@@ -94,8 +94,8 @@ func writeError(w http.ResponseWriter, status int, message, errType string) {
 
 // resolveToken 提取访问令牌（Authorization Bearer 优先；x-api-key 兼容 Anthropic 客户端）。
 func resolveToken(r *http.Request) string {
-	auth := r.Header.Get("Authorization")
-	if strings.HasPrefix(auth, "Bearer ") {
+	auth := strings.TrimSpace(r.Header.Get("Authorization"))
+	if len(auth) >= 7 && strings.EqualFold(auth[:7], "Bearer ") {
 		return strings.TrimSpace(auth[7:])
 	}
 	if k := r.Header.Get("x-api-key"); k != "" {
@@ -127,24 +127,61 @@ func resolveSource(r *http.Request) string {
 
 // ---- /v1/models ----
 
+func isAnthropicModelsRequest(r *http.Request) bool {
+	return strings.TrimSpace(r.Header.Get("x-api-key")) != "" ||
+		strings.TrimSpace(r.Header.Get("anthropic-version")) != ""
+}
+
 func (p *Plugin) handleModels(w http.ResponseWriter, r *http.Request) {
 	env, ok := p.authenticate(w, r)
 	if !ok {
 		return
 	}
 	var models []domain.ModelLibraryItem
-	enabledNames := map[string]bool{}
 	_ = p.d.Cache.IterateEnabledModels(r.Context(), func(m domain.ModelLibraryItem) {
 		models = append(models, m)
-		enabledNames[m.ModelName] = true
 	})
+	if isAnthropicModelsRequest(r) {
+		items := make([]map[string]any, 0, len(models))
+		for _, m := range models {
+			if !allowedModel(env, m.ModelName) {
+				continue
+			}
+			display := m.DisplayName
+			if strings.TrimSpace(display) == "" {
+				display = m.ModelName
+			}
+			items = append(items, map[string]any{
+				"id":           m.ModelName,
+				"type":         "model",
+				"display_name": display,
+				"created_at":   m.CreatedAt.Time.UTC().Format("2006-01-02T15:04:05Z"),
+			})
+		}
+		var firstID, lastID *string
+		if len(items) > 0 {
+			s0, _ := items[0]["id"].(string)
+			sN, _ := items[len(items)-1]["id"].(string)
+			firstID, lastID = &s0, &sN
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"data":     items,
+			"has_more": false,
+			"first_id": firstID,
+			"last_id":  lastID,
+		})
+		return
+	}
 	items := make([]map[string]any, 0, len(models))
 	for _, m := range models {
 		if !allowedModel(env, m.ModelName) {
 			continue
 		}
 		items = append(items, map[string]any{
-			"id": m.ModelName, "object": "model", "owned_by": "aitool",
+			"id":       m.ModelName,
+			"object":   "model",
+			"created":  m.CreatedAt.Time.Unix(),
+			"owned_by": "aitool",
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"object": "list", "data": items})
@@ -165,8 +202,17 @@ func (p *Plugin) handleModelDetail(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "模型不存在", "model_not_found")
 		return
 	}
+	if isAnthropicModelsRequest(r) {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"id":           modelID,
+			"type":         "model",
+			"display_name": modelID,
+			"created_at":   "2025-01-01T00:00:00Z",
+		})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"id": modelID, "object": "model", "owned_by": "aitool",
+		"id": modelID, "object": "model", "created": 0, "owned_by": "aitool",
 	})
 }
 
@@ -176,7 +222,7 @@ type authEnvelope struct {
 	Source    string
 }
 
-// allowedModel AccessKey 路由白名单（空=全部）。
+// allowedModel AccessKey 路由白名单（空=全部；大小写不敏感）。
 func allowedModel(env *authEnvelope, modelName string) bool {
 	if env == nil || env.AccessKey == nil {
 		return false
@@ -185,7 +231,7 @@ func allowedModel(env *authEnvelope, modelName string) bool {
 	if len(allowed) == 0 {
 		return true
 	}
-	return allowed[modelName]
+	return allowed[strings.ToLower(strings.TrimSpace(modelName))]
 }
 
 func parseAllowed(jsonStr string) map[string]bool {
@@ -196,7 +242,9 @@ func parseAllowed(jsonStr string) map[string]bool {
 	var arr []string
 	if json.Unmarshal([]byte(jsonStr), &arr) == nil {
 		for _, a := range arr {
-			out[a] = true
+			if k := strings.ToLower(strings.TrimSpace(a)); k != "" {
+				out[k] = true
+			}
 		}
 	}
 	return out

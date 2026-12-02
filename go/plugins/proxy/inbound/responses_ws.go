@@ -361,8 +361,28 @@ func hasCompleteLocalTranscript(normalized []byte) bool {
 	if json.Unmarshal(normalized, &root) != nil || root == nil {
 		return false
 	}
+	if _, hasConv := root["conversation"]; hasConv {
+		return false
+	}
 	if v, ok := root["previous_response_id"].(string); ok && strings.TrimSpace(v) != "" {
 		return false
+	}
+	items, ok := root["input"].([]any)
+	if !ok {
+		return false
+	}
+	for _, it := range items {
+		obj, ok := it.(map[string]any)
+		if !ok {
+			return false
+		}
+		typ, hasType := obj["type"].(string)
+		if strings.EqualFold(strings.TrimSpace(typ), "item_reference") {
+			return false
+		}
+		if _, hasID := obj["id"]; hasID && !hasType {
+			return false
+		}
 	}
 	return true
 }

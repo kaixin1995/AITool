@@ -101,10 +101,14 @@ func copyIfPresent(src, dst map[string]any, key string) {
 	}
 }
 
-// addAccumulatorMsg 消息累积收缩（单 text 块 → 纯字符串，对齐 .NET AddAccumulatorToMessages）。
+// addAccumulatorMsg 消息累积收缩（单 text 块 → 纯字符串；同 role 连续合并时原地更新消息 content 切片）。
 func addAccumulatorMsg(messages *[]any, role string, blocks []any, lastRole *string, lastBlocks **[]any) {
-	if *lastRole == role && *lastBlocks != nil {
-		**lastBlocks = append(**lastBlocks, blocks...)
+	if *lastRole == role && *lastBlocks != nil && len(*messages) > 0 {
+		merged := append(**lastBlocks, blocks...)
+		**lastBlocks = merged
+		if prevMsg := obj((*messages)[len(*messages)-1]); prevMsg != nil {
+			prevMsg["content"] = merged
+		}
 		return
 	}
 	msg := map[string]any{"role": role}
@@ -112,15 +116,15 @@ func addAccumulatorMsg(messages *[]any, role string, blocks []any, lastRole *str
 		if bi := obj(blocks[0]); bi != nil && bi["type"] == "text" {
 			msg["content"] = bi["text"]
 			*messages = append(*messages, msg)
-			b := blocks
+			b := append([]any(nil), blocks...)
 			*lastRole = role
 			*lastBlocks = &b
 			return
 		}
 	}
-	msg["content"] = blocks
+	b := append([]any(nil), blocks...)
+	msg["content"] = b
 	*messages = append(*messages, msg)
-	b := blocks
 	*lastRole = role
 	*lastBlocks = &b
 }
@@ -351,30 +355,48 @@ func convertOpenAIToolsToAnthropic(root, payload map[string]any) {
 }
 
 // convertOpenAIToolChoiceToAnthropic 对齐 .NET：字符串→{"type":"auto"/"any"/"none"}，
-// 对象 function→{"type":"tool","name":...}。
+// 对象 function→{"type":"tool","name":...}；并把顶层 parallel_tool_calls 映射为 disable_parallel_tool_use。
 func convertOpenAIToolChoiceToAnthropic(root, payload map[string]any) {
-	tc, ok := root["tool_choice"]
-	if !ok {
+	tc, hasTC := root["tool_choice"]
+	ptc, hasPTC := root["parallel_tool_calls"].(bool)
+	if !hasTC {
+		if hasPTC && !ptc && len(arr(payload["tools"])) > 0 {
+			payload["tool_choice"] = map[string]any{
+				"type":                      "auto",
+				"disable_parallel_tool_use": true,
+			}
+		}
 		return
 	}
+	var out map[string]any
 	switch v := tc.(type) {
 	case string:
-		payload["tool_choice"] = map[string]any{"type": choiceO2A(v)}
+		out = map[string]any{"type": choiceO2A(v)}
 	case map[string]any:
 		t, _ := v["type"].(string)
 		if t == "function" {
 			if fn := obj(v["function"]); fn != nil {
 				if name, has := fn["name"]; has {
-					payload["tool_choice"] = map[string]any{"type": "tool", "name": name}
-					return
+					out = map[string]any{"type": "tool", "name": name}
 				}
 			}
 		}
-		payload["tool_choice"] = map[string]any{"type": choiceO2A(t)}
+		if out == nil {
+			out = map[string]any{"type": choiceO2A(t)}
+		}
 		if dptu, has := v["disable_parallel_tool_use"].(bool); has {
-			payload["parallel_tool_calls"] = !dptu
+			out["disable_parallel_tool_use"] = dptu
 		}
 	}
+	if out == nil {
+		return
+	}
+	if hasPTC {
+		if out["type"] != "none" {
+			out["disable_parallel_tool_use"] = !ptc
+		}
+	}
+	payload["tool_choice"] = out
 }
 
 func choiceO2A(s string) string {
@@ -391,11 +413,42 @@ func choiceO2A(s string) string {
 }
 
 func convertOpenAIWebSearchToAnthropic(root, payload map[string]any) {
-	if _, has := root["web_search_options"]; has {
-		payload["tools"] = append(arr(payload["tools"]), map[string]any{
-			"type": "web_search_20250305", "name": "web_search",
-		})
+	wsRaw, has := root["web_search_options"]
+	if !has {
+		return
 	}
+	tool := map[string]any{
+		"type": "web_search_20250305",
+		"name": "web_search",
+	}
+	if ws := obj(wsRaw); ws != nil {
+		switch strings.ToLower(strings.TrimSpace(str(ws["search_context_size"]))) {
+		case "low":
+			tool["max_uses"] = 3
+		case "medium":
+			tool["max_uses"] = 5
+		case "high":
+			tool["max_uses"] = 10
+		}
+		if ul := obj(ws["user_location"]); ul != nil {
+			loc := ul
+			if approx := obj(ul["approximate"]); approx != nil {
+				loc = approx
+			}
+			mapped := map[string]any{"type": "approximate"}
+			hasLoc := false
+			for _, k := range []string{"city", "region", "country", "timezone"} {
+				if v := strings.TrimSpace(str(loc[k])); v != "" {
+					mapped[k] = v
+					hasLoc = true
+				}
+			}
+			if hasLoc {
+				tool["user_location"] = mapped
+			}
+		}
+	}
+	payload["tools"] = append(arr(payload["tools"]), tool)
 }
 
 // AnthropicToOpenAI 对齐 .NET BuildOpenAiRequestFromAnthropic。
@@ -559,10 +612,12 @@ func convertAnthropicToolChoiceToOpenAI(root, payload map[string]any) {
 				payload["tool_choice"] = map[string]any{
 					"type": "function", "function": map[string]any{"name": name},
 				}
-				return
+			} else {
+				payload["tool_choice"] = choiceA2O(t)
 			}
+		} else {
+			payload["tool_choice"] = choiceA2O(t)
 		}
-		payload["tool_choice"] = choiceA2O(t)
 		if dptu, has := tcObj["disable_parallel_tool_use"].(bool); has {
 			payload["parallel_tool_calls"] = !dptu
 		}
@@ -867,12 +922,27 @@ func extractOpenAIContentAsString(content any) string {
 	return strings.Join(textParts, "\n")
 }
 
+func stripBillingHeaderLines(s string) string {
+	if !strings.Contains(strings.ToLower(s), "x-anthropic-billing-header:") {
+		return s
+	}
+	lines := strings.Split(s, "\n")
+	kept := make([]string, 0, len(lines))
+	for _, line := range lines {
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(line)), "x-anthropic-billing-header:") {
+			continue
+		}
+		kept = append(kept, line)
+	}
+	return strings.TrimSpace(strings.Join(kept, "\n"))
+}
+
 func extractSystemContent(systemNode any) string {
 	if systemNode == nil {
 		return ""
 	}
 	if s, isStr := systemNode.(string); isStr {
-		return s
+		return stripBillingHeaderLines(s)
 	}
 	blocks := arr(systemNode)
 	if blocks == nil {
@@ -886,7 +956,10 @@ func extractSystemContent(systemNode any) string {
 		}
 		if str(bi["type"]) == "text" {
 			if t, ok := bi["text"].(string); ok {
-				textParts = append(textParts, t)
+				cleaned := stripBillingHeaderLines(t)
+				if cleaned != "" {
+					textParts = append(textParts, cleaned)
+				}
 			}
 		}
 	}

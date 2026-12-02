@@ -202,8 +202,12 @@ func compactTranscript(root map[string]any, maximum, perItem int) string {
 					}
 					text = strings.Join(lines, "\n")
 				} else if content, has := item["content"]; has && content != nil {
-					b, _ := json.Marshal(content)
-					text = string(b)
+					if s, isStr := content.(string); isStr {
+						text = s
+					} else {
+						b, _ := json.Marshal(content)
+						text = string(b)
+					}
 				}
 			case "function_call", "custom_tool_call":
 				arguments := ""
@@ -250,17 +254,19 @@ func compactTranscript(root map[string]any, maximum, perItem int) string {
 		}
 	}
 	result := strings.Join(parts, "\n")
-	if len(result) <= maximum {
+	runes := []rune(result)
+	if len(runes) <= maximum {
 		return result
 	}
-	return "[Earlier conversation omitted]\n" + result[len(result)-maximum:]
+	return "[Earlier conversation omitted]\n" + string(runes[len(runes)-maximum:])
 }
 
 func truncateText(text string, maxLen int) string {
-	if len(text) <= maxLen {
+	runes := []rune(text)
+	if len(runes) <= maxLen {
 		return text
 	}
-	return text[:maxLen] + "\n[truncated]"
+	return string(runes[:maxLen]) + "\n[truncated]"
 }
 
 // BuildLocalCompactResponse 本地兜底压缩响应：转录节选直接作为摘要（无模型参与）。

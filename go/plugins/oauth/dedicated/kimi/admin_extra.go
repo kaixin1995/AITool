@@ -506,11 +506,11 @@ func (a *AdminAPI) importCredential(w http.ResponseWriter, r *http.Request) {
 			op.Account = &idCopy
 		}
 		if a.d.NetworkFactory != nil && selection == nil && existing == nil && strings.TrimSpace(input.AccessToken) == "" {
-			writeBare(w, http.StatusBadRequest, bareCodeMessage{
-				Code:    "network_selection_required",
-				Message: "An explicit network selection is required for credentials whose account cannot be identified before refresh.",
+			failures = append(failures, map[string]any{
+				"fileName": item.fileName,
+				"error":    "An explicit network selection is required for credentials whose account cannot be identified before refresh.",
 			})
-			return
+			continue
 		}
 		if strings.TrimSpace(input.AccessToken) == "" && !isBlankPtr(input.RefreshToken) {
 			tokens, err := a.oauthForOperation(op, "credential-import").RefreshToken(r.Context(), *input.RefreshToken, deref(input.DeviceID))

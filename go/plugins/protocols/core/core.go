@@ -44,15 +44,15 @@ func IsCodexTarget(targetBaseURL string) bool {
 		strings.Contains(strings.ToLower(targetBaseURL), "chatgpt.com/backend-api")
 }
 
-// IsAntigravityTarget Antigravity 上游判定（对齐 .NET URL 含 antigravity 相关域名）。
+// IsAntigravityTarget Antigravity 上游判定（对齐 .NET URL 含 daily-cloudcode-pa / antigravity 相关域名）。
 func IsAntigravityTarget(targetBaseURL string) bool {
 	if targetBaseURL == "" {
 		return false
 	}
 	l := strings.ToLower(targetBaseURL)
-	return strings.Contains(l, "antigravity") ||
-		strings.Contains(l, "autopush-aiplatform") ||
-		strings.Contains(l, "aiplatform.googleapis")
+	return strings.Contains(l, "daily-cloudcode-pa") ||
+		strings.Contains(l, "antigravity") ||
+		strings.Contains(l, "autopush-aiplatform")
 }
 
 // TransformRequestInput 请求转换入参（对齐 .NET PrepareRequestBody 形参族）。
@@ -370,7 +370,9 @@ func ApplyCompatibilityProfile(body []byte, rules []CompatibilityRule, isPassthr
 			target := strings.TrimSpace(rule.Target)
 			if target != "" {
 				stripPath(root, target)
-				stripPath(root, "messages[]."+target)
+				if !strings.ContainsAny(target, ".[") {
+					stripPath(root, "messages[]."+target)
+				}
 			}
 		case "rename":
 			applyRename(root, rule.From, rule.To)

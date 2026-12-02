@@ -18,12 +18,13 @@ import (
 
 // CredentialRefresher 账号级凭据刷新：转发链路 401 → 刷新并同步隐藏站点 ApiKey；额度 403 → 自动禁用。
 type CredentialRefresher struct {
-	Writer *sql.DB
-	Reader *sql.DB
-	OAuth  *OAuthClient
-	Cache  CacheInvalidator
-	Logger *slog.Logger
-	Now    func() time.Time
+	Writer  *sql.DB
+	Reader  *sql.DB
+	OAuth   *OAuthClient
+	Network netpolicy.BoundClientFactory
+	Cache   CacheInvalidator
+	Logger  *slog.Logger
+	Now     func() time.Time
 }
 
 func (r *CredentialRefresher) now() time.Time {
@@ -244,7 +245,12 @@ func (r *CredentialRefresher) refreshCore(ctx context.Context, linkedSiteID, sta
 	// A sent request can rotate the credential even if the original request is cancelled.
 	safety, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
-	tokens, err := r.OAuth.RefreshToken(safety, account.AccountKind, deref(account.RefreshToken))
+	oauth := r.OAuth
+	if r.Network != nil {
+		rt := r.Network.NewRoundTripper(netpolicy.AccountIdentity{ProviderKey: ProviderKey, AccountID: account.Id}, "token-refresh")
+		oauth = r.OAuth.WithTransport(rt, 30*time.Second)
+	}
+	tokens, err := oauth.RefreshToken(safety, account.AccountKind, deref(account.RefreshToken))
 	if err != nil {
 		if ctx.Err() != nil {
 			return "", nil

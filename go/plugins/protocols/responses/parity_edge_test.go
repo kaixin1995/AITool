@@ -161,3 +161,23 @@ func TestChatToResponsesStreamToolsReasoningAndDeferUsage(t *testing.T) {
 		t.Fatalf("missing reasoning or tool call events in stream: %s", stream.String())
 	}
 }
+
+func TestResponsesToChatStreamingToolCallAddedAndLongToolNameRestore(t *testing.T) {
+	longName := "mcp__very_long_server_namespace_prefix_for_testing__execute_specialized_operation_v2"
+	reqJSON := []byte(`{"model":"gpt-5","tools":[{"type":"function","function":{"name":"` + longName + `","parameters":{"type":"object"}}}]}`)
+	rev := BuildChatReverseToolNames(reqJSON)
+	if len(rev) != 1 {
+		t.Fatalf("expected shortened reverse map, got %+v", rev)
+	}
+	var shortName string
+	for k := range rev {
+		shortName = k
+	}
+	st := NewResponsesToChatState("gpt-5", reqJSON)
+	chunk1 := st.ConvertEvent("response.output_item.added", `{"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","call_id":"call_long_1","name":"`+shortName+`"}}`)
+	chunk2 := st.ConvertEvent("response.function_call_arguments.delta", `{"type":"response.function_call_arguments.delta","output_index":0,"delta":"{\"x\":1}"}`)
+	combined := chunk1 + chunk2
+	if !strings.Contains(combined, `"call_long_1"`) || !strings.Contains(combined, longName) {
+		t.Fatalf("expected output_item.added reachable and long tool name restored: %s", combined)
+	}
+}

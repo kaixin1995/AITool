@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/kaixin1995/AITool/go/internal/domain"
+	"github.com/kaixin1995/AITool/go/internal/netpolicy"
 	oauthcore "github.com/kaixin1995/AITool/go/plugins/oauth/core"
 )
 
@@ -46,6 +47,7 @@ type QuotaService struct {
 	Reader dbQuerier
 	// HTTP 上游请求客户端（nil = http.DefaultClient）。
 	HTTP        *http.Client
+	Network     netpolicy.BoundClientFactory
 	Versions    VersionResolver
 	Refresher   *CredentialRefresher
 	Invalidator *oauthcore.InvalidationService
@@ -331,6 +333,12 @@ func (s *QuotaService) do(ctx context.Context, endpoint string, account *domain.
 		req.Header.Set("Chatgpt-Account-Id", *account.AccountId)
 	}
 	client := s.HTTP
+	if s.Network != nil && strings.TrimSpace(account.Id) != "" {
+		client = &http.Client{
+			Transport: s.Network.NewRoundTripper(netpolicy.AccountIdentity{ProviderKey: VendorKey, AccountID: account.Id}, "quota"),
+			Timeout:   timeout,
+		}
+	}
 	if client == nil {
 		client = http.DefaultClient
 	}

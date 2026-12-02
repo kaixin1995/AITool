@@ -75,6 +75,33 @@ func NewOAuthClient(httpClient *http.Client) *OAuthClient {
 	return &OAuthClient{HTTP: httpClient}
 }
 
+// WithTransport 基于现有配置派生绑定指定传输层的轻量副本（不修改共享客户端）。
+func (c *OAuthClient) WithTransport(rt http.RoundTripper) *OAuthClient {
+	timeout := 30 * time.Second
+	var logger interface{ Warn(msg string, args ...any) }
+	var nowFn func() time.Time
+	var disc *DiscoveryDocument
+	if c != nil {
+		if c.HTTP != nil && c.HTTP.Timeout > 0 {
+			timeout = c.HTTP.Timeout
+		}
+		logger = c.Logger
+		nowFn = c.Now
+		c.mu.Lock()
+		if c.discovered != nil {
+			copied := *c.discovered
+			disc = &copied
+		}
+		c.mu.Unlock()
+	}
+	return &OAuthClient{
+		HTTP:       &http.Client{Transport: rt, Timeout: timeout},
+		Logger:     logger,
+		Now:        nowFn,
+		discovered: disc,
+	}
+}
+
 func (c *OAuthClient) now() time.Time {
 	if c.Now != nil {
 		return c.Now()

@@ -141,7 +141,7 @@ func (p *Plugin) prepareTargetForward(
 		in.EnableStreaming, in.ReasoningEffort, false, false, false, false, false, p.d.Converters, extraCompat...,
 	)
 	isAntigravity := isGoogleManagedTarget(cand.BaseUrl, cand.ManagedSource)
-	headers, herr := resolveCandidateHeaders(cand, actualProto, isAntigravity, nil, p.d.HeaderProfiles)
+	headers, herr := resolveCandidateHeaders(cand, actualProto, isAntigravity, nil, p.d.HeaderProfiles, prepBody)
 	if herr != nil {
 		releaseAll()
 		return nil, actualProto, prepBody, nil, &core.ForwardResult{

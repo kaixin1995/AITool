@@ -78,6 +78,15 @@ func NewOAuthClient(httpClient *http.Client) *OAuthClient {
 	return &OAuthClient{HTTP: httpClient}
 }
 
+// WithTransport 基于现有超时派生绑定指定传输层的轻量副本（不修改共享客户端）。
+func (c *OAuthClient) WithTransport(rt http.RoundTripper) *OAuthClient {
+	timeout := defaultTokenTimeout
+	if c != nil && c.HTTP != nil && c.HTTP.Timeout > 0 {
+		timeout = c.HTTP.Timeout
+	}
+	return NewOAuthClient(&http.Client{Transport: rt, Timeout: timeout})
+}
+
 // CreateOAuthSession 生成 state（回调匹配凭据）与 PKCE verifier。
 func (c *OAuthClient) CreateOAuthSession() (state, verifier string, err error) {
 	stateBytes := make([]byte, stateByteLength)

@@ -192,7 +192,16 @@ func simplifyPureConstUnion(schema map[string]any) {
 			existingSet[key] = true
 		}
 		if len(existingSet) == len(seen) {
-			delete(schema, unionName)
+			allMatch := true
+			for k := range existingSet {
+				if !seen[k] {
+					allMatch = false
+					break
+				}
+			}
+			if allMatch {
+				delete(schema, unionName)
+			}
 		}
 		return
 	}

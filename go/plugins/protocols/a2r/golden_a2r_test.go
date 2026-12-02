@@ -287,3 +287,34 @@ func compareSSEChunks(t *testing.T, wantChunks, gotChunks []string) {
 		compareSSE(t, wantChunks[i], gotChunks[i])
 	}
 }
+
+func TestA2RToolNameForwardMapAndOutputItemDoneWithoutAdded(t *testing.T) {
+	longName := "mcp__very_long_server_namespace_prefix_for_testing__execute_specialized_operation_v2"
+	req := `{"model":"gpt-5","max_tokens":100,"messages":[{"role":"user","content":"hi"}],"tools":[{"name":"` + longName + `","input_schema":{"type":"object"}}]}`
+	out, err := AnthropicToResponses([]byte(req), "gpt-5", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(out), longName) {
+		t.Fatalf("expected >64-char tool name shortened via forward map, got: %s", string(out))
+	}
+
+	// custom_tool_call with string input must NOT be double JSON-quoted.
+	respReq := `{"model":"claude","input":[{"type":"custom_tool_call","call_id":"c1","name":"apply_patch","input":"hello world"}]}`
+	anthOut, err := ResponsesToAnthropic([]byte(respReq), "claude", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(anthOut), `"input":{"input":"hello world"}`) {
+		t.Fatalf("custom_tool_call string input should not be double-quoted: %s", string(anthOut))
+	}
+
+	// response.output_item.done without prior output_item.added must emit start + input_json_delta + stop.
+	st := NewResponsesToAnthropicStreamState()
+	_ = st.StreamStart("claude")
+	ev := ConvertResponsesSseEventToAnthropic("response.output_item.done",
+		`{"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","call_id":"call_d1","name":"calc","arguments":"{\"n\":42}"}}`, st)
+	if !strings.Contains(ev, "content_block_start") || !strings.Contains(ev, "input_json_delta") || !strings.Contains(ev, "content_block_stop") {
+		t.Fatalf("expected start+delta+stop on done-without-added: %s", ev)
+	}
+}

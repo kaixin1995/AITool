@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/kaixin1995/AITool/go/internal/domain"
+	"github.com/kaixin1995/AITool/go/internal/netpolicy"
 	oauthcore "github.com/kaixin1995/AITool/go/plugins/oauth/core"
 )
 
@@ -257,11 +258,12 @@ func applyTokens(account *domain.CodexAccount, tokens *TokenSet, now time.Time) 
 
 // CredentialRefresher 在实时代理请求命中 Codex 上游 401 时立即刷新账号凭证并同步隐藏站点。
 type CredentialRefresher struct {
-	Writer *sql.DB
-	Reader dbQuerier
-	OAuth  *OAuthClient
-	Logger *slog.Logger
-	Now    func() time.Time
+	Writer  *sql.DB
+	Reader  dbQuerier
+	OAuth   *OAuthClient
+	Network netpolicy.BoundClientFactory
+	Logger  *slog.Logger
+	Now     func() time.Time
 	// Invalidate 凭据更新后的缓存失效钩子（可空）。
 	Invalidate func()
 }
@@ -345,7 +347,12 @@ func parseDbTimePtr(v sql.NullString) *domain.DbTime {
 }
 
 func (r *CredentialRefresher) refreshAndPersist(ctx context.Context, account *domain.CodexAccount) (string, error) {
-	tokens, err := r.OAuth.RefreshToken(ctx, *account.RefreshToken)
+	oauth := r.OAuth
+	if r.Network != nil {
+		rt := r.Network.NewRoundTripper(netpolicy.AccountIdentity{ProviderKey: VendorKey, AccountID: account.Id}, "token-refresh")
+		oauth = oauth.WithTransport(rt)
+	}
+	tokens, err := oauth.RefreshToken(ctx, *account.RefreshToken)
 	if err != nil {
 		return "", err
 	}
@@ -398,12 +405,13 @@ const (
 // 写回 CodexAccount + LinkedSite.ApiKey 并失效路由缓存。无后台循环：
 // 由宿主按 RenewalScanInterval 调度 RefreshDueAccounts（插件禁用即停）。
 type TokenRefresher struct {
-	Writer *sql.DB
-	Reader dbQuerier
-	OAuth  *OAuthClient
-	Logger *slog.Logger
-	Now    func() time.Time
-	Delay  func(d time.Duration) // 错峰（测试可置空）
+	Writer  *sql.DB
+	Reader  dbQuerier
+	OAuth   *OAuthClient
+	Network netpolicy.BoundClientFactory
+	Logger  *slog.Logger
+	Now     func() time.Time
+	Delay   func(d time.Duration) // 错峰（测试可置空）
 	// Invalidate 任一账号更新后的缓存失效钩子（可空）。
 	Invalidate func()
 
@@ -545,7 +553,12 @@ func (t *TokenRefresher) refreshOne(ctx context.Context, c renewalCandidate) boo
 		if current.RequiresReauth || current.RefreshToken == nil || *current.AccessToken != c.accessToken {
 			return
 		}
-		tokens, err := t.OAuth.RefreshToken(ctx, *current.RefreshToken)
+		oauth := t.OAuth
+		if t.Network != nil {
+			rt := t.Network.NewRoundTripper(netpolicy.AccountIdentity{ProviderKey: VendorKey, AccountID: current.Id}, "token-refresh")
+			oauth = oauth.WithTransport(rt)
+		}
+		tokens, err := oauth.RefreshToken(ctx, *current.RefreshToken)
 		if err != nil {
 			t.classifyFailure(c.id, err)
 			return

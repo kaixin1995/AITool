@@ -668,12 +668,13 @@ func queryMappingsT(ctx context.Context, q dbQuerier, siteID string) ([]*siteMap
 
 // CredentialRefresher 账号级凭据刷新。
 type CredentialRefresher struct {
-	Writer *sql.DB
-	Reader dbQuerier
-	OAuth  *OAuthClient
-	Cache  CacheInvalidator
-	Logger *slog.Logger
-	Now    func() time.Time
+	Writer         *sql.DB
+	Reader         dbQuerier
+	OAuth          *OAuthClient
+	NetworkFactory netpolicy.BoundClientFactory
+	Cache          CacheInvalidator
+	Logger         *slog.Logger
+	Now            func() time.Time
 }
 
 func (r *CredentialRefresher) now() time.Time {
@@ -710,7 +711,12 @@ func (r *CredentialRefresher) RefreshForAccount(ctx context.Context, accountID, 
 	if deref(account.AccessToken) != staleAccessToken {
 		return deref(account.AccessToken), nil
 	}
-	tokens, err := r.OAuth.RefreshToken(ctx, deref(account.RefreshToken))
+	oauth := r.OAuth
+	if r.NetworkFactory != nil && strings.TrimSpace(account.Id) != "" {
+		rt := r.NetworkFactory.NewRoundTripper(netpolicy.AccountIdentity{ProviderKey: ProviderKey, AccountID: account.Id}, "token-refresh")
+		oauth = oauth.WithTransport(rt)
+	}
+	tokens, err := oauth.RefreshToken(ctx, deref(account.RefreshToken))
 	if err != nil {
 		return "", err
 	}
@@ -765,11 +771,12 @@ const QuotaResultCacheTtl = 30 * time.Second
 
 // QuotaService xAI 额度查询服务（30s 缓存 + single-flight；RequiresReauth 时直接确定性报错不打上游）。
 type QuotaService struct {
-	Writer *sql.DB
-	Reader dbQuerier
-	HTTP   *http.Client
-	Logger *slog.Logger
-	Now    func() time.Time
+	Writer         *sql.DB
+	Reader         dbQuerier
+	HTTP           *http.Client
+	NetworkFactory netpolicy.BoundClientFactory
+	Logger         *slog.Logger
+	Now            func() time.Time
 	// stateWriter 状态写入器（nil = 按库构造）。
 	stateWriter *oauthcore.StateWriter
 	// Endpoint 账单端点（空 = GrokBillingEndpoint；测试可替换）。
@@ -1086,6 +1093,12 @@ func (s *QuotaService) doUpstream(ctx context.Context, account *domain.XaiAccoun
 	request.Header.Set("x-user-agent", "connect-es/2.1.1")
 	request.Header.Set("User-Agent", "AITool")
 	client := s.HTTP
+	if s.NetworkFactory != nil && strings.TrimSpace(account.Id) != "" {
+		client = &http.Client{
+			Transport: s.NetworkFactory.NewRoundTripper(netpolicy.AccountIdentity{ProviderKey: ProviderKey, AccountID: account.Id}, "quota"),
+			Timeout:   s.timeout(),
+		}
+	}
 	if client == nil {
 		client = http.DefaultClient
 	}
@@ -1247,12 +1260,13 @@ type RenewalOutcome struct {
 
 // TokenRefresher 周期扫描临期的 xAI 账号。
 type TokenRefresher struct {
-	Writer *sql.DB
-	Reader dbQuerier
-	OAuth  *OAuthClient
-	Cache  CacheInvalidator
-	Logger *slog.Logger
-	Now    func() time.Time
+	Writer         *sql.DB
+	Reader         dbQuerier
+	OAuth          *OAuthClient
+	NetworkFactory netpolicy.BoundClientFactory
+	Cache          CacheInvalidator
+	Logger         *slog.Logger
+	Now            func() time.Time
 	// Delay 错峰（测试可置空）。
 	Delay func(d time.Duration)
 
@@ -1361,7 +1375,12 @@ func (t *TokenRefresher) refreshOne(ctx context.Context, account *domain.XaiAcco
 			deref(current.AccessToken) != deref(account.AccessToken) {
 			return false, nil
 		}
-		tokens, err := t.OAuth.RefreshToken(ctx, deref(current.RefreshToken))
+		oauth := t.OAuth
+		if t.NetworkFactory != nil && strings.TrimSpace(current.Id) != "" {
+			rt := t.NetworkFactory.NewRoundTripper(netpolicy.AccountIdentity{ProviderKey: ProviderKey, AccountID: current.Id}, "token-refresh")
+			oauth = oauth.WithTransport(rt)
+		}
+		tokens, err := oauth.RefreshToken(ctx, deref(current.RefreshToken))
 		if err != nil {
 			return false, err
 		}

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/kaixin1995/AITool/go/internal/domain"
+	"github.com/kaixin1995/AITool/go/internal/netpolicy"
 	oauthcore "github.com/kaixin1995/AITool/go/plugins/oauth/core"
 )
 
@@ -66,6 +67,7 @@ type QuotaService struct {
 	Reader dbQuerier
 	// HTTP 额度端点请求客户端（nil = http.DefaultClient）。
 	HTTP    *http.Client
+	Network netpolicy.BoundClientFactory
 	Headers *DesktopHeaders
 	State   *oauthcore.StateWriter
 	// Refresher 401 恢复链的刷新器。
@@ -327,11 +329,11 @@ func (s *QuotaService) doUpstream(ctx context.Context, account *domain.GoogleAcc
 	modelsCh := make(chan upstreamResult, 1)
 	summaryCh := make(chan upstreamResult, 1)
 	go func() {
-		modelsCh <- s.postInternal(budget, s.endpoint()+"/v1internal:fetchAvailableModels", deref(account.AccessToken), payload)
+		modelsCh <- s.postInternal(budget, account.Id, s.endpoint()+"/v1internal:fetchAvailableModels", deref(account.AccessToken), payload)
 	}()
 	if hasProject {
 		go func() {
-			summaryCh <- s.postInternal(budget, s.endpoint()+"/v1internal:retrieveUserQuotaSummary", deref(account.AccessToken), payload)
+			summaryCh <- s.postInternal(budget, account.Id, s.endpoint()+"/v1internal:retrieveUserQuotaSummary", deref(account.AccessToken), payload)
 		}()
 	} else {
 		summaryCh <- upstreamResult{}
@@ -425,7 +427,7 @@ func (u upstreamResult) close() {
 }
 
 // postInternal 带客户端特征头的内部端点 POST（响应透明 gzip 解压并读尽）。
-func (s *QuotaService) postInternal(ctx context.Context, url, accessToken, payload string) upstreamResult {
+func (s *QuotaService) postInternal(ctx context.Context, accountID, url, accessToken, payload string) upstreamResult {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader(payload))
 	if err != nil {
 		return upstreamResult{err: err}
@@ -436,6 +438,16 @@ func (s *QuotaService) postInternal(ctx context.Context, url, accessToken, paylo
 		return upstreamResult{err: err}
 	}
 	client := s.HTTP
+	if s.Network != nil && strings.TrimSpace(accountID) != "" {
+		timeout := s.timeout()
+		if client != nil && client.Timeout > 0 {
+			timeout = client.Timeout
+		}
+		client = &http.Client{
+			Transport: s.Network.NewRoundTripper(netpolicy.AccountIdentity{ProviderKey: ProviderKey, AccountID: accountID}, "quota"),
+			Timeout:   timeout,
+		}
+	}
 	if client == nil {
 		client = http.DefaultClient
 	}

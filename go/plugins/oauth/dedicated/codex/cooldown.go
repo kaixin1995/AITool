@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/kaixin1995/AITool/go/internal/domain"
+	"github.com/kaixin1995/AITool/go/internal/netpolicy"
 )
 
 // DefaultCooldown 无明确恢复时间时的默认冷却时长。
@@ -78,11 +79,12 @@ type QuotaResetResult struct {
 
 // CooldownService 额度被动冷却与重置。
 type CooldownService struct {
-	Writer *sql.DB
-	Reader dbQuerier
-	OAuth  *OAuthClient
-	Logger *slog.Logger
-	Now    func() time.Time
+	Writer  *sql.DB
+	Reader  dbQuerier
+	OAuth   *OAuthClient
+	Network netpolicy.BoundClientFactory
+	Logger  *slog.Logger
+	Now     func() time.Time
 	// LocalPersistTimeout 本地落盘预算（0 = 立即超时，用于测试未确认路径）。
 	LocalPersistTimeout *time.Duration
 	Invalidate          func()
@@ -176,7 +178,12 @@ func (s *CooldownService) Reset(ctx context.Context, accountID string) (QuotaRes
 				return
 			}
 			account = current
-			tokens, _ = s.OAuth.RefreshToken(ctx, *current.RefreshToken) // 失败只告警，继续清冷却
+			oauth := s.OAuth
+			if s.Network != nil {
+				rt := s.Network.NewRoundTripper(netpolicy.AccountIdentity{ProviderKey: VendorKey, AccountID: accountID}, "token-refresh")
+				oauth = oauth.WithTransport(rt)
+			}
+			tokens, _ = oauth.RefreshToken(ctx, *current.RefreshToken) // 失败只告警，继续清冷却
 		}()
 		if missing != nil {
 			return QuotaResetResult{}, missing
@@ -435,14 +442,25 @@ type ResetCreditsInfo struct {
 
 // ResetCreditsService 重置额度查询与消费。
 type ResetCreditsService struct {
-	HTTP   *http.Client
-	Logger *slog.Logger
+	HTTP    *http.Client
+	Network netpolicy.BoundClientFactory
+	Logger  *slog.Logger
 	// QueryEndpoint / ConsumeEndpoint（空 = 生产端点；测试可替换）。
 	QueryEndpoint   string
 	ConsumeEndpoint string
 }
 
-func (s *ResetCreditsService) client() *http.Client {
+func (s *ResetCreditsService) clientFor(account *domain.CodexAccount, purpose string) *http.Client {
+	timeout := 30 * time.Second
+	if s.HTTP != nil && s.HTTP.Timeout > 0 {
+		timeout = s.HTTP.Timeout
+	}
+	if s.Network != nil && account != nil && strings.TrimSpace(account.Id) != "" {
+		return &http.Client{
+			Transport: s.Network.NewRoundTripper(netpolicy.AccountIdentity{ProviderKey: VendorKey, AccountID: account.Id}, purpose),
+			Timeout:   timeout,
+		}
+	}
 	if s.HTTP != nil {
 		return s.HTTP
 	}
@@ -482,7 +500,7 @@ func (s *ResetCreditsService) Query(ctx context.Context, account *domain.CodexAc
 		info.Error = err.Error()
 		return info
 	}
-	resp, err := s.client().Do(req)
+	resp, err := s.clientFor(account, "reset-credits-query").Do(req)
 	if err != nil {
 		info.Error = err.Error()
 		return info
@@ -540,7 +558,7 @@ func (s *ResetCreditsService) Consume(ctx context.Context, account *domain.Codex
 	if err != nil {
 		return false, err.Error()
 	}
-	resp, err := s.client().Do(req)
+	resp, err := s.clientFor(account, "reset-credits-consume").Do(req)
 	if err != nil {
 		return false, err.Error()
 	}

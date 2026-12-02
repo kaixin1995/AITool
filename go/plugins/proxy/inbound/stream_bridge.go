@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"sort"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -147,7 +148,6 @@ func bridgeSSEStream(
 					outcome.ReferenceFault = rerr
 					return rerr
 				}
-				outcome.CompletedID, outcome.CompletedOut = captureCompletedResponse(payload, outcome.CompletedID, outcome.CompletedOut)
 			}
 		}
 		if emitFrame != nil {
@@ -231,6 +231,22 @@ func bridgeSSEStream(
 	var firstTokenAt time.Time
 	doneSent := false
 	seenDataBlock := false
+	receivedTerminator := false
+	wsCollector := &wsOutputCollector{}
+
+	observeOut := func(sseChunk string) {
+		if strings.Contains(sseChunk, "data: [DONE]") {
+			doneSent = true
+		}
+		if strings.EqualFold(clientProtocol, "Responses") && sseChunk != "" {
+			for _, blk := range extractWebSocketPayloadsFromSSE(sseChunk) {
+				if id, out, ok := wsCollector.Observe(blk); ok {
+					outcome.CompletedID = id
+					outcome.CompletedOut = out
+				}
+			}
+		}
+	}
 
 	processRawBlock := func(rawBlock string) error {
 		if captureBodies && strings.TrimSpace(rawBlock) != "" {
@@ -245,20 +261,26 @@ func bridgeSSEStream(
 		}
 		seenDataBlock = true
 		if strings.EqualFold(payload, "[DONE]") {
+			receivedTerminator = true
 			if session != nil && !session.Completed() {
 				if comp := session.Complete(); comp != "" {
 					if err := deliverChunk(comp); err != nil {
 						return err
 					}
+					observeOut(comp)
 				}
 			}
-			if !strings.EqualFold(clientProtocol, "Anthropic") && !strings.EqualFold(clientProtocol, "Responses") {
+			if !strings.EqualFold(clientProtocol, "Anthropic") && !strings.EqualFold(clientProtocol, "Responses") && !doneSent {
 				if err := deliverChunk("data: [DONE]\n\n"); err != nil {
 					return err
 				}
 				doneSent = true
 			}
 			return nil
+		}
+
+		if strings.EqualFold(evName, "message_stop") || ssePayloadHasTerminator(payload, actualProtocol) {
+			receivedTerminator = true
 		}
 
 		// 检查死循环重复推理/输出
@@ -286,11 +308,21 @@ func bridgeSSEStream(
 		}
 
 		if isPassthrough {
-			return deliverChunk(rawBlock + "\n\n")
+			chunk := rawBlock + "\n\n"
+			if err := deliverChunk(chunk); err != nil {
+				return err
+			}
+			observeOut(chunk)
+			return nil
 		}
 
 		if session == nil {
-			return deliverChunk(rawBlock + "\n\n")
+			chunk := rawBlock + "\n\n"
+			if err := deliverChunk(chunk); err != nil {
+				return err
+			}
+			observeOut(chunk)
+			return nil
 		}
 		converted := session.Feed(evName, payload)
 		if session.ConversionFailed() && outcome.BytesWritten == 0 {
@@ -308,9 +340,7 @@ func bridgeSSEStream(
 			if err := deliverChunk(converted); err != nil {
 				return err
 			}
-			if strings.Contains(converted, "data: [DONE]") {
-				doneSent = true
-			}
+			observeOut(converted)
 		}
 		return nil
 	}
@@ -372,8 +402,13 @@ func bridgeSSEStream(
 			outcome.Result.ErrorMessage = "upstream stream idle timeout"
 		}
 		outcome.CanFallback = outcome.BytesWritten == 0
-		if outcome.BytesWritten > 0 && !doneSent && w != nil && emitFrame == nil {
-			proxycore.TryWriteTerminator(w, ctx.Err() != nil, "data: [DONE]\n\n", proxycore.DefaultWriteBudget)
+		if outcome.BytesWritten > 0 && !doneSent {
+			term := interruptedTerminator(clientProtocol, outcome.Result.ErrorMessage)
+			if emitFrame != nil {
+				_ = emitFrame(term)
+			} else if w != nil {
+				proxycore.TryWriteTerminator(w, ctx.Err() != nil, term, proxycore.DefaultWriteBudget)
+			}
 		}
 		return outcome
 	}
@@ -386,6 +421,7 @@ func bridgeSSEStream(
 				outcome.CanFallback = outcome.BytesWritten == 0
 				return outcome
 			}
+			observeOut(tail)
 		}
 		if in, cached, out := session.Usage(); in > 0 || cached > 0 || out > 0 {
 			outcome.Result.InputTokens = in
@@ -400,12 +436,27 @@ func bridgeSSEStream(
 				outcome.Result.ErrorMessage = err.Error()
 				return outcome
 			}
+			observeOut(held)
 		}
 	}
 
 	if outcome.BytesWritten == 0 && !seenDataBlock {
 		outcome.CanFallback = true
 		outcome.Result.ErrorMessage = "upstream returned empty stream"
+		return outcome
+	}
+	if !receivedTerminator && !(session != nil && session.Completed()) && seenDataBlock {
+		outcome.Result.IsStreamInterrupted = outcome.BytesWritten > 0
+		outcome.Result.ErrorMessage = "upstream stream ended before completion"
+		outcome.CanFallback = outcome.BytesWritten == 0
+		if outcome.BytesWritten > 0 && !doneSent {
+			term := interruptedTerminator(clientProtocol, outcome.Result.ErrorMessage)
+			if emitFrame != nil {
+				_ = emitFrame(term)
+			} else if w != nil {
+				proxycore.TryWriteTerminator(w, ctx.Err() != nil, term, proxycore.DefaultWriteBudget)
+			}
+		}
 		return outcome
 	}
 
@@ -429,32 +480,159 @@ func parseSSEEventAndPayload(block string) (eventName, payload string) {
 		}
 	}
 	payload = strings.Join(dataParts, "\n")
+	if eventName == "" && payload != "" && !strings.EqualFold(payload, "[DONE]") {
+		var probe struct {
+			Type string `json:"type"`
+		}
+		if json.Unmarshal([]byte(payload), &probe) == nil {
+			eventName = strings.TrimSpace(probe.Type)
+		}
+	}
 	return eventName, payload
 }
 
-func captureCompletedResponse(payloadJSON, prevID, prevOut string) (string, string) {
+type wsOutputCollector struct {
+	completedItems map[int]any
+	deltaText      strings.Builder
+}
+
+func (c *wsOutputCollector) Observe(payloadJSON string) (string, string, bool) {
 	var root map[string]any
 	if json.Unmarshal([]byte(payloadJSON), &root) != nil || root == nil {
-		return prevID, prevOut
+		return "", "", false
 	}
 	typ, _ := root["type"].(string)
-	if typ != "response.completed" {
-		return prevID, prevOut
+	switch strings.ToLower(typ) {
+	case "response.output_text.delta":
+		if d, ok := root["delta"].(string); ok {
+			c.deltaText.WriteString(d)
+		}
+		return "", "", false
+	case "response.output_item.done":
+		if item, ok := root["item"].(map[string]any); ok && item != nil {
+			if idxF, okIdx := root["output_index"].(float64); okIdx && int(idxF) >= 0 {
+				if c.completedItems == nil {
+					c.completedItems = map[int]any{}
+				}
+				c.completedItems[int(idxF)] = item
+			}
+		}
+		return "", "", false
+	case "response.completed", "response.incomplete":
+		resp, ok := root["response"].(map[string]any)
+		if !ok || resp == nil {
+			return "", "", false
+		}
+		id, _ := resp["id"].(string)
+		outSlice, _ := resp["output"].([]any)
+		if len(outSlice) > 0 {
+			if outBytes, err := json.Marshal(outSlice); err == nil {
+				return id, string(outBytes), true
+			}
+		}
+		if len(c.completedItems) > 0 {
+			indices := make([]int, 0, len(c.completedItems))
+			for k := range c.completedItems {
+				indices = append(indices, k)
+			}
+			sort.Ints(indices)
+			items := make([]any, 0, len(indices))
+			for _, k := range indices {
+				items = append(items, c.completedItems[k])
+			}
+			if outBytes, err := json.Marshal(items); err == nil {
+				return id, string(outBytes), true
+			}
+		}
+		if c.deltaText.Len() > 0 {
+			fallback := []map[string]any{{
+				"type": "message",
+				"role": "assistant",
+				"content": []map[string]any{{
+					"type": "output_text",
+					"text": c.deltaText.String(),
+				}},
+			}}
+			if outBytes, err := json.Marshal(fallback); err == nil {
+				return id, string(outBytes), true
+			}
+		}
+		return id, "[]", id != ""
 	}
-	resp, ok := root["response"].(map[string]any)
-	if !ok {
-		return prevID, prevOut
+	return "", "", false
+}
+
+func ssePayloadHasTerminator(payload, actualProto string) bool {
+	var root map[string]any
+	if json.Unmarshal([]byte(payload), &root) != nil || root == nil {
+		return false
 	}
-	id, _ := resp["id"].(string)
-	if id == "" {
-		id = prevID
+	if t, _ := root["type"].(string); strings.EqualFold(t, "message_stop") ||
+		strings.EqualFold(t, "response.completed") || strings.EqualFold(t, "response.incomplete") {
+		return true
 	}
-	outBytes, err := json.Marshal(resp["output"])
-	outStr := prevOut
-	if err == nil && len(outBytes) > 0 && string(outBytes) != "null" {
-		outStr = string(outBytes)
+	if strings.EqualFold(actualProto, "Gemini") {
+		var cands []any
+		if w, ok := root["response"].(map[string]any); ok {
+			cands, _ = w["candidates"].([]any)
+		} else {
+			cands, _ = root["candidates"].([]any)
+		}
+		for _, c := range cands {
+			if m, _ := c.(map[string]any); m != nil {
+				if fr, ok := m["finishReason"].(string); ok && strings.TrimSpace(fr) != "" {
+					return true
+				}
+			}
+		}
 	}
-	return id, outStr
+	if choices, ok := root["choices"].([]any); ok {
+		for _, c := range choices {
+			if m, _ := c.(map[string]any); m != nil {
+				if fr, ok := m["finish_reason"].(string); ok && strings.TrimSpace(fr) != "" {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func interruptedTerminator(clientProtocol, message string) string {
+	if strings.TrimSpace(message) == "" {
+		message = "Upstream stream ended before completion."
+	}
+	switch strings.ToLower(strings.TrimSpace(clientProtocol)) {
+	case "anthropic":
+		b, _ := json.Marshal(map[string]any{
+			"type": "error",
+			"error": map[string]any{
+				"type":    "api_error",
+				"message": message,
+			},
+		})
+		return "event: error\ndata: " + string(b) + "\n\n"
+	case "responses":
+		b, _ := json.Marshal(map[string]any{
+			"type": "response.failed",
+			"response": map[string]any{
+				"status": "failed",
+				"error": map[string]any{
+					"code":    "upstream_stream_interrupted",
+					"message": message,
+				},
+			},
+		})
+		return "event: response.failed\ndata: " + string(b) + "\n\n"
+	default:
+		b, _ := json.Marshal(map[string]any{
+			"error": map[string]any{
+				"code":    "upstream_stream_interrupted",
+				"message": message,
+			},
+		})
+		return "data: " + string(b) + "\n\ndata: [DONE]\n\n"
+	}
 }
 
 func looksLikeSSEErrorPayload(payload string) bool {
@@ -465,7 +643,7 @@ func looksLikeSSEErrorPayload(payload string) bool {
 	if t, _ := root["type"].(string); strings.EqualFold(t, "error") || strings.EqualFold(t, "response.failed") {
 		return true
 	}
-	if _, hasErr := root["error"]; hasErr {
+	if errVal, hasErr := root["error"]; hasErr && errVal != nil {
 		if _, hasChoices := root["choices"]; !hasChoices {
 			if _, hasResp := root["response"]; !hasResp {
 				return true

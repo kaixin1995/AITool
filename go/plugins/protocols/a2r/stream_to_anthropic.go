@@ -607,11 +607,11 @@ func (state *responsesToAnthropicStreamState) processOutputItemDone(
 			rawName := str(doneItem["name"])
 			blockIndex, _ := ensureAssistantToolBlock(outputIndex, callID, rawName)
 			kind := doneItemType
-			state.Items[outputIndex] = &responsesOutputItemState{Kind: kind, BlockIndex: blockIndex}
+			itemState = &responsesOutputItemState{Kind: kind, BlockIndex: blockIndex}
+			state.Items[outputIndex] = itemState
 			state.EmittedOutputIndices[outputIndex] = true
-			return
-		}
-		if doneItemType == "message" {
+			itemExists = true
+		} else if doneItemType == "message" {
 			fallbackText := extractItemTextParts(doneItem)
 			if fallbackText != "" {
 				core.HadAnyContent = true
@@ -630,8 +630,7 @@ func (state *responsesToAnthropicStreamState) processOutputItemDone(
 				state.HasTextDelta = true
 			}
 			return
-		}
-		if doneItemType == "reasoning" {
+		} else if doneItemType == "reasoning" {
 			fallbackReasoning := extractReasoningTextParts(doneItem)
 			if fallbackReasoning != "" {
 				core.HadAnyContent = true
@@ -650,8 +649,9 @@ func (state *responsesToAnthropicStreamState) processOutputItemDone(
 				state.HasReasoningDelta = true
 			}
 			return
+		} else {
+			return
 		}
-		return
 	}
 	if outputIndex < 0 || !itemExists || itemState.BlockClosed {
 		return

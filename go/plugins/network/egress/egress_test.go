@@ -5,6 +5,7 @@ package egress
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/kaixin1995/AITool/go/plugins/storage/sqlite"
 )
 
@@ -641,3 +643,88 @@ func TestPolicyStoreInTx(t *testing.T) {
 }
 
 func ptrStr(s string) *string { return &s }
+
+func TestTransportPoolSocks5Credentials(t *testing.T) {
+	pool, err := NewTransportPool(4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ep, _ := url.Parse("socks5://127.0.0.1:10808")
+	cfg := ResolvedConfiguration{
+		Mode:            ModeProxyProfile,
+		ProxyProfileID:  "44444444-4444-4444-4444-444444444444",
+		ProfileRevision: 1,
+		ProxyEndpoint:   ep,
+		Credentials:     &ProxyCredentials{UserName: "alice", Password: "secret"},
+	}
+	client := pool.createClient(cfg)
+	tr, ok := client.Transport.(*http.Transport)
+	if !ok || tr.Proxy == nil {
+		t.Fatalf("expected *http.Transport with Proxy")
+	}
+	dummyReq, _ := http.NewRequest(http.MethodGet, "https://example.com", nil)
+	gotURL, err := tr.Proxy(dummyReq)
+	if err != nil || gotURL == nil || gotURL.User == nil {
+		t.Fatalf("expected socks5 proxy URL with userinfo, got %v err=%v", gotURL, err)
+	}
+	pw, ok := gotURL.User.Password()
+	if gotURL.User.Username() != "alice" || !ok || pw != "secret" {
+		t.Fatalf("unexpected socks5 credentials: %v", gotURL.User)
+	}
+}
+
+func TestPolicyBatchCamelCaseAndFeatureToggle(t *testing.T) {
+	s := newTestStore(t)
+	seedAccount(t, s, "codex", accID)
+	enableProxyProfiles(t, s)
+	if _, err := s.Writer.Exec("UPDATE SystemRuntimeSettings SET CodexFeaturesEnabled=1 WHERE Id=1"); err != nil {
+		t.Fatal(err)
+	}
+	p, err := New(s, s.Secrets, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := chi.NewRouter()
+	r.Route("/api/admin/oauth/network-policies", p.mountNetworkPolicies)
+
+	// 1. batch 返回 camelCase 字段 success / errorCode / error。
+	reqBody := `{"accounts":[{"providerKey":"codex","accountId":"` + accID + `"},{"providerKey":"codex","accountId":"99999999-9999-9999-9999-999999999999"}],"networkSelection":{"mode":1}}`
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/admin/oauth/network-policies/batch", strings.NewReader(reqBody)))
+	if rec.Code != 200 {
+		t.Fatalf("batch status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var parsed struct {
+		Success bool `json:"success"`
+		Data    struct {
+			Succeeded int              `json:"succeeded"`
+			Failed    int              `json:"failed"`
+			Results   []map[string]any `json:"results"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &parsed); err != nil {
+		t.Fatal(err)
+	}
+	if parsed.Data.Succeeded != 1 || parsed.Data.Failed != 1 || len(parsed.Data.Results) != 2 {
+		t.Fatalf("unexpected batch counts: %+v", parsed.Data)
+	}
+	if v, ok := parsed.Data.Results[0]["success"].(bool); !ok || !v {
+		t.Fatalf("expected camelCase success=true, got %+v", parsed.Data.Results[0])
+	}
+	if v, ok := parsed.Data.Results[1]["success"].(bool); !ok || v {
+		t.Fatalf("expected camelCase success=false, got %+v", parsed.Data.Results[1])
+	}
+	if _, hasError := parsed.Data.Results[1]["error"]; !hasError {
+		t.Fatalf("expected camelCase error field: %+v", parsed.Data.Results[1])
+	}
+
+	// 2. OAuth 功能总开关关闭时一律 404。
+	if _, err := s.Writer.Exec("UPDATE SystemRuntimeSettings SET CodexFeaturesEnabled=0 WHERE Id=1"); err != nil {
+		t.Fatal(err)
+	}
+	rec404 := httptest.NewRecorder()
+	r.ServeHTTP(rec404, httptest.NewRequest(http.MethodGet, "/api/admin/oauth/network-policies/capabilities", nil))
+	if rec404.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 when oauth disabled, got %d body=%s", rec404.Code, rec404.Body.String())
+	}
+}

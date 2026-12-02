@@ -333,10 +333,10 @@ func TestExtractUsageFromChunkProtocols(t *testing.T) {
 		{
 			name:   "gemini_wrapped_raw_json",
 			proto:  "Gemini",
-			chunk:  `{"response":{"usageMetadata":{"promptTokenCount":70,"cachedContentTokenCount":10,"candidatesTokenCount":9}}}`,
-			in:     70,
+			chunk:  `{"response":{"usageMetadata":{"promptTokenCount":70,"cachedContentTokenCount":10,"candidatesTokenCount":9,"thoughtsTokenCount":3}}}`,
+			in:     60,
 			cached: 10,
-			out:    9,
+			out:    12,
 		},
 	}
 	for _, tc := range cases {
@@ -372,5 +372,101 @@ func TestForwardResponsesNonStreamingWithNullErrorSucceeds(t *testing.T) {
 	// Non-null error object must still be rejected as unusable.
 	if hasUsableResponse([]byte(`{"id":"resp_err","error":{"message":"boom"},"output":[{"type":"message"}]}`), "Responses") {
 		t.Fatalf("non-null error field must be rejected")
+	}
+}
+
+func TestForwardForceStreamChatToolCallsAndIncludeUsage(t *testing.T) {
+	var seenBody string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var buf [4096]byte
+		n, _ := r.Body.Read(buf[:])
+		seenBody = string(buf[:n])
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"id\":\"c1\",\"model\":\"gpt-4o\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"lead \",\"tool_calls\":[{\"index\":2,\"id\":\"call_2\",\"function\":{\"name\":\"lookup\",\"arguments\":\"{\\\"k\\\":\\\"v\\\"}\"}}]}}]}\n\n")
+		fmt.Fprint(w, "data: {\"id\":\"c1\",\"model\":\"gpt-4o\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}],\"usage\":{\"prompt_tokens\":30,\"prompt_tokens_details\":{\"cached_tokens\":10},\"completion_tokens\":8}}\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer ts.Close()
+
+	res := newForwarder().Forward(context.Background(), baseReq(ts.URL, func(r *ForwardRequest) {
+		r.EnableStreaming = false
+		r.ForwardHeaders = http.Header{ForceStreamHeader: []string{"true"}}
+	}))
+	if !res.Success || !strings.Contains(seenBody, `"include_usage":true`) {
+		t.Fatalf("force-stream should inject include_usage and succeed: %+v seen=%s", res, seenBody)
+	}
+	bodyStr := string(res.Body)
+	if !strings.Contains(bodyStr, `"call_2"`) || !strings.Contains(bodyStr, `"lead "`) {
+		t.Fatalf("expected sparse tool_calls and leading text preserved: %s", bodyStr)
+	}
+	if res.InputTokens != 20 || res.CachedTokens != 10 || res.OutputTokens != 8 {
+		t.Fatalf("unexpected usage: %d/%d/%d", res.InputTokens, res.CachedTokens, res.OutputTokens)
+	}
+}
+
+func TestForwardNonStreamingCodexResponsesStreamAggregation(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"call_id\":\"fc_1\",\"name\":\"get_weather\",\"arguments\":\"{\\\"city\\\":\\\"SH\\\"}\"}}\n\n")
+		fmt.Fprint(w, "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_codex\",\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":50,\"input_tokens_details\":{\"cached_tokens\":15},\"output_tokens\":9}}}\n\n")
+	}))
+	defer ts.Close()
+
+	res := newForwarder().Forward(context.Background(), baseReq(ts.URL, func(r *ForwardRequest) {
+		r.ProtocolType = "Responses"
+		r.TargetPath = "responses"
+		r.EnableStreaming = false
+		r.PreparedRequestBody = []byte(`{"model":"gpt-5","input":"hi","stream":true}`)
+	}))
+	if !res.Success || !strings.Contains(string(res.Body), `"get_weather"`) {
+		t.Fatalf("non-streaming Codex Responses should aggregate SSE output_item.done: %+v body=%s", res, string(res.Body))
+	}
+	if res.InputTokens != 35 || res.CachedTokens != 15 || res.OutputTokens != 9 {
+		t.Fatalf("unexpected usage: %d/%d/%d", res.InputTokens, res.CachedTokens, res.OutputTokens)
+	}
+}
+
+func TestForwardAnthropicDefaultVersionAndCumulativeSSEUsage(t *testing.T) {
+	var gotVersion, gotBeta, gotAuth string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotVersion = r.Header.Get("anthropic-version")
+		gotBeta = r.Header.Get("anthropic-beta")
+		gotAuth = r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"usage\":{\"input_tokens\":40,\"cache_read_input_tokens\":12,\"output_tokens\":1}}}\n\n")
+		fmt.Fprint(w, "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":18}}\n\n")
+		fmt.Fprint(w, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+	}))
+	defer ts.Close()
+
+	res := newForwarder().Forward(context.Background(), baseReq(ts.URL, func(r *ForwardRequest) {
+		r.ProtocolType = "Anthropic"
+		r.TargetPath = "messages"
+		r.EnableStreaming = true
+		r.ForwardHeaders = http.Header{AuthModeHeader: []string{"bearer"}}
+	}))
+	if !res.Success {
+		t.Fatalf("anthropic stream should succeed: %+v", res)
+	}
+	if gotVersion != "2023-06-01" || !strings.Contains(gotBeta, "oauth-2025-04-20") || gotAuth != "Bearer sk-test" {
+		t.Fatalf("unexpected anthropic headers: ver=%q beta=%q auth=%q", gotVersion, gotBeta, gotAuth)
+	}
+	if res.InputTokens != 40 || res.CachedTokens != 12 || res.OutputTokens != 18 {
+		t.Fatalf("message_delta must not zero message_start input/cached: %d/%d/%d", res.InputTokens, res.CachedTokens, res.OutputTokens)
+	}
+}
+
+func TestExtractUsageGeminiSSEWithThoughts(t *testing.T) {
+	sse := "data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hi\"}]}}],\"usageMetadata\":{\"promptTokenCount\":100,\"cachedContentTokenCount\":30,\"candidatesTokenCount\":10,\"thoughtsTokenCount\":7}}}\n\n" +
+		"data: {\"response\":{\"candidates\":[{\"finishReason\":\"STOP\"}]}}\n\n"
+	if !geminiSSEHasFinishReason(sse) {
+		t.Fatal("expected finishReason detected")
+	}
+	if geminiSSEHasFinishReason("data: {\"response\":{\"candidates\":[{\"finishReason\":null}]}}\n\n") {
+		t.Fatal("null finishReason must not count as complete")
+	}
+	in, cached, out := ExtractUsage([]byte(sse), "Gemini")
+	if in != 70 || cached != 30 || out != 17 {
+		t.Fatalf("gemini SSE usage mismatch: %d/%d/%d", in, cached, out)
 	}
 }

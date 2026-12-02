@@ -32,8 +32,9 @@ func BuildOpenAIResponseFromAnthropic(body []byte, model string, inputTokens, ca
 				textParts = append(textParts, t)
 			}
 		case "tool_use":
+			callID := orDefault(str(bi["id"]), "call_"+randHex12())
 			toolCalls = append(toolCalls, map[string]any{
-				"id":   bi["id"],
+				"id":   callID,
 				"type": "function",
 				"function": map[string]any{
 					"name":      bi["name"],
@@ -55,21 +56,25 @@ func BuildOpenAIResponseFromAnthropic(body []byte, model string, inputTokens, ca
 		finish = "length"
 	case "tool_use":
 		finish = "tool_calls"
+	case "refusal":
+		finish = "content_filter"
+	case "stop_sequence", "end_turn":
+		finish = "stop"
 	}
 	input := inputTokens
 	output := outputTokens
 	cached := cachedTokens
-	if input == 0 || output == 0 || cached == 0 {
-		if u, ok := root["usage"].(map[string]any); ok {
-			if input == 0 {
-				input = int64(num(u["input_tokens"]))
-			}
-			if output == 0 {
-				output = int64(num(u["output_tokens"]))
-			}
-			if cached == 0 {
-				cached = int64(num(u["cache_read_input_tokens"]) + num(u["cache_creation_input_tokens"]))
-			}
+	var cacheCreation int64
+	if u, ok := root["usage"].(map[string]any); ok {
+		cacheCreation = int64(num(u["cache_creation_input_tokens"]))
+		if input == 0 {
+			input = int64(num(u["input_tokens"]))
+		}
+		if output == 0 {
+			output = int64(num(u["output_tokens"]))
+		}
+		if cached == 0 {
+			cached = int64(num(u["cache_read_input_tokens"]) + num(u["cache_creation_input_tokens"]))
 		}
 	}
 	prompt := input + cached
@@ -87,7 +92,7 @@ func BuildOpenAIResponseFromAnthropic(body []byte, model string, inputTokens, ca
 			"total_tokens":      prompt + output,
 			"prompt_tokens_details": map[string]any{
 				"cached_tokens":          cached,
-				"cached_creation_tokens": int64(0),
+				"cached_creation_tokens": cacheCreation,
 			},
 		},
 	}
@@ -234,6 +239,8 @@ func mapFinishReason(fr string) string {
 		return "max_tokens"
 	case "tool_calls":
 		return "tool_use"
+	case "content_filter":
+		return "refusal"
 	default:
 		return "end_turn"
 	}

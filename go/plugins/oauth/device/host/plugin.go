@@ -156,6 +156,13 @@ func (p *Plugin) Register(reg pluginsdk.Registrar) error {
 }
 
 func (p *Plugin) Start(ctx context.Context, rt pluginsdk.Runtime) error {
+	if p.deps.FeatureEnabled != nil {
+		if on, err := p.deps.FeatureEnabled(ctx); err == nil && on {
+			if err := p.ApplyFeatureToggle(ctx, true); err != nil && p.deps.Logger != nil {
+				p.deps.Logger.Warn("Device OAuth feature toggle restore failed", "error", err)
+			}
+		}
+	}
 	if err := p.bg.SyncManagedSiteHeaders(ctx); err != nil {
 		p.deps.Logger.Warn("Device OAuth 启动期站点头同步失败", "error", err)
 	}

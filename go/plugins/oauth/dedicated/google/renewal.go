@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/kaixin1995/AITool/go/internal/domain"
+	"github.com/kaixin1995/AITool/go/internal/netpolicy"
 	oauthcore "github.com/kaixin1995/AITool/go/plugins/oauth/core"
 )
 
@@ -36,12 +37,13 @@ type RenewalOutcome struct {
 
 // TokenRefresher 周期扫描临期的 Google 账号。无后台循环：由宿主按 RenewalScanInterval 调度。
 type TokenRefresher struct {
-	Writer *sql.DB
-	Reader dbQuerier
-	OAuth  *OAuthClient
-	Cache  CacheInvalidator
-	Logger *slog.Logger
-	Now    func() time.Time
+	Writer  *sql.DB
+	Reader  dbQuerier
+	OAuth   *OAuthClient
+	Network netpolicy.BoundClientFactory
+	Cache   CacheInvalidator
+	Logger  *slog.Logger
+	Now     func() time.Time
 	// Delay 错峰（测试可置空）。
 	Delay func(d time.Duration)
 
@@ -190,7 +192,12 @@ func (t *TokenRefresher) refreshOne(ctx context.Context, account *renewalRow) bo
 		// Once sent, the upstream may consume the old refresh token even if the caller stops.
 		safety, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
-		tokens, err := t.OAuth.RefreshToken(safety, current.AccountKind, deref(current.RefreshToken))
+		oauth := t.OAuth
+		if t.Network != nil {
+			rt := t.Network.NewRoundTripper(netpolicy.AccountIdentity{ProviderKey: ProviderKey, AccountID: current.Id}, "token-refresh")
+			oauth = t.OAuth.WithTransport(rt, 30*time.Second)
+		}
+		tokens, err := oauth.RefreshToken(safety, current.AccountKind, deref(current.RefreshToken))
 		if err != nil {
 			return false, err
 		}

@@ -6,6 +6,7 @@ package proxycore
 import (
 	"encoding/json"
 	"net/http"
+	"sort"
 	"strings"
 )
 
@@ -40,17 +41,8 @@ func looksLikeSSE(raw []byte) bool {
 	return strings.Contains(head, "data:") || strings.Contains(head, "event:")
 }
 
-// geminiSSEHasFinishReason Gemini SSE 完整性门槛（存在 finishReason 即完整）。
+// geminiSSEHasFinishReason Gemini SSE 完整性门槛（解析 JSON payload 并检查 non-empty finishReason）。
 func geminiSSEHasFinishReason(sseText string) bool {
-	return strings.Contains(sseText, `"finishReason"`) || strings.Contains(sseText, "finishReason")
-}
-
-// extractResponsesCompletion Responses SSE → response.completed 载荷。
-// 空输出时用 output_text.delta 重建 assistant message（对齐 .NET
-// TryExtractResponsesCompletion + RebuildResponseWithDeltaMessage）。
-func extractResponsesCompletion(sseText string) string {
-	var completed map[string]any
-	var deltas strings.Builder
 	for _, evt := range splitSSEEvents(sseText) {
 		payload := strings.TrimSpace(evt)
 		if payload == "" || payload == "[DONE]" {
@@ -60,11 +52,49 @@ func extractResponsesCompletion(sseText string) string {
 		if json.Unmarshal([]byte(payload), &root) != nil {
 			continue
 		}
-		switch t, _ := root["type"].(string); t {
-		case "response.completed":
+		for _, c := range candidatesOf(root) {
+			cand, _ := c.(map[string]any)
+			if fr, ok := cand["finishReason"].(string); ok && strings.TrimSpace(fr) != "" {
+				return true
+			}
+			if fr, ok := cand["finish_reason"].(string); ok && strings.TrimSpace(fr) != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// extractResponsesCompletion Responses SSE → response.completed / response.incomplete 载荷。
+// 空输出时优先用 output_item.done 已完成条目，其次用 output_text.delta 重建 assistant message。
+func extractResponsesCompletion(sseText string) string {
+	var completed map[string]any
+	var deltas strings.Builder
+	completedItems := map[int]map[string]any{}
+	for _, evt := range splitSSEEvents(sseText) {
+		payload := strings.TrimSpace(evt)
+		if payload == "" || payload == "[DONE]" {
+			continue
+		}
+		var root map[string]any
+		if json.Unmarshal([]byte(payload), &root) != nil {
+			continue
+		}
+		switch t, _ := root["type"].(string); strings.ToLower(t) {
+		case "response.output_item.done":
+			item, _ := root["item"].(map[string]any)
+			idxF, okIdx := root["output_index"].(float64)
+			if item != nil && okIdx && int(idxF) >= 0 {
+				if isCompletedResponseItemValid(item) {
+					completedItems[int(idxF)] = item
+				}
+			}
+		case "response.completed", "response.incomplete":
 			if respObj, ok := root["response"].(map[string]any); ok {
-				completed = respObj
-			} else {
+				if strings.EqualFold(t, "response.completed") || completed == nil {
+					completed = respObj
+				}
+			} else if strings.EqualFold(t, "response.completed") || completed == nil {
 				completed = root
 			}
 		case "response.output_text.delta":
@@ -76,11 +106,23 @@ func extractResponsesCompletion(sseText string) string {
 	if completed == nil {
 		return ""
 	}
+	if emptyOutput(completed) && len(completedItems) > 0 {
+		indices := make([]int, 0, len(completedItems))
+		for idx := range completedItems {
+			indices = append(indices, idx)
+		}
+		sort.Ints(indices)
+		items := make([]any, 0, len(indices))
+		for _, idx := range indices {
+			items = append(items, completedItems[idx])
+		}
+		completed["output"] = items
+	}
 	// output 为空 → delta 重建 assistant message
 	if emptyOutput(completed) && deltas.Len() > 0 {
-		completed["output"] = []map[string]any{{
+		completed["output"] = []any{map[string]any{
 			"type": "message", "role": "assistant",
-			"content": []map[string]any{{"type": "output_text", "text": deltas.String()}},
+			"content": []any{map[string]any{"type": "output_text", "text": deltas.String()}},
 		}}
 	}
 	if emptyOutput(completed) {
@@ -91,6 +133,46 @@ func extractResponsesCompletion(sseText string) string {
 		return ""
 	}
 	return string(out)
+}
+
+func isCompletedResponseItemValid(item map[string]any) bool {
+	typ, _ := item["type"].(string)
+	switch typ {
+	case "message":
+		content, _ := item["content"].([]any)
+		for _, part := range content {
+			m, _ := part.(map[string]any)
+			if m == nil {
+				continue
+			}
+			if pt, _ := m["type"].(string); pt == "output_text" || pt == "text" || pt == "refusal" {
+				return true
+			}
+		}
+		return false
+	case "function_call":
+		cid, _ := item["call_id"].(string)
+		name, _ := item["name"].(string)
+		_, hasArgs := item["arguments"].(string)
+		return strings.TrimSpace(cid) != "" && strings.TrimSpace(name) != "" && hasArgs
+	case "custom_tool_call":
+		cid, _ := item["call_id"].(string)
+		name, _ := item["name"].(string)
+		_, hasIn := item["input"].(string)
+		return strings.TrimSpace(cid) != "" && strings.TrimSpace(name) != "" && hasIn
+	case "compaction", "compaction_summary":
+		enc, _ := item["encrypted_content"].(string)
+		return strings.TrimSpace(enc) != ""
+	case "reasoning":
+		_, hasSummary := item["summary"].([]any)
+		_, hasEnc := item["encrypted_content"].(string)
+		return hasSummary || hasEnc
+	case "web_search_call":
+		_, hasAction := item["action"].(map[string]any)
+		return hasAction
+	default:
+		return false
+	}
 }
 
 func emptyOutput(respObj map[string]any) bool {
@@ -186,6 +268,9 @@ func (a *chatAgg) feed(root map[string]any) {
 				idx := int(idxF)
 				st := a.tools[idx]
 				if st == nil {
+					if a.tools == nil {
+						a.tools = map[int]*chatToolAgg{}
+					}
 					st = &chatToolAgg{}
 					a.tools[idx] = st
 				}
@@ -211,15 +296,21 @@ func (a *chatAgg) build() map[string]any {
 		message["reasoning_content"] = a.reasoning.String()
 	}
 	if len(a.tools) > 0 {
-		tools := []map[string]any{}
-		for i := 0; i < len(a.tools); i++ {
-			if t, ok := a.tools[i]; ok {
-				fn := map[string]any{"name": t.name, "arguments": t.arguments.String()}
-				tools = append(tools, map[string]any{"id": t.id, "type": "function", "function": fn})
-			}
+		indices := make([]int, 0, len(a.tools))
+		for idx := range a.tools {
+			indices = append(indices, idx)
+		}
+		sort.Ints(indices)
+		tools := make([]map[string]any, 0, len(indices))
+		for _, idx := range indices {
+			t := a.tools[idx]
+			fn := map[string]any{"name": t.name, "arguments": t.arguments.String()}
+			tools = append(tools, map[string]any{"id": t.id, "type": "function", "function": fn})
 		}
 		message["tool_calls"] = tools
-		message["content"] = nil
+		if a.content.Len() == 0 {
+			message["content"] = nil
+		}
 	}
 	if a.finish == "" {
 		a.finish = "stop"
@@ -237,15 +328,36 @@ func (a *chatAgg) build() map[string]any {
 	return out
 }
 
-// splitSSEEvents 按 data: 行切分事件载荷（宽容解析：无空格 data: 兼容）。
+// splitSSEEvents 按 SSE 事件块及 data: 行切分事件载荷（兼容多行 data JSON 与无空行连续 data:）。
 func splitSSEEvents(sseText string) []string {
 	var out []string
-	for _, line := range strings.Split(sseText, "\n") {
-		line = strings.TrimRight(line, "\r")
+	var cur strings.Builder
+	flush := func() {
+		if s := strings.TrimSpace(cur.String()); s != "" {
+			out = append(out, s)
+		}
+		cur.Reset()
+	}
+	for _, rawLine := range strings.Split(sseText, "\n") {
+		line := strings.TrimRight(rawLine, "\r")
+		if strings.TrimSpace(line) == "" {
+			flush()
+			continue
+		}
 		if strings.HasPrefix(line, "data:") {
-			out = append(out, strings.TrimPrefix(line[5:], " "))
+			part := strings.TrimPrefix(line[5:], " ")
+			if cur.Len() > 0 {
+				prev := strings.TrimSpace(cur.String())
+				if prev == "[DONE]" || strings.TrimSpace(part) == "[DONE]" || json.Valid([]byte(prev)) {
+					flush()
+				} else {
+					cur.WriteByte('\n')
+				}
+			}
+			cur.WriteString(part)
 		}
 	}
+	flush()
 	return out
 }
 
@@ -290,10 +402,26 @@ func extractUsageFromSSEPayload(payload, protocolType string) (int64, int64, int
 	return in, cached, outp, true
 }
 
-// ExtractUsage 统一 usage 口径（对齐 .NET ExtractUsageFromElement，PC-06 修正后语义）：
-// Anthropic input 原样保留（不扣缓存）；OpenAI/Responses/Gemini input 含缓存原样，
-// cached 字段独立；total = input+cached+output 由调用方落库合并。
+// ExtractUsage 统一 usage 口径（对齐 .NET ExtractUsageFromElement）：
+// Anthropic input_tokens 原样保留；OpenAI/Responses/Gemini 从总输入扣除 cached；cached 独立。
 func ExtractUsage(body []byte, protocolType string) (int64, int64, int64) {
+	if strings.EqualFold(protocolType, "Gemini") && looksLikeSSE(body) {
+		var in, cached, out int64
+		for _, evt := range splitSSEEvents(string(body)) {
+			if i, c, o, ok := extractUsageFromSSEPayload(strings.TrimSpace(evt), protocolType); ok {
+				if i > in {
+					in = i
+				}
+				if c > cached {
+					cached = c
+				}
+				if o > out {
+					out = o
+				}
+			}
+		}
+		return in, cached, out
+	}
 	var root map[string]any
 	if json.Unmarshal(body, &root) != nil {
 		return 0, 0, 0
@@ -333,12 +461,33 @@ func extractUsageFromMap(u map[string]any, protocolType string) (int64, int64, i
 		return input, cached, output
 	}
 	if strings.EqualFold(protocolType, "Gemini") {
-		input = num(u["promptTokenCount"])
-		cached = num(u["cachedContentTokenCount"])
-		output = num(u["candidatesTokenCount"])
-		if output == 0 {
-			output = num(u["outputTokenCount"])
+		prompt := num(u["promptTokenCount"])
+		if prompt == 0 {
+			prompt = num(u["prompt_token_count"])
 		}
+		cached = num(u["cachedContentTokenCount"])
+		if cached == 0 {
+			cached = num(u["cached_content_token_count"])
+		}
+		candidates := num(u["candidatesTokenCount"])
+		if candidates == 0 {
+			candidates = num(u["candidates_token_count"])
+		}
+		if candidates == 0 {
+			candidates = num(u["outputTokenCount"])
+		}
+		if candidates == 0 {
+			candidates = num(u["output_token_count"])
+		}
+		thoughts := num(u["thoughtsTokenCount"])
+		if thoughts == 0 {
+			thoughts = num(u["thoughts_token_count"])
+		}
+		input = prompt - cached
+		if input < 0 {
+			input = 0
+		}
+		output = candidates + thoughts
 		return input, cached, output
 	}
 	// OpenAI / Responses：prompt_tokens 已含缓存 → 落库减去（Input 不含缓存的新输入）
@@ -347,19 +496,25 @@ func extractUsageFromMap(u map[string]any, protocolType string) (int64, int64, i
 		input = num(u["prompt_tokens"])
 	}
 	if d, ok := u["input_tokens_details"].(map[string]any); ok {
-		cached = num(d["cached_tokens"])
+		cached = num(d["cached_tokens"]) + num(d["cached_creation_tokens"]) + num(d["cache_write_tokens"])
 	}
 	if cached == 0 {
 		if d, ok := u["prompt_tokens_details"].(map[string]any); ok {
-			cached = num(d["cached_tokens"])
+			cached = num(d["cached_tokens"]) + num(d["cached_creation_tokens"]) + num(d["cache_write_tokens"])
 		}
+	}
+	if cached == 0 {
+		cached = num(u["cached_tokens"])
 	}
 	output = num(u["output_tokens"])
 	if output == 0 {
 		output = num(u["completion_tokens"])
 	}
-	if cached > 0 && cached <= input {
+	if cached > 0 {
 		input -= cached
+		if input < 0 {
+			input = 0
+		}
 	}
 	return input, cached, output
 }

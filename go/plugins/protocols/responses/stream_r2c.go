@@ -26,7 +26,7 @@ func NewResponsesToChatState(modelName string, requestBody []byte) *ResponsesToC
 		ReasoningItemDoneByIdx:  map[int]bool{},
 		ToolCalls:               map[int]*responsesToolCallState{},
 		ToolCallChatIndices:     map[int]int{},
-		ReverseToolNames:        extractReverseToolNames(requestBody),
+		ReverseToolNames:        BuildChatReverseToolNames(requestBody),
 	}
 	return state
 }
@@ -34,33 +34,6 @@ func NewResponsesToChatState(modelName string, requestBody []byte) *ResponsesToC
 // ConvertEvent 把单条 Responses SSE 事件实时转为 OpenAI Chat SSE 片段。
 func (s *ResponsesToChatStreamState) ConvertEvent(eventName, payloadJSON string) string {
 	return convertResponsesStreamingToChat("event: "+eventName+"\ndata: "+payloadJSON+"\n\n", s)
-}
-
-func extractReverseToolNames(requestBody []byte) map[string]string {
-	out := map[string]string{}
-	if len(requestBody) == 0 {
-		return out
-	}
-	var root map[string]any
-	if json.Unmarshal(requestBody, &root) != nil {
-		return out
-	}
-	for _, item := range arrOf(root["tools"]) {
-		tool := mapOf(item)
-		if tool == nil {
-			continue
-		}
-		fn := mapOf(tool["function"])
-		if fn == nil {
-			continue
-		}
-		if name, ok := fn["name"].(string); ok && name != "" {
-			if _, ok2 := out[name]; !ok2 {
-				out[name] = name
-			}
-		}
-	}
-	return out
 }
 
 // responsesToChatStreamState 流式聚合共享状态。
@@ -366,7 +339,12 @@ func convertResponsesStreamingToChat(sseBody string, state *responsesToChatStrea
 		}
 
 		if strings.EqualFold(eventType, "response.output_item.added") {
-			if item := mapOf(root["item"]); item != nil && strings.EqualFold(str(item["type"]), "message") {
+			item := mapOf(root["item"])
+			if item == nil {
+				return ""
+			}
+			itemType := str(item["type"])
+			if strings.EqualFold(itemType, "message") {
 				itemID, outIdx := itemKey(root, item)
 				if itemID != "" {
 					state.MessageItemDeltaByID[itemID] = false
@@ -393,6 +371,8 @@ func convertResponsesStreamingToChat(sseBody string, state *responsesToChatStrea
 					emitAssistantText(inlineText)
 					markMessageDelta(itemID, outIdx)
 				}
+			} else if strings.EqualFold(itemType, "function_call") || strings.EqualFold(itemType, "custom_tool_call") {
+				state.handleToolCallAdded(&builder, root, item, itemType, ensureChatIndex, ensureRoleChunk)
 			}
 			return ""
 		}
@@ -484,18 +464,6 @@ func convertResponsesStreamingToChat(sseBody string, state *responsesToChatStrea
 				if deltaText != "" {
 					emitAssistantReasoning(deltaText)
 					markReasoningDelta(itemID, outIdx)
-				}
-			}
-			return ""
-		}
-
-		if strings.EqualFold(eventType, "response.output_item.added") {
-			// function_call / custom_tool_call added：建工具状态 + 发起手 chunk。
-			item := mapOf(root["item"])
-			if item != nil {
-				doneType := str(item["type"])
-				if strings.EqualFold(doneType, "function_call") || strings.EqualFold(doneType, "custom_tool_call") {
-					state.handleToolCallAdded(&builder, root, item, doneType, ensureChatIndex, ensureRoleChunk)
 				}
 			}
 			return ""

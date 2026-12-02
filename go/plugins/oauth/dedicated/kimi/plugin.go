@@ -156,11 +156,11 @@ func (p *Plugin) build() *services {
 	}
 	oauth := NewOAuthClient(client(30 * time.Second))
 	models := &ModelFetcher{HTTP: client(30 * time.Second)}
-	refresher := &CredentialRefresher{Writer: d.Writer, Reader: d.Reader, OAuth: oauth, Cache: d.Cache, Logger: logger, Now: p.now()}
+	refresher := &CredentialRefresher{Writer: d.Writer, Reader: d.Reader, OAuth: oauth, NetworkFactory: d.NetworkFactory, Cache: d.Cache, Logger: logger, Now: p.now()}
 	renewal := NewTokenRefresher(d.Writer, d.Reader, oauth, d.Cache, logger)
-	renewal.Now = p.now()
+	renewal.Now, renewal.NetworkFactory = p.now(), d.NetworkFactory
 	quota := NewQuotaService(d.Writer, d.Reader, refresher, invalidator, state, logger)
-	quota.HTTP, quota.Now = client(30*time.Second), p.now()
+	quota.HTTP, quota.NetworkFactory, quota.Now = client(30*time.Second), d.NetworkFactory, p.now()
 	var policies PolicyStore
 	if ps, ok := d.Operations.(PolicyStore); ok {
 		policies = ps

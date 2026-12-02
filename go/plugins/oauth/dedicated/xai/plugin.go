@@ -67,15 +67,17 @@ func NewPlugin(d PluginDeps) *Plugin {
 	prov.Now = d.Now
 
 	refresher := &CredentialRefresher{
-		Writer: d.Writer,
-		Reader: d.Reader,
-		OAuth:  oauth,
-		Cache:  d.Cache,
-		Logger: d.Logger,
-		Now:    d.Now,
+		Writer:         d.Writer,
+		Reader:         d.Reader,
+		OAuth:          oauth,
+		NetworkFactory: d.NetworkFactory,
+		Cache:          d.Cache,
+		Logger:         d.Logger,
+		Now:            d.Now,
 	}
 	quota := NewQuotaService(d.Writer, d.Reader, d.Logger)
 	quota.HTTP = httpClient
+	quota.NetworkFactory = d.NetworkFactory
 	quota.Now = d.Now
 	if d.StateWriter != nil {
 		quota.stateWriter = d.StateWriter
@@ -87,7 +89,17 @@ func NewPlugin(d PluginDeps) *Plugin {
 	}
 	renewer := NewTokenRefresher(d.Writer, d.Reader, oauth, d.Cache, d.Logger)
 	renewer.Now = d.Now
+	renewer.NetworkFactory = d.NetworkFactory
 
+	p := &Plugin{
+		deps:      d,
+		oauth:     oauth,
+		fetcher:   fetcher,
+		prov:      prov,
+		refresher: refresher,
+		quota:     quota,
+		renewer:   renewer,
+	}
 	admin := NewAdminAPI(AdminDeps{
 		Writer:         d.Writer,
 		Reader:         d.Reader,
@@ -99,18 +111,25 @@ func NewPlugin(d PluginDeps) *Plugin {
 		Cache:          d.Cache,
 		Operations:     d.Operations,
 		NetworkFactory: d.NetworkFactory,
+		FeatureEnabled: p.settingEnabled("CodexFeaturesEnabled"),
 		Now:            d.Now,
 		Logger:         d.Logger,
 	})
-	return &Plugin{
-		deps:      d,
-		oauth:     oauth,
-		fetcher:   fetcher,
-		prov:      prov,
-		refresher: refresher,
-		quota:     quota,
-		renewer:   renewer,
-		admin:     admin,
+	p.admin = admin
+	return p
+}
+
+func (p *Plugin) settingEnabled(col string) func(context.Context) (bool, error) {
+	return func(ctx context.Context) (bool, error) {
+		var enabled int
+		err := p.deps.Reader.QueryRowContext(ctx, "SELECT "+col+" FROM SystemRuntimeSettings WHERE Id=1").Scan(&enabled)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return false, nil
+			}
+			return false, err
+		}
+		return enabled == 1, nil
 	}
 }
 
@@ -144,7 +163,16 @@ func (p *Plugin) Register(reg pluginsdk.Registrar) error {
 	return nil
 }
 
-func (p *Plugin) Start(_ context.Context, rt pluginsdk.Runtime) error {
+func (p *Plugin) Start(ctx context.Context, rt pluginsdk.Runtime) error {
+	var enabled int
+	if err := p.deps.Reader.QueryRowContext(ctx, "SELECT CodexFeaturesEnabled FROM SystemRuntimeSettings WHERE Id=1").Scan(&enabled); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if enabled == 1 {
+		if err := p.ApplyFeatureToggle(ctx, true); err != nil && p.deps.Logger != nil {
+			p.deps.Logger.Warn("xAI feature toggle restore failed", "error", err)
+		}
+	}
 	if rt == nil {
 		return nil
 	}
