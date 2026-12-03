@@ -667,7 +667,7 @@ func TestAdminFetchModelsAndSync(t *testing.T) {
 	if !strings.Contains(body, `"remoteModelName":"claude-sonnet-4-6-thinking"`) {
 		t.Fatalf("别名补齐: %s", body)
 	}
-	// 导入清单同步：选中的建映射（AntigravityDesktop 仿真），未选中的既有映射禁用。
+	// 导入清单同步：选中的建映射（Antigravity CLI 仿真），未选中的既有映射禁用。
 	status, body = f.call("POST", "/api/admin/google-accounts/accounts/"+acct.Id+"/import-selected-models", "application/json",
 		`{"models":[{"remoteModelName":" gemini-3-pro ","displayName":" Gemini 3 Pro ","selected":true},{"remoteModelName":"claude-sonnet-4-6","selected":false}]}`)
 	if status != 200 || body != `{"imported":1,"disabled":1}` {
@@ -675,7 +675,7 @@ func TestAdminFetchModelsAndSync(t *testing.T) {
 	}
 	var emulation, status2 string
 	var enabled int
-	if err := f.reader.QueryRow(`SELECT ClientEmulation, LastStatus, IsEnabled FROM SiteModelMappings WHERE SiteId=?`, acct.LinkedSiteId).Scan(&emulation, &status2, &enabled); err != nil || emulation != "AntigravityDesktop" || status2 != "imported" || enabled != 1 {
+	if err := f.reader.QueryRow(`SELECT ClientEmulation, LastStatus, IsEnabled FROM SiteModelMappings WHERE SiteId=?`, acct.LinkedSiteId).Scan(&emulation, &status2, &enabled); err != nil || emulation != "Antigravity" || status2 != "imported" || enabled != 1 {
 		t.Fatalf("映射: %s %s %d %v", emulation, status2, enabled, err)
 	}
 	var display string

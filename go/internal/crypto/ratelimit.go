@@ -19,15 +19,17 @@ type LoginRateLimitService struct {
 }
 
 const (
-	maxFailedAttempts = 5
-	lockDuration      = 15 * time.Minute
-	retainAfterUnlock = time.Hour // 解锁后保留 1 小时供观测，随后清理
+	captchaFailureThreshold = 2
+	maxFailedAttempts       = 5
+	lockDuration            = 15 * time.Minute
+	retainAfterUnlock       = time.Hour // 解锁后保留 1 小时供观测，随后清理
 )
 
 type failureRecord struct {
-	count       int
-	lastFailed  time.Time
-	lockedUntil time.Time
+	count           int
+	captchaRequired bool
+	lastFailed      time.Time
+	lockedUntil     time.Time
 }
 
 // NewLoginRateLimitService 构造。
@@ -52,7 +54,18 @@ func (s *LoginRateLimitService) CheckLocked(ip string) *int {
 	return nil
 }
 
-// RecordFailure 记录失败；达阈值自动锁定。
+// CaptchaRequired 报告该 IP 是否因连续两次及以上登录失败而需要持续校验图形验证码（直到成功登录才解除）。
+func (s *LoginRateLimitService) CaptchaRequired(ip string) bool {
+	if strings.TrimSpace(ip) == "" {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec, ok := s.failures[ip]
+	return ok && rec.captchaRequired
+}
+
+// RecordFailure 记录失败；达 2 次持续开启验证码，达 5 次自动锁定。
 func (s *LoginRateLimitService) RecordFailure(ip string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -60,31 +73,36 @@ func (s *LoginRateLimitService) RecordFailure(ip string) {
 	now := time.Now()
 	existing, ok := s.failures[ip]
 	count := 1
+	needCaptcha := false
 	if ok {
+		needCaptcha = existing.captchaRequired
 		// 失败窗口=锁定时长：窗口内连续失败累计；锁定过期或久远失败重新计数
 		if now.Sub(existing.lastFailed) < lockDuration {
 			count = existing.count + 1
 		}
 	}
+	if count >= captchaFailureThreshold {
+		needCaptcha = true
+	}
 	lockedUntil := now
 	if count >= maxFailedAttempts {
 		lockedUntil = now.Add(lockDuration)
 	}
-	s.failures[ip] = &failureRecord{count: count, lastFailed: now, lockedUntil: lockedUntil}
+	s.failures[ip] = &failureRecord{count: count, captchaRequired: needCaptcha, lastFailed: now, lockedUntil: lockedUntil}
 }
 
-// RecordSuccess 清除失败记录。
+// RecordSuccess 清除失败记录与验证码强制标记。
 func (s *LoginRateLimitService) RecordSuccess(ip string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.failures, ip)
 }
 
-// cleanupIfDue 惰性清理过期记录（量小 O(n) 即可）。
+// cleanupIfDue 惰性清理过期记录（持续需要验证码的 IP 保留直到成功登录）。
 func (s *LoginRateLimitService) cleanupIfDue() {
 	now := time.Now()
 	for ip, rec := range s.failures {
-		if rec.lockedUntil.Before(now) && rec.lastFailed.Before(now.Add(-retainAfterUnlock)) {
+		if !rec.captchaRequired && rec.lockedUntil.Before(now) && rec.lastFailed.Before(now.Add(-retainAfterUnlock)) {
 			delete(s.failures, ip)
 		}
 	}

@@ -21,7 +21,8 @@ const errorMsg = ref('')
 
 // 是否为首次设置模式（未设密码）。
 const isSetupMode = computed(() => auth.status?.hasPassword === false)
-const captchaRequired = computed(() => !isSetupMode.value && auth.status?.captchaRequired !== false)
+// 前两次登录失败不要求验证码，服务端返回 captchaRequired === true 时才显示并强制校验。
+const captchaRequired = computed(() => !isSetupMode.value && auth.status?.captchaRequired === true)
 
 const returnUrl = computed(() => {
   const r = route.query.returnUrl
@@ -50,17 +51,15 @@ watch(captchaRequired, (required) => {
 })
 
 onMounted(async () => {
-  if (!auth.status) {
-    try {
-      await auth.fetchStatus()
-    } catch {
-      // 忽略，下方逻辑降级为登录模式。
-    }
-  }
-  // 已登录则跳走。
+  // 已登录则直接跳走；未登录时始终拉取最新状态，以获取服务端实时的 captchaRequired。
   if (auth.isAuthenticated()) {
     router.replace(returnUrl.value)
     return
+  }
+  try {
+    await auth.fetchStatus()
+  } catch {
+    // 忽略，下方逻辑降级为登录模式。
   }
   if (captchaRequired.value) {
     await refreshCaptcha()
@@ -100,8 +99,15 @@ async function handleSubmit(): Promise<void> {
     router.replace(returnUrl.value)
   } catch (e) {
     errorMsg.value = (e as Error).message || '操作失败'
-    if (!isSetupMode.value && captchaRequired.value) {
-      await refreshCaptcha()
+    if (!isSetupMode.value) {
+      try {
+        await auth.fetchStatus()
+      } catch {
+        // 忽略状态刷新异常
+      }
+      if (captchaRequired.value) {
+        await refreshCaptcha()
+      }
     }
   } finally {
     submitting.value = false

@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -35,11 +37,14 @@ type HeaderResolver func(preset string, extra map[string]string, modelName, proj
 
 // Deps 请求头模板子插件依赖。
 type Deps struct {
-	Catalog        *headerprofile.Catalog
-	Metadata       *metadata.Cache
-	ReleaseFeed    *ReleaseFeedService
-	AiComplete     AiCompleter
-	ResolveHeaders HeaderResolver
+	Catalog          *headerprofile.Catalog
+	Metadata         *metadata.Cache
+	ReleaseFeed      *ReleaseFeedService
+	AiComplete       AiCompleter
+	ResolveHeaders   HeaderResolver
+	Logger           *slog.Logger
+	Now              func() time.Time
+	AutoUpgradePause time.Duration // 定时自动升级相邻模板间的间隔（0 表示默认 2s，负值表示测试无间隔）
 }
 
 // HeaderProfilePayload 创建与更新入参（对齐 .NET HeaderProfilePayload）。
@@ -651,8 +656,11 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 // Plugin 请求头模板子插件。
 type Plugin struct {
-	d     Deps
-	admin *AdminAPI
+	d          Deps
+	admin      *AdminAPI
+	autoMu     sync.Mutex
+	autoCancel context.CancelFunc
+	autoDone   chan struct{}
 }
 
 func NewPlugin(d Deps) *Plugin {
@@ -675,7 +683,7 @@ func (p *Plugin) Manifest() pluginsdk.PluginManifest {
 			pluginsdk.CapNetworkOutbound,
 		},
 		DefaultEnabled: true,
-		Description:    "内置与自定义客户端指纹库、模板占位符求值预览及发布源版本探测。",
+		Description:    "内置与自定义客户端指纹库、模板占位符求值预览、发布源版本探测及每日凌晨自动升级。",
 	}
 }
 
@@ -684,8 +692,39 @@ func (p *Plugin) Register(reg pluginsdk.Registrar) error {
 	return nil
 }
 
-func (p *Plugin) Start(context.Context, pluginsdk.Runtime) error { return nil }
-func (p *Plugin) Reload(context.Context, json.RawMessage) error  { return nil }
-func (p *Plugin) Stop(context.Context) error                     { return nil }
+func (p *Plugin) Start(ctx context.Context, _ pluginsdk.Runtime) error {
+	p.autoMu.Lock()
+	defer p.autoMu.Unlock()
+	if p.autoCancel != nil {
+		return nil
+	}
+	loopCtx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	p.autoCancel = cancel
+	p.autoDone = done
+	go p.runDailyAutoUpgradeLoop(loopCtx, done)
+	return nil
+}
+
+func (p *Plugin) Reload(context.Context, json.RawMessage) error { return nil }
+
+func (p *Plugin) Stop(ctx context.Context) error {
+	p.autoMu.Lock()
+	cancel := p.autoCancel
+	done := p.autoDone
+	p.autoCancel = nil
+	p.autoDone = nil
+	p.autoMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if done != nil {
+		select {
+		case <-done:
+		case <-ctx.Done():
+		}
+	}
+	return nil
+}
 
 var _ pluginsdk.Plugin = (*Plugin)(nil)

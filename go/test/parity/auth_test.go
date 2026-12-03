@@ -142,17 +142,34 @@ func TestAuthLifecycle(t *testing.T) {
 		t.Fatalf("二次 setup 应 400: %d %s", code, body)
 	}
 
-	// 3) status：hasPassword=true；携带 setup 返回的 Bearer → authenticated
+	// 3) status：hasPassword=true；初次 captchaRequired=false；携带 setup 返回的 Bearer → authenticated
 	code, body = DoJSON(t, c, "GET", h.Server.URL+"/api/auth/status", nil,
 		map[string]string{"Authorization": "Bearer " + setupTok.Data.AccessToken})
-	if code != 200 || !strings.Contains(string(body), `"hasPassword":true`) || !strings.Contains(string(body), `"isAuthenticated":true`) {
+	if code != 200 || !strings.Contains(string(body), `"hasPassword":true`) || !strings.Contains(string(body), `"isAuthenticated":true`) || !strings.Contains(string(body), `"captchaRequired":false`) {
 		t.Fatalf("认证后 status 异常: %d %s", code, body)
 	}
 
-	// 4) login：缺验证码 400 -> 错验证码 invalid_captcha -> 错密码 invalid_credentials -> 正确登录
+	// 4) login：前两次失败不需要验证码；连续两次都错后一直需要验证码，直到登录成功才解除
+	code, body = DoJSON(t, c, "POST", h.Server.URL+"/api/auth/login", []byte(`{"password":"wrong-1"}`), nil)
+	if code != 200 || !strings.Contains(string(body), "invalid_credentials") {
+		t.Fatalf("第 1 次错密码应 200+invalid_credentials: %d %s", code, body)
+	}
+	code, body = DoJSON(t, c, "GET", h.Server.URL+"/api/auth/status", nil, nil)
+	if code != 200 || !strings.Contains(string(body), `"captchaRequired":false`) {
+		t.Fatalf("第 1 次失败后仍不应要求验证码: %d %s", code, body)
+	}
+	code, body = DoJSON(t, c, "POST", h.Server.URL+"/api/auth/login", []byte(`{"password":"wrong-2"}`), nil)
+	if code != 200 || !strings.Contains(string(body), "invalid_credentials") {
+		t.Fatalf("第 2 次错密码应 200+invalid_credentials: %d %s", code, body)
+	}
+	code, body = DoJSON(t, c, "GET", h.Server.URL+"/api/auth/status", nil, nil)
+	if code != 200 || !strings.Contains(string(body), `"captchaRequired":true`) {
+		t.Fatalf("连续 2 次失败后应要求验证码: %d %s", code, body)
+	}
+	// 第 3 次缺验证码 → 400 captcha_required
 	code, body = DoJSON(t, c, "POST", h.Server.URL+"/api/auth/login", []byte(`{"password":"secret-6"}`), nil)
 	if code != 400 || !strings.Contains(string(body), "captcha_required") {
-		t.Fatalf("缺少验证码应 400+captcha_required: %d %s", code, body)
+		t.Fatalf("触发验证码后缺少验证码应 400+captcha_required: %d %s", code, body)
 	}
 	cidBad, _ := fetchAndSolveCaptcha(t, c, h.Server.URL)
 	code, body = DoJSON(t, c, "POST", h.Server.URL+"/api/auth/login", []byte(`{"password":"secret-6","captchaId":"`+cidBad+`","captchaCode":"0000"}`), nil)
@@ -164,16 +181,42 @@ func TestAuthLifecycle(t *testing.T) {
 	if code != 200 || !strings.Contains(string(body), "invalid_credentials") {
 		t.Fatalf("错误密码应 200+invalid: %d %s", code, body)
 	}
-	// 重放同一 captchaId 必须失败
-	code, body = DoJSON(t, c, "POST", h.Server.URL+"/api/auth/login", []byte(`{"password":"secret-6","captchaId":"`+cid1+`","captchaCode":"`+ans1+`"}`), nil)
-	if code != 200 || !strings.Contains(string(body), "invalid_captcha") {
-		t.Fatalf("重放已使用验证码应拒绝: %d %s", code, body)
-	}
-	// 正确验证码 + 正确密码登录
+	// 正确验证码 + 正确密码登录（且重放测试放在单独请求不触发第 5 次封禁前）
 	cid2, ans2 := fetchAndSolveCaptcha(t, c, h.Server.URL)
 	code, body = DoJSON(t, c, "POST", h.Server.URL+"/api/auth/login", []byte(`{"password":"secret-6","captchaId":"`+cid2+`","captchaCode":"`+ans2+`"}`), nil)
 	if code != 200 || !strings.Contains(string(body), `"accessToken"`) {
 		t.Fatalf("登录失败: %d %s", code, body)
+	}
+	unmarshalMust(t, body, &setupTok)
+	// 登录成功后 captchaRequired 复位为 false
+	code, body = DoJSON(t, c, "GET", h.Server.URL+"/api/auth/status", nil, nil)
+	if code != 200 || !strings.Contains(string(body), `"captchaRequired":false`) {
+		t.Fatalf("登录成功后应重置验证码要求: %d %s", code, body)
+	}
+
+	// 4.5) change-password：未认证 401 -> 当前密码错拒绝 -> 正常修改后可用新密码无验证码登录
+	code, _ = DoJSON(t, c, "POST", h.Server.URL+"/api/auth/change-password",
+		[]byte(`{"currentPassword":"secret-6","newPassword":"newpass-8","confirmPassword":"newpass-8"}`), nil)
+	if code != http.StatusUnauthorized {
+		t.Fatalf("未认证修改密码应 401, got %d", code)
+	}
+	code, body = DoJSON(t, c, "POST", h.Server.URL+"/api/auth/change-password",
+		[]byte(`{"currentPassword":"bad-cur","newPassword":"newpass-8","confirmPassword":"newpass-8"}`),
+		map[string]string{"Authorization": "Bearer " + setupTok.Data.AccessToken})
+	if code != 200 || !strings.Contains(string(body), "invalid_credentials") {
+		t.Fatalf("当前密码错误应拒绝: %d %s", code, body)
+	}
+	code, body = DoJSON(t, c, "POST", h.Server.URL+"/api/auth/change-password",
+		[]byte(`{"currentPassword":"secret-6","newPassword":"newpass-8","confirmPassword":"newpass-8"}`),
+		map[string]string{"Authorization": "Bearer " + setupTok.Data.AccessToken})
+	if code != 200 || !strings.Contains(string(body), `"accessToken"`) {
+		t.Fatalf("修改密码失败: %d %s", code, body)
+	}
+	unmarshalMust(t, body, &setupTok)
+	// 用新密码初次登录无需验证码
+	code, body = DoJSON(t, c, "POST", h.Server.URL+"/api/auth/login", []byte(`{"password":"newpass-8"}`), nil)
+	if code != 200 || !strings.Contains(string(body), `"accessToken"`) {
+		t.Fatalf("新密码无验证码初次登录失败: %d %s", code, body)
 	}
 	unmarshalMust(t, body, &setupTok)
 

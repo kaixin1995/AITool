@@ -60,8 +60,8 @@ func (v *ZCodeVendor) ChatSiteConfig() *ChatSiteConfig {
 		ProtocolType:      "Anthropic",
 		SupportsAnthropic: true,
 		ExtraHeaders: map[string]string{
+			// User-Agent 由绑定的 ZCode 请求头模板动态提供，便于随模板升级自动生效。
 			"anthropic-version":  "2023-06-01",
-			"User-Agent":         zcodeUserAgent,
 			"X-AITool-Auth-Mode": "bearer",
 		},
 	}

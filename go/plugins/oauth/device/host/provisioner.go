@@ -284,6 +284,7 @@ func (p *Provisioner) Provision(
 			baseURL = chat.BaseURL
 		}
 		mergedHeaders := ComputeChatHeadersJSON(chat, effExtra)
+		defaultEmu := DefaultClientEmulationForVendor(vendor.VendorKey())
 		if site == nil {
 			ms := ManagedSource
 			s := domain.Site{
@@ -297,6 +298,7 @@ func (p *Provisioner) Provision(
 				SupportsResponses: chat.SupportsResponses,
 				ProtocolType:      chat.ProtocolType,
 				ManagedSource:     &ms,
+				ClientEmulation:   defaultEmu,
 				ExtraHeadersJson:  &mergedHeaders,
 				IsEnabled:         account.IsEnabled,
 				CreatedAt:         nowDB,
@@ -327,10 +329,13 @@ func (p *Provisioner) Provision(
 				finalHeaders = MergeClaudeSiteHeaders(existingHeaders, mergedHeaders, upgradeClaude)
 			}
 			site.ExtraHeadersJson = &finalHeaders
+			if defaultEmu != domain.EmulationNone && (strings.TrimSpace(site.ClientEmulation) == "" || strings.EqualFold(site.ClientEmulation, domain.EmulationNone)) {
+				site.ClientEmulation = defaultEmu
+			}
 			site.IsEnabled = account.IsEnabled
 			if _, err := tx.ExecContext(ctx,
-				`UPDATE Sites SET Name=?, BaseUrl=?, ApiKey=?, ExtraHeadersJson=?, IsEnabled=? WHERE Id=?`,
-				site.Name, site.BaseUrl, site.ApiKey, site.ExtraHeadersJson, boolToInt(site.IsEnabled), site.Id,
+				`UPDATE Sites SET Name=?, BaseUrl=?, ApiKey=?, ClientEmulation=?, ExtraHeadersJson=?, IsEnabled=? WHERE Id=?`,
+				site.Name, site.BaseUrl, site.ApiKey, site.ClientEmulation, site.ExtraHeadersJson, boolToInt(site.IsEnabled), site.Id,
 			); err != nil {
 				return nil, err
 			}
@@ -595,10 +600,7 @@ func (p *Provisioner) SyncSelectedModels(ctx context.Context, accountID string, 
 	}
 
 	changed := 0
-	emu := domain.EmulationNone
-	if strings.EqualFold(acc.VendorKey, "claude") {
-		emu = domain.EmulationClaudeCodeDesktop
-	}
+	emu := DefaultClientEmulationForVendor(acc.VendorKey)
 	now := domain.NewDbTime(p.now().UTC())
 
 	for _, sel := range deduped {
@@ -648,12 +650,16 @@ func (p *Provisioner) SyncSelectedModels(ctx context.Context, accountID string, 
 			if sel.Selected {
 				targetItemID = item.Id
 			}
-			if m.IsEnabled == sel.Selected && (!sel.Selected || m.ModelLibraryItemId == targetItemID) {
+			targetEmu := m.ClientEmulation
+			if sel.Selected && emu != domain.EmulationNone && (strings.TrimSpace(targetEmu) == "" || strings.EqualFold(targetEmu, domain.EmulationNone)) {
+				targetEmu = emu
+			}
+			if m.IsEnabled == sel.Selected && (!sel.Selected || m.ModelLibraryItemId == targetItemID) && m.ClientEmulation == targetEmu {
 				continue
 			}
 			if _, err := tx.ExecContext(ctx,
-				`UPDATE SiteModelMappings SET IsEnabled=?, ModelLibraryItemId=? WHERE Id=?`,
-				boolToInt(sel.Selected), targetItemID, m.Id,
+				`UPDATE SiteModelMappings SET IsEnabled=?, ModelLibraryItemId=?, ClientEmulation=? WHERE Id=?`,
+				boolToInt(sel.Selected), targetItemID, targetEmu, m.Id,
 			); err != nil {
 				return 0, err
 			}
@@ -669,6 +675,22 @@ func (p *Provisioner) SyncSelectedModels(ctx context.Context, accountID string, 
 		p.invalidate(true, true)
 	}
 	return changed, nil
+}
+
+// DefaultClientEmulationForVendor 返回各 Device OAuth 厂商默认绑定的客户端请求头预设 Key。
+func DefaultClientEmulationForVendor(vendorKey string) string {
+	switch strings.ToLower(strings.TrimSpace(vendorKey)) {
+	case "claude":
+		return domain.EmulationClaudeCodeDesktop
+	case "workbuddy-cn":
+		return domain.EmulationWorkBuddy
+	case "workbuddy-global":
+		return domain.EmulationWorkBuddyGlobal
+	case "zcode":
+		return domain.EmulationZCode
+	default:
+		return domain.EmulationNone
+	}
 }
 
 // ComputeChatHeadersJSON 合并厂商 ChatSiteConfig.ExtraHeaders + ExtraJson.chatHeaders + DomainIdentityHeaderName。

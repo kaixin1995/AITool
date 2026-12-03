@@ -499,12 +499,22 @@ func (b *BackgroundRefresher) SyncManagedSiteHeaders(ctx context.Context) error 
 				{"origin", "https://www.workbuddy.ai"},
 				{"referer", "https://www.codebuddy.cn/"},
 				{"referer", "https://www.workbuddy.ai/"},
+				{"user-agent", "WorkBuddy/" + domain.WorkBuddyClientVersion + " WorkBuddy/" + domain.WorkBuddyClientVersion + " CLI/" + domain.WorkBuddyCliVersion},
+				{"user-agent", "WorkBuddy/" + domain.WorkBuddyClientVersion + " workbuddy-ai/" + domain.WorkBuddyClientVersion + " CLI/" + domain.WorkBuddyCliVersion},
+				{"x-ide-version", domain.WorkBuddyClientVersion},
 			} {
 				if actK, ok := keyCase[old.n]; ok && headers[actK] == old.val {
 					delete(headers, actK)
 					delete(keyCase, old.n)
 					headersChanged = true
 				}
+			}
+		}
+		if strings.EqualFold(acc.VendorKey, "zcode") {
+			if actK, ok := keyCase["user-agent"]; ok && strings.HasPrefix(headers[actK], "ZCode/3.9.1") {
+				delete(headers, actK)
+				delete(keyCase, "user-agent")
+				headersChanged = true
 			}
 		}
 

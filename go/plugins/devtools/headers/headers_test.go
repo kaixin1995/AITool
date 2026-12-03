@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -189,3 +190,66 @@ func TestExtractJSONBlockAndPrereleaseUpgrade(t *testing.T) {
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestDailyAutoUpgradeScheduleAndExecution(t *testing.T) {
+	loc := time.FixedZone("CST", 8*3600)
+	// 02:30 -> 当日 03:00
+	t1 := time.Date(2026, 12, 3, 2, 30, 0, 0, loc)
+	if got := nextDailyRun(t1, 3, 0); !got.Equal(time.Date(2026, 12, 3, 3, 0, 0, 0, loc)) {
+		t.Fatalf("expected same day 03:00, got %v", got)
+	}
+	// 03:00 或 18:00 -> 次日 03:00
+	t2 := time.Date(2026, 12, 3, 18, 0, 0, 0, loc)
+	if got := nextDailyRun(t2, 3, 0); !got.Equal(time.Date(2026, 12, 4, 3, 0, 0, 0, loc)) {
+		t.Fatalf("expected next day 03:00, got %v", got)
+	}
+
+	dir := t.TempDir()
+	cat := headerprofile.NewCatalog(filepath.Join(dir, "profiles.json"), "")
+	mockClient := &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			rec := httptest.NewRecorder()
+			switch req.URL.String() {
+			case "https://www.workbuddy.cn/docs/workbuddy/Changelog":
+				_, _ = rec.WriteString(`<main><h1>WorkBuddy 更新日志</h1><h2>5.12.2 版本发布（2026-11-30）[灰度中]</h2></main>`)
+			case "https://www.workbuddy.ai/docs/workbuddy/Changelog":
+				_, _ = rec.WriteString(`<main><h1>Changelog</h1><h2>5.11.4</h2></main>`)
+			case "https://api.github.com/repos/openai/codex/releases?per_page=5":
+				_, _ = rec.WriteString(`[{"tag_name":"rust-v0.155.0-alpha.1","prerelease":true,"published_at":"2026-12-03T00:00:00Z"}]`)
+			default:
+				rec.WriteHeader(http.StatusNotFound)
+			}
+			return rec.Result(), nil
+		}),
+	}
+	p := NewPlugin(Deps{
+		Catalog:          cat,
+		ReleaseFeed:      NewReleaseFeedService(mockClient),
+		AutoUpgradePause: -1, // 测试无等待
+	})
+	if err := p.Start(context.Background(), nil); err != nil {
+		t.Fatalf("Start failed: %v", err)
+	}
+	defer func() { _ = p.Stop(context.Background()) }()
+
+	upgraded := p.RunAutoUpgradeOnce(context.Background())
+	if upgraded < 3 {
+		t.Fatalf("expected at least 3 profiles upgraded (WorkBuddy, WorkBuddyGlobal, CodexCli/CodexVsCode), got %d", upgraded)
+	}
+
+	wb, _ := cat.GetByKey(headerprofile.KeyWorkBuddy)
+	wbHdrs, _ := wb.HeaderMap()
+	if wbHdrs["User-Agent"] != "WorkBuddy/5.12.2 WorkBuddy/5.12.2 CLI/2.165.0" || wbHdrs["X-IDE-Version"] != "5.12.2" {
+		t.Fatalf("WorkBuddy auto-upgrade mismatch: %+v", wbHdrs)
+	}
+	wbg, _ := cat.GetByKey(headerprofile.KeyWorkBuddyGlobal)
+	wbgHdrs, _ := wbg.HeaderMap()
+	if wbgHdrs["User-Agent"] != "WorkBuddy/5.11.4 workbuddy-ai/5.11.4 CLI/2.165.0" || wbgHdrs["X-IDE-Version"] != "5.11.4" {
+		t.Fatalf("WorkBuddyGlobal auto-upgrade mismatch: %+v", wbgHdrs)
+	}
+	codex, _ := cat.GetByKey(headerprofile.KeyCodexCli)
+	codexHdrs, _ := codex.HeaderMap()
+	if !strings.Contains(codexHdrs["User-Agent"], "Codex Desktop/0.155.0-alpha.1") {
+		t.Fatalf("CodexCli prerelease auto-upgrade mismatch: %+v", codexHdrs)
+	}
+}

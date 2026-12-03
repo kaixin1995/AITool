@@ -123,6 +123,10 @@ func (b *Backend) InitializeDatabase(ctx context.Context) error {
 	if err := b.backfillRouteEntries(ctx); err != nil {
 		return err
 	}
+	// 4.6) 补全 OAuth 托管站点与模型映射的默认客户端请求头预设（仅补空值/None，保留用户自定义选择）
+	if err := b.backfillOAuthClientEmulations(ctx); err != nil {
+		return err
+	}
 	// 5) SystemRuntimeSettings 单行种子（Id=1；仅空表插入）
 	if _, err := b.writer.ExecContext(ctx, `INSERT INTO SystemRuntimeSettings (
  Id, ProxyRequestTimeoutSeconds, ProxyStreamIdleTimeoutSeconds, ProxyRetryCount, RateLimitRetryCount,
@@ -198,6 +202,82 @@ func (b *Backend) backfillRouteEntries(ctx context.Context) error {
 	}
 	if b.logger != nil {
 		b.logger.Info("已补建缺失的路由入口记录", "count", len(missing))
+	}
+	return nil
+}
+
+// backfillOAuthClientEmulations 幂等补齐存量 OAuth 托管站点及其模型映射的默认 ClientEmulation 预设：
+//   - Codex -> CodexCli (Codex Desktop)
+//   - Google/Antigravity -> Antigravity (Google Antigravity CLI；同时归一历史 AntigravityDesktop 默认值)
+//   - Kimi -> Kimi
+//   - Device OAuth: claude -> ClaudeCodeDesktop, workbuddy-cn -> WorkBuddy, workbuddy-global -> WorkBuddyGlobal, zcode -> ZCode
+// 仅补空串或 None（Google 额外归一 AntigravityDesktop），用户手动选定的其他预设原样保留。
+func (b *Backend) backfillOAuthClientEmulations(ctx context.Context) error {
+	stmts := []string{
+		// Codex
+		`UPDATE Sites SET ClientEmulation = 'CodexCli'
+		 WHERE LOWER(COALESCE(ManagedSource, '')) = 'codex'
+		   AND (trim(COALESCE(ClientEmulation, '')) = '' OR LOWER(ClientEmulation) = 'none')`,
+		`UPDATE SiteModelMappings SET ClientEmulation = 'CodexCli'
+		 WHERE EXISTS (SELECT 1 FROM Sites s WHERE LOWER(s.Id) = LOWER(SiteModelMappings.SiteId) AND LOWER(COALESCE(s.ManagedSource, '')) = 'codex')
+		   AND (trim(COALESCE(ClientEmulation, '')) = '' OR LOWER(ClientEmulation) = 'none')`,
+		// Google / Antigravity
+		`UPDATE Sites SET ClientEmulation = 'Antigravity'
+		 WHERE LOWER(COALESCE(ManagedSource, '')) = 'google'
+		   AND (trim(COALESCE(ClientEmulation, '')) = '' OR LOWER(ClientEmulation) IN ('none', 'antigravitydesktop'))`,
+		`UPDATE SiteModelMappings SET ClientEmulation = 'Antigravity'
+		 WHERE EXISTS (SELECT 1 FROM Sites s WHERE LOWER(s.Id) = LOWER(SiteModelMappings.SiteId) AND LOWER(COALESCE(s.ManagedSource, '')) = 'google')
+		   AND (trim(COALESCE(ClientEmulation, '')) = '' OR LOWER(ClientEmulation) IN ('none', 'antigravitydesktop'))`,
+		// Kimi
+		`UPDATE Sites SET ClientEmulation = 'Kimi'
+		 WHERE LOWER(COALESCE(ManagedSource, '')) = 'kimi'
+		   AND (trim(COALESCE(ClientEmulation, '')) = '' OR LOWER(ClientEmulation) = 'none')`,
+		`UPDATE SiteModelMappings SET ClientEmulation = 'Kimi'
+		 WHERE EXISTS (SELECT 1 FROM Sites s WHERE LOWER(s.Id) = LOWER(SiteModelMappings.SiteId) AND LOWER(COALESCE(s.ManagedSource, '')) = 'kimi')
+		   AND (trim(COALESCE(ClientEmulation, '')) = '' OR LOWER(ClientEmulation) = 'none')`,
+		// Device OAuth: claude / workbuddy-cn / workbuddy-global / zcode
+		`UPDATE Sites SET ClientEmulation = (
+			SELECT CASE LOWER(a.VendorKey)
+				WHEN 'claude' THEN 'ClaudeCodeDesktop'
+				WHEN 'workbuddy-cn' THEN 'WorkBuddy'
+				WHEN 'workbuddy-global' THEN 'WorkBuddyGlobal'
+				WHEN 'zcode' THEN 'ZCode'
+				ELSE Sites.ClientEmulation
+			END
+			FROM DeviceOAuthAccounts a
+			WHERE LOWER(a.LinkedSiteId) = LOWER(Sites.Id) AND a.IsDeleted = 0
+			LIMIT 1
+		)
+		WHERE LOWER(COALESCE(ManagedSource, '')) = 'device_oauth'
+		  AND (trim(COALESCE(ClientEmulation, '')) = '' OR LOWER(ClientEmulation) = 'none')
+		  AND EXISTS (
+			SELECT 1 FROM DeviceOAuthAccounts a
+			WHERE LOWER(a.LinkedSiteId) = LOWER(Sites.Id) AND a.IsDeleted = 0
+			  AND LOWER(a.VendorKey) IN ('claude', 'workbuddy-cn', 'workbuddy-global', 'zcode')
+		  )`,
+		`UPDATE SiteModelMappings SET ClientEmulation = (
+			SELECT CASE LOWER(a.VendorKey)
+				WHEN 'claude' THEN 'ClaudeCodeDesktop'
+				WHEN 'workbuddy-cn' THEN 'WorkBuddy'
+				WHEN 'workbuddy-global' THEN 'WorkBuddyGlobal'
+				WHEN 'zcode' THEN 'ZCode'
+				ELSE SiteModelMappings.ClientEmulation
+			END
+			FROM DeviceOAuthAccounts a
+			WHERE LOWER(a.LinkedSiteId) = LOWER(SiteModelMappings.SiteId) AND a.IsDeleted = 0
+			LIMIT 1
+		)
+		WHERE (trim(COALESCE(ClientEmulation, '')) = '' OR LOWER(ClientEmulation) = 'none')
+		  AND EXISTS (
+			SELECT 1 FROM DeviceOAuthAccounts a
+			WHERE LOWER(a.LinkedSiteId) = LOWER(SiteModelMappings.SiteId) AND a.IsDeleted = 0
+			  AND LOWER(a.VendorKey) IN ('claude', 'workbuddy-cn', 'workbuddy-global', 'zcode')
+		  )`,
+	}
+	for _, stmt := range stmts {
+		if _, err := b.writer.ExecContext(ctx, stmt); err != nil {
+			return fmt.Errorf("sqlite: 回填 OAuth 默认请求头预设失败: %w", err)
+		}
 	}
 	return nil
 }

@@ -27,3 +27,15 @@ export async function setup(password: string, confirmPassword: string): Promise<
 export async function logout(refreshToken: string): Promise<void> {
   await httpPost('/api/auth/logout', { refreshToken })
 }
+
+export async function changePassword(
+  currentPassword: string,
+  newPassword: string,
+  confirmPassword: string
+): Promise<TokenPair> {
+  return httpPost<TokenPair>('/api/auth/change-password', {
+    currentPassword,
+    newPassword,
+    confirmPassword
+  })
+}

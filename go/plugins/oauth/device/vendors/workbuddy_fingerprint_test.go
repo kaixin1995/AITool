@@ -18,12 +18,18 @@ func TestWorkBuddyGlobalAndCNFingerprintsAligned(t *testing.T) {
 	cnCfg := cn.ChatSiteConfig()
 	glCfg := gl.ChatSiteConfig()
 
-	// 1. User-Agent 必须严格对齐 magpie-plugins / 官方 5.9.3 CLI 2.165.0
-	if got := cnCfg.ExtraHeaders["User-Agent"]; got != "WorkBuddy/5.9.3 WorkBuddy/5.9.3 CLI/2.165.0" {
+	// 1. chatUserAgent 必须严格对齐 magpie-plugins / 官方 5.9.3 CLI 2.165.0（站点头不再硬编码 UA/X-IDE-Version，交由模板动态提供）
+	if got := cn.chatUserAgent(); got != "WorkBuddy/5.9.3 WorkBuddy/5.9.3 CLI/2.165.0" {
 		t.Fatalf("CN User-Agent mismatch: %q", got)
 	}
-	if got := glCfg.ExtraHeaders["User-Agent"]; got != "WorkBuddy/5.9.3 workbuddy-ai/5.9.3 CLI/2.165.0" {
+	if got := gl.chatUserAgent(); got != "WorkBuddy/5.9.3 workbuddy-ai/5.9.3 CLI/2.165.0" {
 		t.Fatalf("Global User-Agent mismatch: %q", got)
+	}
+	if _, hasUA := cnCfg.ExtraHeaders["User-Agent"]; hasUA {
+		t.Fatalf("CN site ExtraHeaders should delegate User-Agent to WorkBuddy header profile")
+	}
+	if _, hasUA := glCfg.ExtraHeaders["User-Agent"]; hasUA {
+		t.Fatalf("Global site ExtraHeaders should delegate User-Agent to WorkBuddyGlobal header profile")
 	}
 
 	// 2. X-IDE-Type / X-IDE-Name 在 CN 和国际版都必须为 "WorkBuddy"（绝不能为 "WorkBuddy AI"）

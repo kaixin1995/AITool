@@ -86,7 +86,7 @@
   {
     "Id": "10000000-0000-0000-0000-000000000010",
     "Key": "AntigravityDesktop",
-    "Name": "Antigravity Desktop (\u53EF\u9009\u4EBA\u683C)",
+    "Name": "Antigravity Desktop",
     "Description": null,
     "HeadersJson": "{\r\n  \u0022User-Agent\u0022: \u0022antigravity/hub/2.34.0 (aidev_client; os_type=windows; arch=amd64; cl=1026637980)\u0022,\r\n  \u0022Content-Type\u0022: \u0022application/json\u0022,\r\n  \u0022Accept-Encoding\u0022: \u0022gzip\u0022\r\n}",
     "IsBuiltIn": true,
@@ -122,7 +122,7 @@
   {
     "Id": "10000000-0000-0000-0000-000000000011",
     "Key": "WorkBuddyGlobal",
-    "Name": "WorkBuddy AI \u56FD\u9645\u7248\u5BA2\u6237\u7AEF",
+    "Name": "WorkBuddy AI \u56FD\u9645\u7248",
     "Description": null,
     "HeadersJson": "{\r\n  \u0022User-Agent\u0022: \u0022WorkBuddy/5.9.3 workbuddy-ai/5.9.3 CLI/2.165.0\u0022,\r\n  \u0022Accept\u0022: \u0022application/json\u0022,\r\n  \u0022Accept-Language\u0022: \u0022en-US\u0022,\r\n  \u0022X-Requested-With\u0022: \u0022XMLHttpRequest\u0022,\r\n  \u0022X-Agent-Intent\u0022: \u0022craft\u0022,\r\n  \u0022X-Agent-Purpose\u0022: \u0022conversation\u0022,\r\n  \u0022X-Agent-Runtime\u0022: \u0022local-agent\u0022,\r\n  \u0022X-Agent-Type\u0022: \u0022main\u0022,\r\n  \u0022X-CodeBuddy-Request\u0022: \u00221\u0022,\r\n  \u0022X-Conversation-ID\u0022: \u0022${guid}\u0022,\r\n  \u0022X-Conversation-Message-ID\u0022: \u0022${guid}\u0022,\r\n  \u0022X-Conversation-Request-ID\u0022: \u0022${guid}\u0022,\r\n  \u0022X-Root-Request-ID\u0022: \u0022${guid}\u0022,\r\n  \u0022acp-connection-id\u0022: \u0022${guid}\u0022,\r\n  \u0022X-IDE-Type\u0022: \u0022WorkBuddy\u0022,\r\n  \u0022X-IDE-Name\u0022: \u0022WorkBuddy\u0022,\r\n  \u0022X-IDE-Version\u0022: \u00225.9.3\u0022,\r\n  \u0022X-Product\u0022: \u0022SaaS\u0022,\r\n  \u0022X-Domain\u0022: \u0022www.workbuddy.ai\u0022,\r\n  \u0022X-Request-ID\u0022: \u0022${guid}\u0022,\r\n  \u0022x-stainless-arch\u0022: \u0022x64\u0022,\r\n  \u0022x-stainless-lang\u0022: \u0022js\u0022,\r\n  \u0022x-stainless-os\u0022: \u0022Windows\u0022,\r\n  \u0022x-stainless-package-version\u0022: \u00226.25.0\u0022,\r\n  \u0022x-stainless-retry-count\u0022: \u00220\u0022,\r\n  \u0022x-stainless-runtime\u0022: \u0022node\u0022,\r\n  \u0022x-stainless-runtime-version\u0022: \u0022v22.21.1\u0022,\r\n  \u0022X-Stainless-Timeout\u0022: \u00221200\u0022,\r\n  \u0022X-AITool-Rewrite-Channel\u0022: \u0022workbuddy-ai\u0022,\r\n  \u0022X-AITool-Force-Stream\u0022: \u0022true\u0022\r\n}",
     "IsBuiltIn": true,

@@ -60,6 +60,17 @@ func (p *Plugin) mountRoutes(r chi.Router) {
 	r.Post("/login", p.handleLogin)
 	r.Post("/refresh", p.handleRefresh)
 	r.Post("/logout", p.handleLogout)
+	r.Post("/change-password", p.handleChangePassword)
+}
+
+func (p *Plugin) requiresCaptcha(r *http.Request) bool {
+	if p.Captcha == nil {
+		return false
+	}
+	if p.Limiter == nil {
+		return true
+	}
+	return p.Limiter.CaptchaRequired(clientIP(r))
 }
 
 func (p *Plugin) handleCaptcha(w http.ResponseWriter, r *http.Request) {
@@ -122,7 +133,7 @@ func (p *Plugin) handleStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"hasPassword":     hasPassword,
 		"isAuthenticated": isAuthenticated,
-		"captchaRequired": p.Captcha != nil,
+		"captchaRequired": p.requiresCaptcha(r),
 		"version":         config.EffectiveVersion(),
 		"buildTime":       config.EffectiveBuildTime(),
 		"features":        feats,
@@ -211,7 +222,7 @@ func (p *Plugin) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeFail(w, http.StatusBadRequest, "尚未设置后台密码，请先完成初始化设置", "setup_required")
 		return
 	}
-	if p.Captcha != nil {
+	if p.requiresCaptcha(r) {
 		if strings.TrimSpace(req.CaptchaID) == "" || strings.TrimSpace(req.CaptchaCode) == "" {
 			writeFail(w, http.StatusBadRequest, "请输入验证码", "captcha_required")
 			return
@@ -329,6 +340,66 @@ func (p *Plugin) handleSetup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeOK(w, toPayload(tokens), "密码设置成功")
+}
+
+type changePasswordRequest struct {
+	CurrentPassword string `json:"currentPassword"`
+	NewPassword     string `json:"newPassword"`
+	ConfirmPassword string `json:"confirmPassword"`
+}
+
+func (p *Plugin) handleChangePassword(w http.ResponseWriter, r *http.Request) {
+	sub, _ := r.Context().Value(pluginsdk.CtxKeyAuthSubject).(string)
+	if strings.TrimSpace(sub) == "" {
+		writeFail(w, http.StatusUnauthorized, "未认证", "unauthenticated")
+		return
+	}
+	var req changePasswordRequest
+	if !readBody(w, r, &req) {
+		return
+	}
+	if !p.Auth.HasConfiguredPassword() {
+		writeFail(w, http.StatusBadRequest, "尚未设置后台密码，请先完成初始化设置", "setup_required")
+		return
+	}
+	if strings.TrimSpace(req.CurrentPassword) == "" {
+		writeFail(w, http.StatusBadRequest, "当前密码不能为空", "current_password_required")
+		return
+	}
+	if strings.TrimSpace(req.NewPassword) == "" {
+		writeFail(w, http.StatusBadRequest, "新密码不能为空", "password_required")
+		return
+	}
+	if len(req.NewPassword) < 6 {
+		writeFail(w, http.StatusBadRequest, "新密码长度至少 6 位", "password_too_short")
+		return
+	}
+	if req.NewPassword != req.ConfirmPassword {
+		writeFail(w, http.StatusBadRequest, "两次输入的新密码不一致", "password_mismatch")
+		return
+	}
+	if req.NewPassword == req.CurrentPassword {
+		writeFail(w, http.StatusBadRequest, "新密码不能与当前密码相同", "password_unchanged")
+		return
+	}
+	hash := mustHash(w, p.Auth)
+	if hash == "" {
+		return
+	}
+	if res := crypto.VerifyPassword(req.CurrentPassword, hash); !res.OK {
+		writeFail(w, http.StatusOK, "当前密码错误", "invalid_credentials")
+		return
+	}
+	if err := p.Auth.SavePasswordHash(crypto.HashPassword(req.NewPassword)); err != nil {
+		writeFail(w, http.StatusInternalServerError, "保存新密码失败", domain.ErrInternal)
+		return
+	}
+	tokens, err := p.JWT.IssueTokens(r.Context(), sub)
+	if err != nil {
+		writeFail(w, http.StatusInternalServerError, "签发令牌失败", domain.ErrInternal)
+		return
+	}
+	writeOK(w, toPayload(tokens), "密码修改成功")
 }
 
 func mustHash(w http.ResponseWriter, l *crypto.LocalAuthSettings) string {

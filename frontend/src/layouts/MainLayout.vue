@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter, RouterLink, RouterView } from 'vue-router'
-import { NLayoutContent, NButton, NTooltip, NDropdown } from 'naive-ui'
+import { NLayoutContent, NButton, NTooltip, NDropdown, NModal, NForm, NFormItem, NInput, NSpace, useMessage } from 'naive-ui'
 import { useTheme, type SkinMode } from '@/composables/useTheme'
 import { useAuthStore } from '@/stores/auth'
 import { version, buildTimeDisplay } from '@/composables/useVersion'
@@ -9,7 +9,50 @@ import { version, buildTimeDisplay } from '@/composables/useVersion'
 const router = useRouter()
 const route = useRoute()
 const auth = useAuthStore()
+const message = useMessage()
 const { isDark, skin, toggleTheme, setSkin } = useTheme()
+
+const pwdModalVisible = ref(false)
+const pwdSubmitting = ref(false)
+const currentPassword = ref('')
+const newPassword = ref('')
+const confirmNewPassword = ref('')
+
+function openPasswordModal(): void {
+  currentPassword.value = ''
+  newPassword.value = ''
+  confirmNewPassword.value = ''
+  pwdModalVisible.value = true
+}
+
+async function handleChangePassword(): Promise<void> {
+  if (!currentPassword.value) {
+    message.warning('请输入当前密码')
+    return
+  }
+  if (!newPassword.value || newPassword.value.length < 6) {
+    message.warning('新密码长度至少 6 位')
+    return
+  }
+  if (newPassword.value !== confirmNewPassword.value) {
+    message.warning('两次输入的新密码不一致')
+    return
+  }
+  if (newPassword.value === currentPassword.value) {
+    message.warning('新密码不能与当前密码相同')
+    return
+  }
+  pwdSubmitting.value = true
+  try {
+    await auth.changePassword(currentPassword.value, newPassword.value, confirmNewPassword.value)
+    message.success('密码修改成功')
+    pwdModalVisible.value = false
+  } catch (e) {
+    message.error((e as Error).message || '密码修改失败')
+  } finally {
+    pwdSubmitting.value = false
+  }
+}
 
 const skinOptions = [
   { label: '✨ 现代科技 (Modern)', key: 'modern' },
@@ -185,6 +228,7 @@ onBeforeUnmount(() => {
             </template>
             {{ isDark ? '切换到亮色模式' : '切换到暗夜模式' }}
           </NTooltip>
+          <NButton size="small" quaternary @click="openPasswordModal">修改密码</NButton>
           <NButton size="small" quaternary @click="handleLogout">退出</NButton>
         </div>
       </header>
@@ -194,6 +238,24 @@ onBeforeUnmount(() => {
         </NLayoutContent>
       </main>
     </div>
+
+    <NModal v-model:show="pwdModalVisible" preset="card" title="修改管理密码" style="width: min(420px, calc(100vw - 32px))" :bordered="false">
+      <NForm @keyup.enter="handleChangePassword">
+        <NFormItem label="当前密码">
+          <NInput v-model:value="currentPassword" type="password" show-password-on="click" placeholder="请输入当前密码" />
+        </NFormItem>
+        <NFormItem label="新密码">
+          <NInput v-model:value="newPassword" type="password" show-password-on="click" placeholder="请输入新密码（至少 6 位）" />
+        </NFormItem>
+        <NFormItem label="确认新密码">
+          <NInput v-model:value="confirmNewPassword" type="password" show-password-on="click" placeholder="请再次输入新密码" />
+        </NFormItem>
+        <NSpace justify="end">
+          <NButton @click="pwdModalVisible = false">取消</NButton>
+          <NButton type="primary" :loading="pwdSubmitting" @click="handleChangePassword">保存新密码</NButton>
+        </NSpace>
+      </NForm>
+    </NModal>
   </div>
 </template>
 

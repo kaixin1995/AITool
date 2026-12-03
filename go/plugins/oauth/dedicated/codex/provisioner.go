@@ -348,6 +348,9 @@ func (p *Provisioner) provisionCore(ctx context.Context, input ProvisionInput, o
 			}
 		}
 		updateSiteExtraHeaders(site, coalescePtr(account.AccountId, input.AccountId))
+		if strings.TrimSpace(site.ClientEmulation) == "" || strings.EqualFold(site.ClientEmulation, domain.EmulationNone) {
+			site.ClientEmulation = domain.EmulationCodexCli
+		}
 
 		// 只更新供给负责的列；凭证锁同时保护账号与站点凭证写入。
 		if _, err := tx.ExecContext(ctx, `UPDATE CodexAccounts SET AccessToken=?, RefreshToken=?, IdToken=?, TokenExpiresAt=?, LastRefreshAt=?,
@@ -359,8 +362,8 @@ func (p *Provisioner) provisionCore(ctx context.Context, input ProvisionInput, o
 			boolToInt(account.IsDisplayNameCustom), account.Id); err != nil {
 			return nil, err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE Sites SET ApiKey=?, Name=?, ExtraHeadersJson=?, IsEnabled=? WHERE Id=? COLLATE NOCASE`,
-			site.ApiKey, site.Name, strArg(site.ExtraHeadersJson), boolToInt(site.IsEnabled), site.Id); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE Sites SET ApiKey=?, Name=?, ExtraHeadersJson=?, ClientEmulation=?, IsEnabled=? WHERE Id=? COLLATE NOCASE`,
+			site.ApiKey, site.Name, strArg(site.ExtraHeadersJson), site.ClientEmulation, boolToInt(site.IsEnabled), site.Id); err != nil {
 			return nil, err
 		}
 	} else {
@@ -378,14 +381,14 @@ func (p *Provisioner) provisionCore(ctx context.Context, input ProvisionInput, o
 			ProtocolType:      "OpenAI",
 			SupportsResponses: true,
 			ManagedSource:     strPtr(codexManagedSource),
-			ClientEmulation:   "None",
+			ClientEmulation:   domain.EmulationCodexCli,
 		}
 		updateSiteExtraHeaders(site, input.AccountId)
 		if _, err := tx.ExecContext(ctx, `INSERT INTO Sites (Id, Name, BaseUrl, EndpointPathMode, ApiKey, ProtocolType, SupportsOpenAi,
 			SupportsAnthropic, SupportsResponses, IsEnabled, CreatedAt, ManagedSource, ExtraHeadersJson, ClientEmulation)
-			VALUES (?,?,?,?,?,?,0,0,1,1,?,?,?,'None')`,
+			VALUES (?,?,?,?,?,?,0,0,1,1,?,?,?,?)`,
 			site.Id, site.Name, site.BaseUrl, site.EndpointPathMode, site.ApiKey, site.ProtocolType,
-			timeArgDb(site.CreatedAt), strArg(site.ManagedSource), strArg(site.ExtraHeadersJson)); err != nil {
+			timeArgDb(site.CreatedAt), strArg(site.ManagedSource), strArg(site.ExtraHeadersJson), site.ClientEmulation); err != nil {
 			return nil, err
 		}
 		account = &domain.CodexAccount{
@@ -671,8 +674,8 @@ func (p *Provisioner) upsertModelMappings(ctx context.Context, siteID string, mo
 			continue
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO SiteModelMappings (Id, SiteId, ModelLibraryItemId, RemoteModelName, LastStatus,
-			MaxConcurrency, IsEnabled, ClientEmulation) VALUES (?, ?, ?, ?, 'imported', 0, 1, 'None')`,
-			newGUIDD(), siteID, libID, m.Slug); err != nil {
+			MaxConcurrency, IsEnabled, ClientEmulation) VALUES (?, ?, ?, ?, 'imported', 0, 1, ?)`,
+			newGUIDD(), siteID, libID, m.Slug, domain.EmulationCodexCli); err != nil {
 			return err
 		}
 	}

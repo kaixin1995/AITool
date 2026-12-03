@@ -400,6 +400,7 @@ func (w *gatewayWiring) registerPhase9Plugins(
 		Catalog: w.headerCatalog, Metadata: w.metaCache, ReleaseFeed: headers.NewReleaseFeedService(nil),
 		AiComplete:     proxywiring.NewHeadersAiCompleter(w.metaCache, inPlugin),
 		ResolveHeaders: proxywiring.NewHeadersResolver(w.declarativeEngine),
+		Logger:         w.logger,
 	})
 	w.sqlMigPlugin = sqlmigrations.NewPlugin(sqlmigrations.Deps{
 		ScriptsDir: sqlDir, Reader: w.backend.Reader(), Writer: w.backend.Writer(), Metadata: w.metaCache,

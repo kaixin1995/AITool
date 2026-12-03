@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import {
-  NCard, NForm, NFormItem, NInputNumber, NSwitch, NButton, NSpace,
+  NCard, NForm, NFormItem, NInput, NInputNumber, NSwitch, NButton, NSpace,
   NPopconfirm, NTooltip, NSpin, NSelect, NAlert, useMessage
 } from 'naive-ui'
 import PageHeader from '@/components/PageHeader.vue'
@@ -24,6 +24,43 @@ const currencyOptions: SelectOption[] = [
 ]
 const loading = ref(false)
 const saving = ref(false)
+const pwdChanging = ref(false)
+const pwdForm = reactive({
+  currentPassword: '',
+  newPassword: '',
+  confirmPassword: ''
+})
+
+async function handleChangePassword(): Promise<void> {
+  if (!pwdForm.currentPassword) {
+    message.warning('请输入当前密码')
+    return
+  }
+  if (!pwdForm.newPassword || pwdForm.newPassword.length < 6) {
+    message.warning('新密码长度至少 6 位')
+    return
+  }
+  if (pwdForm.newPassword !== pwdForm.confirmPassword) {
+    message.warning('两次输入的新密码不一致')
+    return
+  }
+  if (pwdForm.newPassword === pwdForm.currentPassword) {
+    message.warning('新密码不能与当前密码相同')
+    return
+  }
+  pwdChanging.value = true
+  try {
+    await auth.changePassword(pwdForm.currentPassword, pwdForm.newPassword, pwdForm.confirmPassword)
+    pwdForm.currentPassword = ''
+    pwdForm.newPassword = ''
+    pwdForm.confirmPassword = ''
+    message.success('管理密码修改成功')
+  } catch (e) {
+    message.error((e as Error).message || '密码修改失败')
+  } finally {
+    pwdChanging.value = false
+  }
+}
 const stabilityLoading = ref(false)
 const stabilitySaving = ref(false)
 const stabilityLoaded = ref(false)
@@ -467,6 +504,26 @@ onMounted(() => {
         <div>
           <NButton type="primary" :loading="saving" @click="handleSave">保存设置</NButton>
         </div>
+
+        <NCard class="settings-card settings-body-card">
+          <h5 class="settings-card-title">安全与密码</h5>
+          <NForm label-placement="top" @keyup.enter="handleChangePassword">
+            <div class="settings-grid">
+              <NFormItem label="当前密码">
+                <NInput v-model:value="pwdForm.currentPassword" type="password" show-password-on="click" placeholder="请输入当前密码" style="width: 220px" />
+              </NFormItem>
+              <NFormItem label="新密码">
+                <NInput v-model:value="pwdForm.newPassword" type="password" show-password-on="click" placeholder="至少 6 位" style="width: 220px" />
+              </NFormItem>
+              <NFormItem label="确认新密码">
+                <NInput v-model:value="pwdForm.confirmPassword" type="password" show-password-on="click" placeholder="再次输入新密码" style="width: 220px" />
+              </NFormItem>
+              <NFormItem label=" ">
+                <NButton type="primary" secondary :loading="pwdChanging" @click="handleChangePassword">修改管理密码</NButton>
+              </NFormItem>
+            </div>
+          </NForm>
+        </NCard>
 
         <NCard class="settings-card settings-body-card danger-card">
           <h5 class="settings-card-title danger-title">危险操作</h5>

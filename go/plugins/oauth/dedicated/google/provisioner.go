@@ -27,8 +27,8 @@ const ProviderKey = "google"
 // emptyGUID Guid.Empty。
 const emptyGUID = "00000000-0000-0000-0000-000000000000"
 
-// mappingEmulation Google 映射的客户端仿真预设（对齐 ClientEmulationConstants.AntigravityDesktop）。
-const mappingEmulation = "AntigravityDesktop"
+// mappingEmulation Google / Antigravity 映射默认客户端仿真预设（Google Antigravity CLI）。
+const mappingEmulation = domain.EmulationAntigravity
 
 // ProvisionInput 账号供给输入：OAuth 交换或凭证导入得到的一次账号快照。
 type ProvisionInput struct {
@@ -483,11 +483,11 @@ func (p *Provisioner) provisionCore(ctx context.Context, input ProvisionInput, o
 		site.BaseUrl = BaseURL()
 		site.ApiKey = input.AccessToken
 		site.IsEnabled = true
-		// Gemini 原生上游：协议由 ProtocolType=Gemini 标识（三个 Supports* 全 false）。
+		// Gemini 原生上游：协议由 ProtocolType=Gemini 标识（三个 Supports* 全 false），默认绑定 Antigravity CLI 仿真预设。
 		if _, err := tx.ExecContext(ctx, `INSERT INTO Sites (Id, Name, BaseUrl, EndpointPathMode, ApiKey, ProtocolType, SupportsOpenAi,
 			SupportsAnthropic, SupportsResponses, IsEnabled, ClientEmulation, CreatedAt, ManagedSource)
-			VALUES (?, ?, ?, 'standard-root', ?, 'Gemini', 0, 0, 0, 1, 'None', ?, ?)`,
-			site.Id, site.Name, site.BaseUrl, site.ApiKey, domain.FormatDbTime(now), ManagedSource); err != nil {
+			VALUES (?, ?, ?, 'standard-root', ?, 'Gemini', 0, 0, 0, 1, ?, ?, ?)`,
+			site.Id, site.Name, site.BaseUrl, site.ApiKey, mappingEmulation, domain.FormatDbTime(now), ManagedSource); err != nil {
 			return nil, err
 		}
 		account = &domain.GoogleAccount{

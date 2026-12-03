@@ -170,7 +170,7 @@ func (v *WorkBuddyVendor) ChatSiteConfig() *ChatSiteConfig {
 		SupportsOpenAI:           true,
 		DomainIdentityHeaderName: "X-Domain",
 		ExtraHeaders: map[string]string{
-			"User-Agent":                   v.chatUserAgent(),
+			// User-Agent 与 X-IDE-Version 由绑定的请求头模板（WorkBuddy / WorkBuddyGlobal）动态提供，便于随模板升级自动生效。
 			"Accept":                       "application/json",
 			"Accept-Language":              v.site.lang,
 			"X-Requested-With":             "XMLHttpRequest",
@@ -186,7 +186,6 @@ func (v *WorkBuddyVendor) ChatSiteConfig() *ChatSiteConfig {
 			"acp-connection-id":            "${guid}",
 			"X-IDE-Type":                   "WorkBuddy",
 			"X-IDE-Name":                   "WorkBuddy",
-			"X-IDE-Version":                domain.WorkBuddyClientVersion,
 			"X-Product":                    "SaaS",
 			"X-Domain":                     v.site.defaultDomain,
 			"X-Request-ID":                 "${guid}",

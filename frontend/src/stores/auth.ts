@@ -50,5 +50,20 @@ export const useAuthStore = defineStore('auth', () => {
     accessToken.value = ''
   }
 
-  return { accessToken, status, loading, isAuthenticated, fetchStatus, login, setup, logout }
+  async function changePassword(
+    currentPassword: string,
+    newPassword: string,
+    confirmPassword: string
+  ): Promise<void> {
+    loading.value = true
+    try {
+      const tokens = await authApi.changePassword(currentPassword, newPassword, confirmPassword)
+      saveTokens(tokens)
+      accessToken.value = tokens.accessToken
+    } finally {
+      loading.value = false
+    }
+  }
+
+  return { accessToken, status, loading, isAuthenticated, fetchStatus, login, setup, logout, changePassword }
 })

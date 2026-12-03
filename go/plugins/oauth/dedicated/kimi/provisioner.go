@@ -507,14 +507,14 @@ func (p *Provisioner) SyncRemoteModels(ctx context.Context, linkedSiteID string,
 			if mapping.isEnabled != m.Selected {
 				mapping.isEnabled = m.Selected
 			}
-			if _, err := tx.ExecContext(ctx, `UPDATE SiteModelMappings SET ModelLibraryItemId=?, IsEnabled=? WHERE Id=? COLLATE NOCASE`,
-				mapping.modelLibraryItemID, boolToInt(mapping.isEnabled), mapping.id); err != nil {
+			if _, err := tx.ExecContext(ctx, `UPDATE SiteModelMappings SET ModelLibraryItemId=?, IsEnabled=?, ClientEmulation=CASE WHEN trim(COALESCE(ClientEmulation,''))='' OR LOWER(ClientEmulation)='none' THEN ? ELSE ClientEmulation END WHERE Id=? COLLATE NOCASE`,
+				mapping.modelLibraryItemID, boolToInt(mapping.isEnabled), domain.EmulationKimi, mapping.id); err != nil {
 				return err
 			}
 		} else if m.Selected {
 			if _, err := tx.ExecContext(ctx, `INSERT INTO SiteModelMappings (Id, SiteId, ModelLibraryItemId, RemoteModelName, LastStatus,
-				MaxConcurrency, IsEnabled, ClientEmulation) VALUES (?, ?, ?, ?, 'imported', 0, 1, 'None')`,
-				newGUIDD(), linkedSiteID, item.id, upstream); err != nil {
+				MaxConcurrency, IsEnabled, ClientEmulation) VALUES (?, ?, ?, ?, 'imported', 0, 1, ?)`,
+				newGUIDD(), linkedSiteID, item.id, upstream, domain.EmulationKimi); err != nil {
 				return err
 			}
 		}
