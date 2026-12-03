@@ -25,11 +25,12 @@ AI Tool 是一个 **AI API 网关 / 反向代理**，用于统一管理和转发
 - 模型价格（**本地 JSON 价格表**（`model-pricing.json`，不入数据库），内置主流模型 USD 单价 seed；模型页可编辑、保存即生效；支持 **DeepSeek 类峰谷分档计价**；匹配自动归一化 namespace/日期/effort 后缀）
 - **查价格**（模型页一键查询：**公开价格源优先**——models.dev 与 LiteLLM 双源拉取、本地匹配（单位统一换算为 USD/百万 tokens、第一方厂商优先、聚合前缀/思考后缀容错）；服务**完全无状态零常驻**（每次现拉现解析，内存优先，代价是每次查询数秒~数十秒）；未收录模型可 **AI 补漏**（分批查询 + 实时进度 + 可停止，单批失败不中断）；另有**一键清理**价格表中不在本地模型库的条目；结果新旧对比、确认后应用，保留峰谷配置）
 - **AI 助手**（设置页选定默认站点/模型，供「查版本 / 查价格 / AI 诊断」全系统共用；`AiAssistantService` 复用代理转发链路，支持 OpenAI/Anthropic/Responses/Gemini 四协议目标；响应提取兼容字符串/数组 content 等形态，思考型模型空正文自动重试）
-- 开发者调试（进程内环形调用追踪 + 客户端模拟器 + 并发/熔断监控 + **离线协议诊断台**（转换链路可视化/字段级对比/规则试运行/一键保存规则）+ **SQL 迁移执行**（密码确认+事务+试运行+全量审计）+ **请求头模板库**（命名档案 + 动态占位符引擎 + **AI 查最新版**：先抓官方发布源（GitHub Releases / npm / 官网 changelog）确定性数据、AI 只做归纳、版本号须出现在事实清单才采信；UA 与独立版本头（如 `x-zcode-app-version`）同步替换）+ **网络代理池**（出口代理方案管理/测速））
-- 客户端特征模拟（`ClientEmulationEngine`：请求头模板库命名档案 + `guid/nanoid/timestamp/model` 动态占位符；站点/模型库/映射三层配置，模板最底层注入、显式配置覆盖；出口支持站点及 OAuth 账号级配置）
+- **开发者调试**（进程内环形调用追踪 + 客户端模拟器 + 并发/熔断监控 + **离线协议诊断台**（转换链路可视化/字段级对比/规则试运行/一键保存规则）+ **SQL 迁移执行**（密码确认+事务+试运行+全量审计）+ **请求头模板库**（11 套内置客户端指纹档案 + 动态占位符引擎 + **AI 查最新版**：先抓官方发布源（GitHub Releases / npm / `workbuddy.cn` 与 `workbuddy.ai` 等官网 changelog），**允许灰度版/测试版/预发布版升级**，UA 与独立版本头同步替换；另内置**每日凌晨 03:00 后台静默自动升级**协程，逐个检查并升级，不阻塞主链路）+ **网络代理池**（出口代理方案管理/测速））
+- **客户端特征模拟与 OAuth 默认绑定**（`ClientEmulationEngine`：请求头模板库命名档案 + `guid/nanoid/timestamp/model` 动态占位符；站点/模型库/映射三层配置，模板底层注入、显式配置覆盖；OAuth 拉取模型默认自动绑定各自请求头模板——Codex → `CodexCli`（Codex Desktop）、Google/Antigravity → `Antigravity`（Google Antigravity CLI）、Kimi → `Kimi`、Claude → `ClaudeCodeDesktop`、WorkBuddy 国内版 → `WorkBuddy`、WorkBuddy AI 国际版 → `WorkBuddyGlobal`、ZCode → `ZCode`，模板升级后全账号自动生效）
+- **后台安全认证**（JWT Bearer 认证 + IP 登录防爆破 + **前两次登录免验证码**，连续两次失败后持续开启图形验证码直至登录成功；支持**顶部栏与系统设置双入口在线修改管理密码**）
 - OpenAI Responses API 代理（HTTP、WebSocket、Compact 三种模式）
-- OAuth 账号托管（OAuth/PKCE 登录、token 自动刷新、额度查询与缓存、冷却恢复、通用账号额度巡检、手动重置 credits；内置 Codex、Google（Antigravity）、Kimi 与 **xAI/Grok（SuperGrok）** 提供程序——xAI 为 RFC 8628 设备码登录 + grok.com gRPC-web 账单额度（protobuf 启发式解析），详见 [docs/xai-accounts.md](docs/xai-accounts.md)）
-- **Codex 客户端版本单源化**（版本号唯一来源为请求头模板库 CodexCli 档案 User-Agent，转发伪装/拉模型/查额度三路一致，配置兜底；**远端模型目录**按需从 router-for-me/models 刷新（双 URL 回退 + 校验 + 原子替换），新账号默认映射无需发版即可跟上上游新模型）
+- OAuth 账号托管（OAuth/PKCE 登录、设备码登录、token 自动刷新、额度查询与缓存、冷却恢复、通用账号额度巡检、手动重置 credits；支持 Codex、Google（Antigravity）、Kimi、xAI/Grok 以及 Claude / WorkBuddy 国内版与国际版 / ZCode / Copilot / Kiro / MiniMax / Qoder / Trae 等多厂商）
+- **Codex 客户端版本单源化**（版本号唯一来源为请求头模板库 `CodexCli` 档案 User-Agent，转发伪装/拉模型/查额度三路一致）
 
 ---
 
@@ -39,41 +40,40 @@ README 是全貌入口；`docs/` 下按主题提供**函数级**细节文档：
 
 | 文档 | 内容 |
 |------|------|
+| [docs/go-deploy-and-rollback.md](docs/go-deploy-and-rollback.md) | **Go 插件化版本（v2.0+）构建、版本号管理、从 .NET 零丢数据迁移、启动期存量回填与 10 秒回滚手册** |
+| [docs/go-rewrite-plan.md](docs/go-rewrite-plan.md) | Go 插件化重写架构设计与阶段交付记录 |
 | [docs/project-handoff.md](docs/project-handoff.md) | 项目接手、遥测与取消契约、故障教训及部署协作约束 |
-| [docs/architecture.md](docs/architecture.md) | 分层架构、依赖关系、Program.cs 启动流程、DI 全表、配置节、数据库与实体全字段、SqlSugar 陷阱 |
+| [docs/architecture.md](docs/architecture.md) | 架构背景、配置节、数据库表结构与历史设计说明 |
 | [docs/proxy-pipeline.md](docs/proxy-pipeline.md) | 代理请求全链路函数级拆解（认证→路由→熔断→并发→桥接→转发→流式→用量） |
-| [docs/protocol-bridge.md](docs/protocol-bridge.md) | AITool.Protocol 协议转换：方向矩阵、流式状态机、usage/cache 口径、keep_reasoning、Codex 规范化 |
-| [docs/admin-api.md](docs/admin-api.md) | 代理端点 + 全部管理 API 端点表 |
+| [docs/protocol-bridge.md](docs/protocol-bridge.md) | 协议转换：方向矩阵、流式状态机、usage/cache 口径、keep_reasoning、Codex 规范化 |
+| [docs/admin-api.md](docs/admin-api.md) | 代理端点 + 全部管理 API 端点表（含认证、验证码、改密、请求头模板库） |
 | [docs/frontend.md](docs/frontend.md) | 前端工程：路由、页面功能、api 层、stores、composables、UI 规范 |
-| [docs/debug-tools.md](docs/debug-tools.md) | 调试工具六页签：调用追踪 / 模拟器 / 并发 / 熔断 / 协议诊断 / SQL 迁移 |
-| [docs/codex.md](docs/codex.md) | OAuth 账号托管：当前 Codex 提供程序、额度、冷却、通用巡检、credits、禁用状态矩阵 |
+| [docs/debug-tools.md](docs/debug-tools.md) | 调试工具页签：调用追踪 / 模拟器 / 并发 / 熔断 / 协议诊断 / SQL 迁移 / 请求头模板库与每日 03:00 自动升级 |
+| [docs/codex.md](docs/codex.md) | OAuth 账号托管：Codex 提供程序、额度、冷却、通用巡检、credits、禁用状态矩阵 |
 | [docs/account-network-isolation.md](docs/account-network-isolation.md) | 账号级出口、代理认证与密钥备份、会话隔离及有状态引用兼容边界 |
-| [docs/google-accounts.md](docs/google-accounts.md) | Google 账号托管：GeminiCLI/Antigravity 登录、额度、Gemini 协议桥（移植自 gcli2api） |
-| [docs/xai-accounts.md](docs/xai-accounts.md) | xAI 账号托管：SuperGrok 设备码登录、gRPC-web 账单额度（protobuf 启发式解析）、协议路径（移植自 cc-switch） |
+| [docs/google-accounts.md](docs/google-accounts.md) | Google 账号托管：GeminiCLI/Antigravity 登录、额度、Gemini 协议桥 |
+| [docs/xai-accounts.md](docs/xai-accounts.md) | xAI 账号托管：SuperGrok 设备码登录、gRPC-web 账单额度、协议路径 |
 | [docs/testing.md](docs/testing.md) | 测试体系：策略、用例清单、usage 断言口径 |
-| [docs/tools.md](docs/tools.md) | build.ps1 / publish.ps1 / ProtocolSyncCheck、仓库目录速查 |
+| [docs/tools.md](docs/tools.md) | 构建/发布脚本与仓库目录速查 |
 
-历史专题文档：`docs/usage-token语义修复SQL.md`（usage 修复 SQL）、`docs/EF迁移SqlSugar数据修复SQL.md`、`docs/protocol-url-reference.md`（协议 URL 对照）、`docs/protocol-sync-report.md`（ProtocolSyncCheck 生成物，不入库）、`docs/codex-development-context.md`、`docs/avalonia-desktop-development-plan.md`。
+历史专题文档：`docs/usage-token语义修复SQL.md`（usage 修复 SQL）、`docs/EF迁移SqlSugar数据修复SQL.md`、`docs/protocol-url-reference.md`（协议 URL 对照）、`docs/protocol-sync-report.md`、`docs/codex-development-context.md`、`docs/avalonia-desktop-development-plan.md`。
 
 ---
 
-## 技术栈
+## 技术栈（Go v2.0+ 插件化架构）
 
 | 层级 | 技术 |
 |------|------|
-| 运行时 | .NET 8.0 (ASP.NET Core) |
-| 数据库 | SQLite（SqlSugar CodeFirst 建表 + 自动补列，WAL 模式） |
-| ORM | SqlSugar（`SqlSugarScope` 单例 + `AppDbContext` Scoped 适配层） |
-| 任务调度 | Hangfire（InMemory 存储）+ 多个 BackgroundService |
-| 后端 API | REST API + JWT Bearer（管理后台），AccessKey 自校验（代理端点） |
+| 运行时 | **Go（`CGO_ENABLED=0` 零 CGO 单静态二进制）**，插件化微内核 + 4 档 Build Tag（`full` / `minimal_gateway` / `embed_frontend` / `wasm_plugins`） |
+| 数据库 | SQLite（纯 Go `modernc.org/sqlite`，WAL 模式，完全兼容原 `.NET` 数据库表与大小写无关 GUID 主键，启动自动增量补列与幂等回填） |
+| 后台调度 | Go 内置协程调度器（日志清理、Cron 模型检测、OAuth 令牌刷新/额度巡检、**每日 03:00 请求头模板静默自动升级**） |
+| 后端 API | `chi` REST API + JWT Bearer（管理后台，含前两次免验证码策略与在线修改密码）+ AccessKey 自校验（代理端点） |
 | 前端 | Vue 3 + TypeScript + Vite + Naive UI + Tailwind CSS + Pinia + Vue Router + ECharts + Axios |
-| 桌面壳 | `AITool.Desktop`（Avalonia，复用同一套后端 API，独立构建） |
-| 日志 | NLog（控制台 + Debug + 文件）+ 自定义 HTTP 异常日志过滤器 |
-| API 文档 | Swagger / OpenAPI（`Swagger:Enabled` 可关，Testing 环境自动关闭） |
-| 部署 | 同进程托管（前端 build 产物输出到 wwwroot，由 ASP.NET Core 同时服务 API 与静态文件） |
-| 测试 | xUnit + FluentAssertions + 隔离 SQLite；前端 vitest |
+| 日志与诊断 | Go `log/slog` + 内存环形调用追踪 + 可选本地回环 `pprof` |
+| 部署 | 同进程托管（前端 `npm run build` 输出到 `go/wwwroot`，并支持 `-tags embed_frontend` 单文件内嵌前端） |
+| 测试 | Go `go test -race` 单元/集成/契约测试（`go/test/parity`）+ 前端 `vitest` / `vue-tsc` |
 
-> **架构说明**：「Vue 3 SPA + REST API + JWT 认证」前后端分离，但**同进程部署**：前端产物输出到 `src/AITool.Web/wwwroot`，非 `/api`、`/v1`、`/health`、`/hangfire` 的请求 fallback 到 `index.html` 交给 Vue Router（history 模式）。无 CORS 配置（同源）。
+> **架构说明**：「Vue 3 SPA + REST API + JWT 认证」前后端分离，同进程部署：前端构建产物输出至 `go/wwwroot`（或通过 `-tags embed_frontend` 打入单二进制），非 `/api`、`/v1`、`/health` 的请求自动回退 `index.html` 交给 Vue Router（history 模式）。
 
 ---
 
@@ -81,38 +81,20 @@ README 是全貌入口；`docs/` 下按主题提供**函数级**细节文档：
 
 ```
 AI-Tool/
-├── src/
-│   ├── AITool.Domain/           # 领域实体（SqlSugar 特性 POCO，sealed，17 表实体 + 1 规则 DTO）
-│   ├── AITool.Application/      # 应用层接口和 DTO（纯接口定义，不含实现）
-│   ├── AITool.Protocol/         # 协议转换库（ProxyProtocolBridge，零 NuGet 依赖纯静态）
-│   ├── AITool.Infrastructure/   # 基础设施（SqlSugar、上游转发、Hangfire、熔断、Codex 解析）
-│   ├── AITool.Web/              # 唯一宿主（Controllers + Program.cs + wwwroot 前端产物 + Codex 后台服务群）
-│   └── AITool.Desktop/          # Avalonia 桌面壳（独立构建，HTTP 调用后端）
-├── frontend/                    # Vue 3 前端工程（build 产物输出到 src/AITool.Web/wwwroot）
-├── tests/
-│   ├── AITool.ApplicationTests/ # 单元测试
-│   └── AITool.IntegrationTests/ # 集成测试（WebApplicationFactory + 临时 SQLite）
-├── tools/
-│   └── ProtocolSyncCheck/       # 协议同步校验工具（与参考实现 CLIProxyAPI 字段级比对）
-├── docs/                        # 细节文档（见上方导航）
-├── build.ps1 / publish.ps1      # 一键构建 / 发布脚本
-└── AiTool.slnx                  # 解决方案文件
+├── go/                             # Go 插件化主工程（v2.0+）
+│   ├── cmd/
+│   │   ├── aitool-server/          # 主服务入口（full / minimal_gateway / embed_frontend / wasm_plugins）
+│   │   └── aitool-migrate/         # .NET DataProtection 凭据迁移工具
+│   ├── internal/                   # 核心基础设施（config/version、crypto、domain、headerprofile、kernel、metadata、storage、web 等）
+│   ├── plugins/                    # 35+ 插件（auth、proxy、protocols、oauth、pools、sitequota、admin、devtools、gateway、storage）
+│   ├── test/parity/                # 端到端与 .NET 行为契约测试
+│   └── wwwroot/                    # 前端生产构建产物输出目录
+├── frontend/                       # Vue 3 + TypeScript 管理后台工程
+├── deploy/                         # systemd 服务示例等部署模板
+├── docs/                           # 专题细节文档（见上方导航）
+├── build-go.ps1                    # Go 跨平台零 CGO 一键发布脚本（Windows/Linux amd64/arm64）
+└── _reference/dotnet/              # 历史 .NET 8 参考实现（只读归档，不参与当前构建）
 ```
-
-**依赖关系：** `Domain` ← `Application` ← `Infrastructure` ← `Web`；`Protocol` 依赖 `Domain`，被 `Infrastructure` 与 `Web` 引用；`frontend` 与 `AITool.Desktop` 各自独立构建。
-
-```mermaid
-graph TD
-    Domain["AITool.Domain 实体"] --> Application["AITool.Application 接口+DTO"]
-    Domain --> Protocol["AITool.Protocol 协议转换"]
-    Application --> Infrastructure["AITool.Infrastructure 实现"]
-    Protocol --> Infrastructure
-    Application --> Web["AITool.Web 宿主"]
-    Infrastructure --> Web
-    Protocol --> Web
-```
-
-> ⚠️ `src/AITool.Core/`、`src/AITool.Admin/` 及 `tests/AITool.Core.IntegrationTests/`、`tests/AITool.Admin.IntegrationTests/` 目录下**只有 bin/obj 构建残留**（split 分支双宿主架构实验遗留，无源码、不在解决方案中），可安全删除，勿在其中开发。
 
 ---
 
@@ -237,7 +219,7 @@ flowchart TD
 
 | 控制器（`api/...`） | 主要端点 |
 |--------------------|----------|
-| `auth` | `status` / `login` / `refresh` / `logout` / `setup`（首次设密码） |
+| `auth` | `status` / `captcha`（图形验证码）/ `login`（前两次免验证码，连错两次后持续开启）/ `refresh` / `logout` / `setup`（首次设密码）/ `change-password`（已登录修改管理密码） |
 | `admin/dashboard` | `stats` |
 | `admin/sites` | CRUD / toggle / bulk-delete / **export / import** / `/{id}/keys...`（多 Key CRUD）/ **quota-overview + `/{id}/quota/refresh`（站点额度，见「额度查询」Tab）** |
 | `admin/site-catalog` | fetch-models / fetch-all-models / fetch-all-progress / import-selected |
@@ -254,7 +236,7 @@ flowchart TD
 | `admin/analytics` | options / dashboard（重查询后台队列，Pending 返回 202 语义） |
 | `admin/system` | settings 读写 / **clear-usage-logs** |
 | `admin/developer/invocations` | init / list / `{traceId}` / concurrency / **circuit-breaker（查询/单条解除/全部解除）** / **protocol-diagnostics（离线协议诊断）** / **ai-diagnose · auto-diagnose-loop（AI 智能诊断与多轮协议自愈，未显式选模型时回落设置页默认 AI 目标）** |
-| `admin/developer/header-profiles` | CRUD / preview（占位符实时求值）/ `{id}/ai-latest-version`（官方发布源 + AI 归纳查最新版，只读不落库） |
+| `admin/developer/header-profiles` | CRUD / preview（占位符实时求值）/ `{id}/ai-latest-version`（官方发布源 + AI 归纳查最新版，支持灰度/测试/预发布版与 `workbuddy.ai` 国际版更新日志）/ 后台每日 03:00 静默自动升级 |
 | `admin/developer/proxy-profiles` | CRUD / test（出口代理连通性测速） |
 | `admin/sql-migrations` | 列表 / `{fileName}/execute`（密码确认 + 事务 + 试运行 + 审计） |
 | `admin/oauth` | OAuth / 凭证导入导出 / 账号 CRUD / 额度 / 模型 / 通用巡检 / reset-credits（详见 [docs/codex.md](docs/codex.md)；旧 `admin/codex` 仅兼容保留） |
@@ -287,7 +269,7 @@ Vue 3 SPA，路由与页面功能明细见 [docs/frontend.md](docs/frontend.md)�
 - **路由管理**：候选实例队列拖拽排序、改动即存、时间规则草稿确认保存、兼容规则集页签（strip/rename/default/keep_reasoning × scope）
 - **使用日志**：来源品牌图标（含 DeepSeek Harness）、模型列显示「路由入口名 -> 对外模型」、输入/缓存/输出三段 token、查看链路抽屉（同 RequestId 全部尝试）、5s 增量刷新
 - **OAuth 管理**：账号额度 + 通用巡检两页签（额度窗口进度条、token 过期预警、缓存命中统计）
-- **系统设置**：检测/代理（超时重试熔断并发）/日志/开发者功能/**AI 助手（默认站点/模型，查版本、查价格、AI 诊断共用）**/账号额度巡检分组卡；按来源/时间清空日志
+- **系统设置**：检测/代理（超时重试熔断并发）/日志/开发者功能/**AI 助手（默认站点/模型，查版本、查价格、AI 诊断共用）**/账号额度巡检/**安全与密码（修改管理密码，顶部栏「退出」旁亦有快捷弹窗入口）**；按来源/时间清空日志
 - **模型库「模型价格」页签**：本地价格表编辑 + 「查价格」（公开价格源匹配 → 弹窗内新旧对比 / 未收录 AI 补漏 / 确认应用）
 
 ---
@@ -396,34 +378,25 @@ Hangfire 仪表盘 `/hangfire`（未登录重定向登录页）。
 
 ## 快速开始
 
-### 生产部署（同进程托管）
-
-```bash
-# 方式一：一键构建脚本（Windows PowerShell）
-.\build.ps1        # 前端 npm build + 后端 dotnet build
-
-# 方式二：手动
-cd frontend && npm install && npm run build && cd ..
-dotnet build
-
-# 运行（默认 http://0.0.0.0:15029）
-cd src/AITool.Web
-dotnet run
-```
-
-访问 `http://localhost:15029`，首次访问引导设置管理密码（JWT）。
-
-发布到独立目录（保留数据库与配置、自动重启）：
+### 生产构建与部署（Go 零 CGO 静态二进制）
 
 ```powershell
-.\publish.ps1 [-TargetDir "D:\Tool\AiTool"]
+# 方式一：一键跨平台构建（自动读取 go/internal/config/version.go 版本号 + UTC 编译时间）
+.\build-go.ps1                    # 构建 windows-amd64 / linux-amd64 / linux-arm64
+.\build-go.ps1 -EmbedFrontend     # 单文件内嵌前端 SPA（-tags embed_frontend）
+
+# 方式二：本地手动构建并运行（默认 http://0.0.0.0:15029）
+cd frontend && npm ci && npm run build && cd ..\go
+go run ./cmd/aitool-server
 ```
+
+访问 `http://localhost:15029`，首次访问引导设置管理密码（JWT）；登录后可在顶部栏「修改密码」或「系统设置 → 安全与密码」随时修改密码。详细部署、从 `.NET` 冷迁移与 10 秒回滚步骤见 [docs/go-deploy-and-rollback.md](docs/go-deploy-and-rollback.md)。
 
 ### 开发模式（前后端分离调试）
 
 ```bash
-# 终端 1：后端 API（15029）
-cd src/AITool.Web && dotnet run
+# 终端 1：Go 后端 API（默认 15029）
+cd go && go run ./cmd/aitool-server
 
 # 终端 2：前端 dev server（5173，proxy 转发 /api /v1 /health 到后端）
 cd frontend && npm run dev
@@ -436,10 +409,11 @@ cd frontend && npm run dev
 ## 测试
 
 ```bash
-dotnet test                              # 后端全部测试（仓库根目录）
-dotnet test tests/AITool.IntegrationTests/AITool.IntegrationTests.csproj   # 单项目
-cd frontend && npm run test              # 前端 vitest
-cd frontend && npm run type-check        # vue-tsc 类型检查
+cd go && go vet ./... && go vet -tags embed_frontend ./... && go vet -tags minimal_gateway ./...
+cd go && go test -race -count=1 ./...               # Go 全部单元/集成/契约测试
+cd go && go test -race -count=1 ./test/parity/...   # 行为契约测试
+cd frontend && npm run test                         # 前端 vitest
+cd frontend && npm run build                        # vue-tsc 类型检查 + 生产构建
 ```
 
 - **单元测试**（`AITool.ApplicationTests`）：业务服务 + 反射测转发私有方法，临时 SQLite 隔离（393+ 用例）
@@ -485,7 +459,9 @@ cd frontend && npm run type-check        # vue-tsc 类型检查
 模型库「模型价格」页签点「查价格」→ 公开价格源（models.dev/LiteLLM）秒级匹配出全量结果（弹窗内新旧对比）→ 未收录模型点「AI 补漏」走默认 AI 目标分批查询 → 确认「应用到价格表」（保留峰谷配置）。设置页「AI 助手」先选定默认站点/模型。
 
 ### 客户端伪装版本跟进
-调试工具「请求头模板库」→ 对内置档案点「AI 查最新版」→ 系统抓官方发布源（GitHub Releases / npm / 官网 changelog）交给 AI 归纳 → 弹窗展示版本对比与请求头 diff → 确认应用（UA 版本段 + 独立版本头同步替换）。Codex 转发/拉模型/查额度的版本号与该档案联动。
+调试工具「请求头模板库」支持两种升级方式：
+- **每日凌晨 03:00 自动静默升级**：独立后台协程按本地时间每天 03:00 逐个检查已启用模板（优先直接解析官方发布源，零 AI 消耗，不阻塞主链路），发现新版（含灰度/测试/预发布版）自动替换 UA 与独立版本头并刷新缓存。
+- **手动触发**：对任意档案点「AI 查最新版」→ 系统抓取官方发布源（GitHub Releases / npm / `workbuddy.cn` 与 `workbuddy.ai` 等官网 changelog）归纳版本差异 → 弹窗确认应用。OAuth 拉取模型默认绑定对应模板，升级后全部账号自动生效。
 
 ### 用量分析和监控
 使用日志页（三段 token、来源图标、链路详情）→ 统计分析页（趋势/分布/缓存命中/分位数/下钻）→ 系统设置调整超时/重试/熔断/并发/日志保留 → 调试工具追踪全链路

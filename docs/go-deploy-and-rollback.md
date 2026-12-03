@@ -23,6 +23,12 @@
 
 产物输出在 `dist/`，包含各平台可执行文件、`aitool-go.service.example`、`external-plugins-examples/` 与 `SHA256SUMS.txt`。
 
+### 2.1 版本号与编译时间管理
+
+- 默认版本号定义于 [go/internal/config/version.go](../go/internal/config/version.go)（当前为纯语义版本号如 `2.0.3`，**不附加 `-<gitSHA>` 后缀**）。
+- 后续升版只需修改 `version.go` 中的 `Version`（或在调用 `.\build-go.ps1 -Version 2.0.4` 时传入），构建脚本会自动通过 `-ldflags` 注入 `Version` 与真实 UTC ISO-8601 `BuildTime`，供 `/api/auth/status` 返回并展示在管理后台左下角。
+- 未注入 `BuildTime`（如直接 `go run`）时自动回退为可执行文件修改时间或当前 UTC 时间，避免页面显示 `Build dev`。
+
 ---
 
 ## 3. 从 .NET 版本零丢数据冷迁移流程
@@ -49,6 +55,14 @@
    sudo systemctl enable --now aitool-go
    curl -fsS http://127.0.0.1:15029/health
    ```
+
+### 3.1 启动期幂等存量兼容回填（`go/plugins/storage/sqlite/sqlite.go`）
+
+升级启动 `InitializeDatabase` 时自动执行以下幂等兼容逻辑，无需手工执行 SQL：
+1. **大小写无关 GUID 兼容**：全库主键/外键查询统一采用 `COLLATE NOCASE` / `LOWER(...)`，无缝兼容原 `.NET` 库大写 GUID 与 Go 新建小写 GUID。
+2. **历史纯规则路由入口补齐**：对 `ProxyRouteRules` 中存在但 `ProxyRouteEntries` 缺失的历史入口（如 `1M`）自动补建入口记录并归一化 `TargetKind='Site'`。
+3. **OAuth 默认请求头预设回填**：对存量 `ClientEmulation` 为空或 `None` 的 OAuth 托管站点与模型映射自动补齐各自默认模板（Codex → `CodexCli`、Google/Antigravity → `Antigravity` 并归一历史 `AntigravityDesktop`、Kimi → `Kimi`、Claude → `ClaudeCodeDesktop`、WorkBuddy CN → `WorkBuddy`、WorkBuddy Global → `WorkBuddyGlobal`、ZCode → `ZCode`）；用户手动选定的其他预设原样保留。
+4. **脏时间戳清洗**：自动清理各 OAuth 账号表中不可解析的空串 `LastQuotaCheckedAt`。
 
 ---
 

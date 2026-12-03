@@ -69,3 +69,40 @@ Claude Code Desktop 请求头方案以实际抓取的客户端头为初始值。
 **API**：`GET /api/admin/sql-migrations`（列表）、`POST /{fileName}/execute`（请求体仅 `{Password, DryRun}`，不接收 SQL 文本）。开发者开关关闭时整体 404。
 
 **测试**：`tests/AITool.IntegrationTests/Developer/SqlMigrationApiTests.cs`（9 用例：事务提交/回滚、密码确认、重复执行、路径穿越拒绝、试运行）。
+
+---
+
+## 7. 请求头模板库（`go/plugins/devtools/headers`，`HeaderProfilesTab.vue`）
+
+**内置 11 套客户端指纹方案**（定义于 `go/internal/headerprofile/defaults.json`，运行文件 `client-header-profiles.json`；内置档案不展示冗长旧版描述文字）：
+
+| Key | 名称 | 默认绑定的 OAuth 来源 |
+|---|---|---|
+| `OpenCode` | OpenCode CLI 终端 | — |
+| `ClaudeCode` | Claude Code 官方命令行 | — |
+| `ClaudeCodeDesktop` | Claude Code Desktop | Device OAuth `claude` |
+| `CodexCli` | Codex Desktop 官方客户端 (默认) | Codex OAuth（托管站点与拉取模型默认绑定） |
+| `CodexVsCode` | Codex VS Code 插件 | — |
+| `ZCode` | ZCode / GLM 客户端 | Device OAuth `zcode` |
+| `Antigravity` | Google Antigravity CLI | Google / Antigravity OAuth（托管站点与拉取模型默认绑定） |
+| `AntigravityDesktop` | Antigravity Desktop | — |
+| `Kimi` | Kimi Code CLI (Moonshot) | Kimi OAuth（托管站点与拉取模型默认绑定） |
+| `WorkBuddy` | WorkBuddy 官方客户端 | Device OAuth `workbuddy-cn`（国内版） |
+| `WorkBuddyGlobal` | WorkBuddy AI 国际版 | Device OAuth `workbuddy-global`（国际版） |
+
+> OAuth 拉取模型默认绑定对应模板，且 `WorkBuddy` / `WorkBuddyGlobal` / `ZCode` / `Claude` / `Kimi` 站点级自定义头不再硬编码静态 `User-Agent`，模板升级后所有账号自动生效。
+
+### 版本检查与每日凌晨 03:00 自动升级
+
+- **官方发布源**（`go/plugins/devtools/headers/releasefeed.go`，进程内 30 分钟缓存）：
+  - `OpenCode` / `CodexCli` / `CodexVsCode`：npm + GitHub Releases（含 prerelease tag）
+  - `ClaudeCode`：npm；`ClaudeCodeDesktop`：Claude Code 官方更新日志 + npm + 第三方 Desktop 目录
+  - `Kimi`：GitHub Releases；`ZCode`：`zcode.z.ai/en/changelog`
+  - `Antigravity` / `AntigravityDesktop`：`antigravity.google/docs/changelog`
+  - `WorkBuddy`：`https://www.workbuddy.cn/docs/workbuddy/Changelog`（专用正文提取器剔除侧边栏导航，UTF-8 rune 安全截断）
+  - `WorkBuddyGlobal`：`https://www.workbuddy.ai/docs/workbuddy/Changelog`
+- **允许灰度/测试版升级**（`admin.go`）：手动「AI 查最新版」与定时升级均允许灰度版（如 `[灰度中]`）、测试版、beta、alpha、rc、preview 等预发布版本升级，同步替换 `User-Agent` 版本段与独立版本头（如 `X-IDE-Version`、`x-zcode-app-version`、`X-Msh-Version`）。
+- **每日凌晨 03:00 后台静默自动升级**（`go/plugins/devtools/headers/autoupdate.go`）：
+  - 由插件生命周期 `Start`/`Stop` 管理的独立后台 goroutine，每天服务器本地时间 `03:00` 触发一次；
+  - 带 `recover()` 防崩溃、单模板 45 秒超时、相邻模板间隔 2 秒串行处理，不持有全局锁，不阻塞主链路与代理流量；
+  - 优先从官方发布源直接确定性解析最高版本号（零 AI Token 消耗），仅无结构化源的模板回退调用默认 AI 助手；发现新版本自动落盘并刷新元数据缓存。

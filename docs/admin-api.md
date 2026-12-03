@@ -25,15 +25,17 @@
 
 ---
 
-## 2. 认证 `api/auth`（AuthApiController）
+## 2. 认证 `api/auth`（`go/plugins/auth`）
 
-| 方法 | 端点 | Action | 说明 |
-|------|------|--------|------|
-| GET | `/status` | L55 | 登录状态 + 功能开关（oauthEnabled/oauthInspectionEnabled/developerEnabled）+ 版本号/编译时间 |
-| POST | `/login` | L88 | 密码登录（`LoginRateLimitService` IP 失败计数锁定），签发 access + refresh token |
-| POST | `/refresh` | L150 | refresh token 换新 access（轮换语义，旧 token 失效） |
-| POST | `/logout` | L176 | 登出（吊销 refresh token） |
-| POST | `/setup` | L189 | 首次设置管理密码（≥6 位） |
+| 方法 | 端点 | 认证 | 说明 |
+|------|------|------|------|
+| GET | `/status` | 匿名（带 Bearer 时识别登录态） | 返回 `{hasPassword, isAuthenticated, captchaRequired, version, buildTime, features}`；`captchaRequired` 按客户端 IP 动态判定 |
+| GET | `/captcha` | 匿名（受 IP 防爆破限流） | 生成 SVG 图形验证码 `{captchaId, imageDataUrl}`（一次性校验，防重放） |
+| POST | `/login` | 匿名 | 密码登录，签发 access + refresh token。**前两次失败免验证码；同一 IP 连续两次密码错误后 `captchaRequired` 置为 `true` 并持续强制校验验证码直至登录成功**；连续失败 5 次锁定 15 分钟 |
+| POST | `/refresh` | 匿名 | refresh token 换新 access（轮换语义，旧 token 失效） |
+| POST | `/logout` | 匿名 | 登出（吊销 refresh token） |
+| POST | `/setup` | 匿名（仅首次） | 首次设置管理密码（≥6 位） |
+| POST | `/change-password` | **JWT Bearer（须已登录）** | 修改管理密码：请求体 `{currentPassword, newPassword, confirmPassword}`；校验当前密码、新密码 ≥6 位、确认一致且与原密码不同，保存 PBKDF2 哈希并签发新令牌对 |
 
 ## 3. 仪表盘 `api/admin/dashboard`
 
@@ -196,6 +198,21 @@
 | POST | `/protocol-diagnostics` | **离线协议诊断**（不调上游/不用密钥/不写记录；请求体 `ProtocolDiagnosticsRequest`：Direction/SourceProtocol/TargetProtocol/Streaming/ModelName/Payload/EventName/OverrideReasoningEffort/三元 token/InputTokens/CachedTokens/OutputTokens/试运行 Rules；返回 conversionPath、chain(mode/stages/eventMappings)、fieldMappings、missingFields、inputSummary、RulesApplied） |
 
 > 诊断功能细节见 [debug-tools.md](debug-tools.md)。
+
+## 16.1 请求头模板库 `api/admin/developer/header-profiles`（`go/plugins/devtools/headers`）
+
+| 方法 | 端点 | 说明 |
+|------|------|------|
+| GET | `/` | 列出全部请求头方案（11 套内置 + 用户自定义） |
+| GET | `/{id}` | 单个方案详情 |
+| POST | `/` | 新建自定义方案（校验 JSON 与防 CR/LF 头注入） |
+| PUT | `/{id}` | 更新方案 |
+| DELETE | `/{id}` | 删除自定义方案（内置方案不可删除） |
+| POST | `/reset-builtins` | 重置内置方案为默认值（保留用户自定义方案） |
+| POST | `/preview` | 占位符实时求值预览（`${guid}` / `${nanoid:N}` / `${timestamp_ms}` 等） |
+| POST | `/{id}/ai-latest-version` | 查询客户端最新版本并生成建议头 diff（支持官方源：GitHub Releases、npm、Antigravity、`workbuddy.cn` 与 `workbuddy.ai` 更新日志；**允许灰度版 `[灰度中]` / 测试版 / beta / alpha / rc / preview 升级**） |
+
+> 后台另运行每日本地时间 **03:00** 的非阻塞自动升级任务，静默检查已启用模板并自动更新版本号（详见 [debug-tools.md](debug-tools.md)）。
 
 ## 17. SQL 迁移 `api/admin/sql-migrations`（需 DeveloperFeaturesEnabled，关闭时整体 404）
 
