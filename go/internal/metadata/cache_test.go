@@ -224,6 +224,26 @@ func TestInvalidateAndConcurrentSingleflight(t *testing.T) {
 	}
 }
 
+func TestRouteEntryReferenceCaseInsensitiveGUID(t *testing.T) {
+	c, b := newCacheDB(t)
+	seedSites(t, b)
+	entryID := "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+	upperRef := strings.ToUpper(entryID)
+	insert(t, b, &domain.ProxyRouteEntry{Id: entryID, EntryName: "pool-src", IsDisabled: false, CreatedAt: domain.DbTime{Time: time.Now().UTC()}})
+	insert(t, b, &domain.ProxyRouteRule{Id: "r-leaf", ExternalModelName: "pool-src", UpstreamModelName: "up", TargetKind: "Site",
+		SiteId: siteA, SiteModelName: "remote-a", Priority: 0, IsEnabled: true, AvailabilityMode: "AllDay"})
+	insert(t, b, &domain.ProxyRouteRule{Id: "r-ref", ExternalModelName: "public-entry", UpstreamModelName: "", TargetKind: "RouteEntry",
+		TargetRouteEntryId: &upperRef, Priority: 0, IsEnabled: true, AvailabilityMode: "AllDay"})
+
+	targets, err := c.GetRouteTargets(context.Background(), "public-entry")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(targets) == 0 || targets[0].SourceRouteEntryName != "pool-src" {
+		t.Fatalf("expected uppercase TargetRouteEntryId to resolve pool-src, got %+v", targets)
+	}
+}
+
 func ptrStrT(s string) *string { return &s }
 
 func stringsLower(s string) string { return strings.ToLower(s) }

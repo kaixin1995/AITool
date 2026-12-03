@@ -120,7 +120,7 @@
     "UpdatedAt": null
   },
   {
-    "Id": "10000000-0000-0000-0000-000000000009",
+    "Id": "10000000-0000-0000-0000-000000000011",
     "Key": "WorkBuddyGlobal",
     "Name": "WorkBuddy AI \u56FD\u9645\u7248\u5BA2\u6237\u7AEF",
     "Description": "\u5B98\u65B9 WorkBuddy AI \u56FD\u9645\u7248 5.9.3 / CLI 2.165.0 \u771F\u5B9E\u6293\u5305\u6307\u7EB9\uFF08User-Agent \u4F7F\u7528 workbuddy-ai/5.9.3\uFF0CX-IDE-Type/X-IDE-Name \u4E3A WorkBuddy\uFF09",

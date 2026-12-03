@@ -259,7 +259,7 @@ func (c *Cache) GetModelConcurrencyLimit(ctx context.Context, siteID, siteKeyID,
 	if siteKeyID != "" {
 		id = siteKeyID
 	}
-	return limits[id+"|"+siteModel], nil
+	return limits[strings.ToLower(id)+"|"+strings.ToLower(siteModel)], nil
 }
 
 // buildRouteIndex 构建全量路由索引（singleflight 包裹）。
@@ -369,10 +369,11 @@ func (c *Cache) expandAll(ctx context.Context) (map[string][]*RouteTarget, map[s
 	for _, m := range mappings {
 		msid := strings.ToLower(m.SiteId)
 		mmid := strings.ToLower(m.ModelLibraryItemId)
-		mappingBySiteRemote[msid+"|"+m.RemoteModelName] = m
+		rmLower := strings.ToLower(m.RemoteModelName)
+		mappingBySiteRemote[msid+"|"+rmLower] = m
 		mappingBySiteModel[msid+"|"+mmid] = m
 		if m.MaxConcurrency > 0 {
-			limits[m.SiteId+"|"+m.RemoteModelName] = m.MaxConcurrency
+			limits[msid+"|"+rmLower] = m.MaxConcurrency
 		}
 	}
 	_ = allRules
@@ -391,14 +392,14 @@ func (c *Cache) expandAll(ctx context.Context) (map[string][]*RouteTarget, map[s
 			mCopy := mi
 			modelItem = &mCopy
 		}
-		mapping := mappingBySiteRemote[siteKey+"|"+r.SiteModelName]
+		mapping := mappingBySiteRemote[siteKey+"|"+strings.ToLower(r.SiteModelName)]
 		if mapping.Id == "" && modelItem != nil {
 			mapping = mappingBySiteModel[siteKey+"|"+strings.ToLower(modelItem.Id)]
 		}
 		if mapping.Id == "" {
 			// 经映射模型维度反查（SiteId + RemoteModelName 兜底）
 			for _, m := range mappings {
-				if strings.EqualFold(m.SiteId, r.SiteId) && m.RemoteModelName == r.SiteModelName {
+				if strings.EqualFold(m.SiteId, r.SiteId) && strings.EqualFold(m.RemoteModelName, r.SiteModelName) {
 					mapping = m
 					break
 				}
@@ -488,7 +489,7 @@ func (c *Cache) expandAll(ctx context.Context) (map[string][]*RouteTarget, map[s
 			if !isRouteEntryReference(rule) || rule.TargetRouteEntryId == nil {
 				continue
 			}
-			src, ok := entryById[*rule.TargetRouteEntryId]
+			src, ok := entryById[strings.ToLower(*rule.TargetRouteEntryId)]
 			if !ok || src.IsDisabled {
 				continue
 			}

@@ -119,6 +119,17 @@ func PrepareRequest(requestBody []byte, opts RequestOptions) PreparedRequest {
 		changed = true
 	}
 
+	// 3.5. 嵌套 reasoning.effort -> reasoning_effort（WorkBuddy /chat/completions 仅认顶层 reasoning_effort）
+	if rm, isObj := root["reasoning"].(map[string]any); isObj {
+		if eff, isStr := rm["effort"].(string); isStr && strings.TrimSpace(eff) != "" {
+			if existing, hasEff := root["reasoning_effort"].(string); !hasEff || strings.TrimSpace(existing) == "" {
+				root["reasoning_effort"] = strings.TrimSpace(eff)
+			}
+		}
+		delete(root, "reasoning")
+		changed = true
+	}
+
 	// 4. developer -> system
 	for _, item := range messages {
 		msg, ok := item.(map[string]any)

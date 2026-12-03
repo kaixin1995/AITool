@@ -297,8 +297,14 @@ func OpenAIToAnthropic(body []byte, model string, streaming bool, keepReasoning 
 			return nil, fmt.Errorf("Chat stop must be a string or an array.")
 		}
 	}
-	if effort, ok := root["reasoning_effort"].(string); ok {
-		e := strings.ToLower(strings.TrimSpace(effort))
+	rawEffort := strings.TrimSpace(str(root["reasoning_effort"]))
+	if rawEffort == "" {
+		if rm := obj(root["reasoning"]); rm != nil {
+			rawEffort = strings.TrimSpace(str(rm["effort"]))
+		}
+	}
+	if rawEffort != "" {
+		e := strings.ToLower(rawEffort)
 		if e != "" && e != "none" && e != "off" && e != "disabled" {
 			budget := 4096
 			switch e {

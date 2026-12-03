@@ -181,3 +181,85 @@ func TestResponsesToChatStreamingToolCallAddedAndLongToolNameRestore(t *testing.
 		t.Fatalf("expected output_item.added reachable and long tool name restored: %s", combined)
 	}
 }
+
+func TestChatToResponsesSkipsEmptyAssistantAndPreservesDeveloperAndReasoningObj(t *testing.T) {
+	req := `{
+		"model": "gpt-6.2-sol",
+		"stream": true,
+		"reasoning": {"effort": "xhigh", "summary": "detailed"},
+		"messages": [
+			{"role": "system", "content": "sys rule"},
+			{"role": "developer", "content": "dev instruction"},
+			{"role": "user", "content": "run tool"},
+			{"role": "assistant", "content": "", "tool_calls": [
+				{"id": "call_1", "type": "function", "function": {"name": "read_file", "arguments": "{\"path\":\"a.go\"}"}}
+			]},
+			{"role": "tool", "tool_call_id": "call_1", "content": "file body"},
+			{"role": "assistant", "content": [{"type": "text", "text": ""}], "tool_calls": [
+				{"id": "call_2", "type": "function", "function": {"name": "read_file", "arguments": "{\"path\":\"b.go\"}"}}
+			]},
+			{"role": "tool", "tool_call_id": "call_2", "content": "file b"}
+		]
+	}`
+	outBytes, err := ConvertChatRequestToResponses([]byte(req), "gpt-6.2-sol", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out map[string]any
+	if err := json.Unmarshal(outBytes, &out); err != nil {
+		t.Fatal(err)
+	}
+	if str(out["instructions"]) != "sys rule" {
+		t.Fatalf("expected system in instructions only, got %q", str(out["instructions"]))
+	}
+	rObj := mapOf(out["reasoning"])
+	if rObj == nil || str(rObj["effort"]) != "xhigh" || str(rObj["summary"]) != "detailed" {
+		t.Fatalf("expected nested reasoning effort+summary preserved, got %+v", out["reasoning"])
+	}
+	var hasDev bool
+	for _, raw := range arrOf(out["input"]) {
+		it := mapOf(raw)
+		if str(it["type"]) == "message" && str(it["role"]) == "assistant" {
+			t.Fatalf("unexpected empty assistant message before tool_calls: %+v", it)
+		}
+		if str(it["type"]) == "message" && str(it["role"]) == "developer" {
+			hasDev = true
+		}
+	}
+	if !hasDev {
+		t.Fatalf("expected developer role preserved in input[], got %+v", out["input"])
+	}
+}
+
+func TestResponsesToChatStreamingStableChunkID(t *testing.T) {
+	st := NewResponsesToChatState("gpt-6.2-sol", nil)
+	var sb strings.Builder
+	sb.WriteString(st.ConvertEvent("response.output_text.delta", `{"type":"response.output_text.delta","delta":"hello"}`))
+	sb.WriteString(st.ConvertEvent("response.output_text.delta", `{"type":"response.output_text.delta","delta":" world"}`))
+	sb.WriteString(st.ConvertEvent("response.completed", `{"type":"response.completed","response":{"id":"resp_1","model":"gpt-6.2-sol","output":[],"usage":{"input_tokens":5,"output_tokens":2}}}`))
+
+	var firstID string
+	count := 0
+	for _, line := range strings.Split(sb.String(), "\n") {
+		if !strings.HasPrefix(line, "data: ") || strings.TrimSpace(line) == "data: [DONE]" {
+			continue
+		}
+		var chunk map[string]any
+		if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &chunk); err != nil {
+			t.Fatalf("invalid chunk json %q: %v", line, err)
+		}
+		id := str(chunk["id"])
+		if id == "" {
+			t.Fatalf("missing chunk id: %s", line)
+		}
+		if firstID == "" {
+			firstID = id
+		} else if id != firstID {
+			t.Fatalf("chunk id changed mid-stream: first=%q got=%q", firstID, id)
+		}
+		count++
+	}
+	if count < 3 {
+		t.Fatalf("expected at least 3 chunks, got %d", count)
+	}
+}

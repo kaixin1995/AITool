@@ -427,10 +427,14 @@ func ResponsesToAnthropic(body []byte, model string, streaming bool) ([]byte, er
 	convertResponsesToolChoiceToAnthropic(root, payload)
 
 	// reasoning.effort / output_config.effort → thinking + output_config（口径与 ApplyReasoningEffort 一致）。
-	if effort := extractEffortFromResponsesRequest(root); effort != "" {
-		payload["output_config"] = map[string]any{"effort": effort}
+	if effort := extractEffortFromResponsesRequest(root); effort != "" &&
+		effort != "none" && effort != "off" && effort != "disabled" {
+		anthEffort := effort
 		budget := 4096
 		switch effort {
+		case "minimal":
+			anthEffort = "low"
+			budget = 1280
 		case "low":
 			budget = 1280
 		case "medium":
@@ -438,17 +442,23 @@ func ResponsesToAnthropic(body []byte, model string, streaming bool) ([]byte, er
 		case "high":
 			budget = 4096
 		case "xhigh":
+			anthEffort = "max"
 			budget = 8192
 		case "max":
 			budget = 16384
 		}
+		payload["output_config"] = map[string]any{"effort": anthEffort}
 		thinking := map[string]any{"type": "enabled", "budget_tokens": budget}
 		payload["thinking"] = thinking
 		limit, _ := int64Of(payload["max_tokens"])
 		if limit <= 1024 {
 			delete(payload, "thinking")
-		} else if int64(budget) >= limit {
-			thinking["budget_tokens"] = limit - 1
+		} else {
+			if int64(budget) >= limit {
+				thinking["budget_tokens"] = limit - 1
+			}
+			delete(payload, "temperature")
+			delete(payload, "top_p")
 		}
 	}
 	return marshal(payload, body), nil

@@ -15,6 +15,7 @@ type ResponsesToChatStreamState = responsesToChatStreamState
 // NewResponsesToChatState 创建 Responses → Chat 流式状态。
 func NewResponsesToChatState(modelName string, requestBody []byte) *ResponsesToChatStreamState {
 	state := &ResponsesToChatStreamState{
+		StreamID:                "chatcmpl-" + randHex(32),
 		Model:                   modelName,
 		MessageItemDeltaByID:    map[string]bool{},
 		MessageItemDeltaByIdx:   map[int]bool{},
@@ -38,6 +39,7 @@ func (s *ResponsesToChatStreamState) ConvertEvent(eventName, payloadJSON string)
 
 // responsesToChatStreamState 流式聚合共享状态。
 type responsesToChatStreamState struct {
+	StreamID                 string
 	RoleChunkSent            bool
 	Completed                bool
 	ConversionFailed         bool
@@ -77,6 +79,7 @@ type responsesToolCallState struct {
 // （对齐 .NET 公开重载；reverse 工具名映射可空）。
 func ConvertResponsesStreamingToChat(sseBody, modelName string, in, cached, out int64, reverseToolNames map[string]string) string {
 	state := &responsesToChatStreamState{
+		StreamID:                "chatcmpl-" + randHex(32),
 		Model:                   modelName,
 		InputTokens:             int(in),
 		CachedTokens:            int(cached),
@@ -99,7 +102,10 @@ func ConvertResponsesStreamingToChat(sseBody, modelName string, in, cached, out 
 	return convertResponsesStreamingToChat(sseBody, state)
 }
 
-func buildChatCompletionChunk(modelName string, delta map[string]any, finishReason string, usage map[string]any) string {
+func buildChatCompletionChunk(streamID, modelName string, delta map[string]any, finishReason string, usage map[string]any) string {
+	if streamID == "" {
+		streamID = "chatcmpl-" + randHex(32)
+	}
 	choice := map[string]any{"index": 0, "delta": delta}
 	if finishReason == "" {
 		choice["finish_reason"] = nil
@@ -107,7 +113,7 @@ func buildChatCompletionChunk(modelName string, delta map[string]any, finishReas
 		choice["finish_reason"] = finishReason
 	}
 	payload := map[string]any{
-		"id": "chatcmpl-" + randHex(32), "object": "chat.completion.chunk",
+		"id": streamID, "object": "chat.completion.chunk",
 		"created": timeNowSec(), "model": modelName,
 		"choices": []any{choice},
 	}
@@ -140,19 +146,22 @@ func itemKey(root map[string]any, itemEl map[string]any) (string, int) {
 func convertResponsesStreamingToChat(sseBody string, state *responsesToChatStreamState) string {
 	var builder strings.Builder
 	finishReason := "stop"
+	if state.StreamID == "" {
+		state.StreamID = "chatcmpl-" + randHex(32)
+	}
 
 	emitAssistantText := func(deltaText string) {
 		if deltaText == "" {
 			return
 		}
 		if !state.RoleChunkSent {
-			builder.WriteString(buildChatCompletionChunk(state.Model, map[string]any{
+			builder.WriteString(buildChatCompletionChunk(state.StreamID, state.Model, map[string]any{
 				"role": "assistant", "content": "",
 			}, "", nil))
 			state.RoleChunkSent = true
 		}
 		state.ContentText.WriteString(deltaText)
-		builder.WriteString(buildChatCompletionChunk(state.Model, map[string]any{
+		builder.WriteString(buildChatCompletionChunk(state.StreamID, state.Model, map[string]any{
 			"content": deltaText,
 		}, "", nil))
 	}
@@ -161,13 +170,13 @@ func convertResponsesStreamingToChat(sseBody string, state *responsesToChatStrea
 			return
 		}
 		if !state.RoleChunkSent {
-			builder.WriteString(buildChatCompletionChunk(state.Model, map[string]any{
+			builder.WriteString(buildChatCompletionChunk(state.StreamID, state.Model, map[string]any{
 				"role": "assistant", "content": "",
 			}, "", nil))
 			state.RoleChunkSent = true
 		}
 		state.ReasoningText.WriteString(deltaText)
-		builder.WriteString(buildChatCompletionChunk(state.Model, map[string]any{
+		builder.WriteString(buildChatCompletionChunk(state.StreamID, state.Model, map[string]any{
 			"reasoning_content": deltaText,
 		}, "", nil))
 	}
@@ -253,7 +262,7 @@ func convertResponsesStreamingToChat(sseBody string, state *responsesToChatStrea
 	}
 	ensureRoleChunk := func() {
 		if !state.RoleChunkSent {
-			builder.WriteString(buildChatCompletionChunk(state.Model, map[string]any{
+			builder.WriteString(buildChatCompletionChunk(state.StreamID, state.Model, map[string]any{
 				"role": "assistant", "content": "",
 			}, "", nil))
 			state.RoleChunkSent = true
@@ -485,7 +494,7 @@ func convertResponsesStreamingToChat(sseBody string, state *responsesToChatStrea
 				toolCall.ArgumentsEmitted = true
 				chatIndex := ensureChatIndex(outputIndex)
 				ensureRoleChunk()
-				builder.WriteString(buildChatCompletionChunk(state.Model, map[string]any{
+				builder.WriteString(buildChatCompletionChunk(state.StreamID, state.Model, map[string]any{
 					"tool_calls": []any{map[string]any{
 						"index":    chatIndex,
 						"function": map[string]any{"arguments": deltaText},
@@ -511,7 +520,7 @@ func convertResponsesStreamingToChat(sseBody string, state *responsesToChatStrea
 					toolCall.ArgumentsEmitted = true
 					chatIndex := ensureChatIndex(outputIndex)
 					ensureRoleChunk()
-					builder.WriteString(buildChatCompletionChunk(state.Model, map[string]any{
+					builder.WriteString(buildChatCompletionChunk(state.StreamID, state.Model, map[string]any{
 						"tool_calls": []any{map[string]any{
 							"index":    chatIndex,
 							"function": map[string]any{"arguments": normalizedArgs},
@@ -558,7 +567,7 @@ func convertResponsesStreamingToChat(sseBody string, state *responsesToChatStrea
 					toolCall.ArgumentsEmitted = true
 					chatIndex := ensureChatIndex(outputIndex)
 					ensureRoleChunk()
-					builder.WriteString(buildChatCompletionChunk(state.Model, map[string]any{
+					builder.WriteString(buildChatCompletionChunk(state.StreamID, state.Model, map[string]any{
 						"tool_calls": []any{map[string]any{
 							"index":    chatIndex,
 							"function": map[string]any{"arguments": string(jsonArgs)},
@@ -643,7 +652,7 @@ func (state *responsesToChatStreamState) handleToolCallAdded(
 		toolCall.Name = name
 	}
 	ensureRoleChunk()
-	builder.WriteString(buildChatCompletionChunk(state.Model, map[string]any{
+	builder.WriteString(buildChatCompletionChunk(state.StreamID, state.Model, map[string]any{
 		"tool_calls": []any{map[string]any{
 			"index": chatIndex, "id": toolCall.ID, "type": "function",
 			"function": map[string]any{"name": toolCall.Name, "arguments": ""},
@@ -678,7 +687,7 @@ func (state *responsesToChatStreamState) handleToolCallDone(
 		}
 		state.ToolCalls[outputIndex] = toolCall
 		ensureRoleChunk()
-		builder.WriteString(buildChatCompletionChunk(state.Model, map[string]any{
+		builder.WriteString(buildChatCompletionChunk(state.StreamID, state.Model, map[string]any{
 			"tool_calls": []any{map[string]any{
 				"index": chatIndex, "id": toolCall.ID, "type": "function",
 				"function": map[string]any{"name": toolCall.Name, "arguments": ""},
@@ -713,7 +722,7 @@ func (state *responsesToChatStreamState) handleToolCallDone(
 		if fallbackArgs != "" {
 			toolCall.Arguments.WriteString(fallbackArgs)
 			toolCall.ArgumentsEmitted = true
-			builder.WriteString(buildChatCompletionChunk(state.Model, map[string]any{
+			builder.WriteString(buildChatCompletionChunk(state.StreamID, state.Model, map[string]any{
 				"tool_calls": []any{map[string]any{
 					"index":    chatIndex,
 					"function": map[string]any{"arguments": fallbackArgs},
@@ -856,7 +865,7 @@ func (state *responsesToChatStreamState) handleCompleted(
 					}
 					state.ToolCalls[index] = toolCall
 					ensureRoleChunk()
-					builder.WriteString(buildChatCompletionChunk(state.Model, map[string]any{
+					builder.WriteString(buildChatCompletionChunk(state.StreamID, state.Model, map[string]any{
 						"tool_calls": []any{map[string]any{
 							"index": chatIndex, "id": toolCall.ID, "type": "function",
 							"function": map[string]any{"name": toolCall.Name, "arguments": ""},
@@ -866,7 +875,7 @@ func (state *responsesToChatStreamState) handleCompleted(
 				if arguments != "" && !toolCall.ArgumentsEmitted && toolCall.Arguments.Len() == 0 {
 					toolCall.Arguments.WriteString(arguments)
 					toolCall.ArgumentsEmitted = true
-					builder.WriteString(buildChatCompletionChunk(state.Model, map[string]any{
+					builder.WriteString(buildChatCompletionChunk(state.StreamID, state.Model, map[string]any{
 						"tool_calls": []any{map[string]any{
 							"index":    chatIndex,
 							"function": map[string]any{"arguments": arguments},
@@ -913,7 +922,7 @@ func (state *responsesToChatStreamState) handleCompleted(
 	if !inputTokensFromUsage {
 		promptTokens = state.InputTokens + state.CachedTokens + state.CacheWriteTokens
 	}
-	builder.WriteString(buildChatCompletionChunk(state.Model, map[string]any{}, *finishReason, map[string]any{
+	builder.WriteString(buildChatCompletionChunk(state.StreamID, state.Model, map[string]any{}, *finishReason, map[string]any{
 		"prompt_tokens": promptTokens,
 		"prompt_tokens_details": map[string]any{
 			"cached_tokens":          state.CachedTokens,

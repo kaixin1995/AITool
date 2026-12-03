@@ -237,15 +237,10 @@ func (p *pipeline) execute(ctx context.Context, w http.ResponseWriter, r *http.R
 		available = PreferNativeResponsesRoutes(available, req.UnknownFamilies)
 	}
 
+	convSeed := firstNonEmptyStr(proxycore.TryResolveConversationKey(r, req.ModelName, req.RawBody), req.SessionSeed)
 	convKey := ""
-	if rt.SessionAffinityEnabled && p.d.Policy != nil && p.d.Policy.Affinity != nil {
-		seed := proxycore.TryResolveConversationKey(r, req.ModelName, req.RawBody)
-		if seed == "" {
-			seed = req.SessionSeed
-		}
-		if seed != "" {
-			convKey = ak.Id + ":" + req.ClientProtocol + ":" + seed
-		}
+	if rt.SessionAffinityEnabled && p.d.Policy != nil && p.d.Policy.Affinity != nil && convSeed != "" {
+		convKey = ak.Id + ":" + req.ClientProtocol + ":" + convSeed
 	}
 
 	var ordered []*metadata.RouteTarget
@@ -258,7 +253,7 @@ func (p *pipeline) execute(ctx context.Context, w http.ResponseWriter, r *http.R
 	tracker := proxycore.NewAttemptTracker(ordered)
 	var capturedSession any
 	if p.d.SessionGuard != nil {
-		capturedSession = p.d.SessionGuard.Capture(ak.Id, r.Header, req.RawBody, req.SessionSeed)
+		capturedSession = p.d.SessionGuard.Capture(ak.Id, r.Header, req.RawBody, convSeed)
 	}
 
 	attemptIdx := 0

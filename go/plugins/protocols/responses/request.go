@@ -66,7 +66,7 @@ func ConvertChatRequestToResponses(body []byte, model string, streaming bool) ([
 			continue
 		}
 
-		if strings.EqualFold(role, "system") || strings.EqualFold(role, "developer") {
+		if strings.EqualFold(role, "system") {
 			if t := extractTextContent(msg["content"]); strings.TrimSpace(t) != "" {
 				sysParts = append(sysParts, t)
 			}
@@ -247,8 +247,23 @@ func ConvertChatRequestToResponses(body []byte, model string, streaming bool) ([
 		payload["max_output_tokens"] = v
 	}
 
+	reasoningObj := map[string]any{}
+	if rm := mapOf(root["reasoning"]); rm != nil {
+		if eff := strings.TrimSpace(str(rm["effort"])); eff != "" {
+			reasoningObj["effort"] = eff
+		}
+		if sum := strings.TrimSpace(str(rm["summary"])); sum != "" {
+			reasoningObj["summary"] = sum
+		}
+		if genSum := strings.TrimSpace(str(rm["generate_summary"])); genSum != "" {
+			reasoningObj["generate_summary"] = genSum
+		}
+	}
 	if re := strings.TrimSpace(str(root["reasoning_effort"])); re != "" {
-		payload["reasoning"] = map[string]any{"effort": re}
+		reasoningObj["effort"] = re
+	}
+	if len(reasoningObj) > 0 {
+		payload["reasoning"] = reasoningObj
 	}
 
 	if rf := mapOf(root["response_format"]); rf != nil {
@@ -711,11 +726,15 @@ func convertChatContentToResponses(content any, role string) ([]any, error) {
 	if content == nil {
 		return []any{}, nil
 	}
+	isAssistant := strings.EqualFold(role, "assistant")
 	textType := "input_text"
-	if strings.EqualFold(role, "assistant") {
+	if isAssistant {
 		textType = "output_text"
 	}
 	if s, ok := content.(string); ok {
+		if isAssistant && s == "" {
+			return []any{}, nil
+		}
 		return []any{map[string]any{"type": textType, "text": s}}, nil
 	}
 	parts := arrOf(content)
@@ -725,6 +744,9 @@ func convertChatContentToResponses(content any, role string) ([]any, error) {
 	out := make([]any, 0, len(parts))
 	for _, p := range parts {
 		if rs, ok := p.(string); ok {
+			if isAssistant && rs == "" {
+				continue
+			}
 			out = append(out, map[string]any{"type": textType, "text": rs})
 			continue
 		}
@@ -738,6 +760,9 @@ func convertChatContentToResponses(content any, role string) ([]any, error) {
 			txt := ""
 			if s, ok := po["text"].(string); ok {
 				txt = s
+			}
+			if isAssistant && txt == "" {
+				continue
 			}
 			out = append(out, map[string]any{"type": textType, "text": txt})
 		case strings.EqualFold(pt, "refusal"):

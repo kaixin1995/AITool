@@ -101,4 +101,18 @@ func TestMergedSameRoleMessagesAndParallelToolCalls(t *testing.T) {
 	if !strings.Contains(legacy, `"choices":[]`) {
 		t.Fatalf("expected non-null empty choices array: %s", legacy)
 	}
+
+	// 4. OpenAI -> Anthropic preserves nested reasoning.effort object.
+	nestedReq := `{"model":"claude-sonnet","max_tokens":4096,"temperature":0.5,"reasoning":{"effort":"high"},"messages":[{"role":"user","content":"think"}]}`
+	nestedOut, err := OpenAIToAnthropic([]byte(nestedReq), "claude-sonnet", false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nestedStr := string(nestedOut)
+	if !strings.Contains(nestedStr, `"thinking":{"budget_tokens":4095,"type":"enabled"}`) && !strings.Contains(nestedStr, `"type":"enabled"`) {
+		t.Fatalf("expected thinking enabled from nested reasoning.effort: %s", nestedStr)
+	}
+	if strings.Contains(nestedStr, `"temperature"`) {
+		t.Fatalf("temperature must be removed when thinking is enabled: %s", nestedStr)
+	}
 }

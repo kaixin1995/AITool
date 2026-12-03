@@ -937,21 +937,34 @@ func buildGeminiGenerationConfigFromOpenAI(openAI map[string]any) (map[string]an
 	if v, has := openAI["seed"]; has && v != nil {
 		config["seed"] = v
 	}
-	// OpenAI reasoning_effort → thinkingConfig。
-	if effort, isStr := openAI["reasoning_effort"].(string); isStr && len(effort) > 0 {
-		var budget int
-		switch strings.ToLower(strings.TrimSpace(effort)) {
-		case "low", "minimal":
-			budget = 1024
-		case "medium":
-			budget = 8192
-		case "high":
-			budget = 16000
-		default:
-			budget = 32768
+	// OpenAI reasoning_effort / reasoning.effort → thinkingConfig。
+	rawEffort := strings.TrimSpace(str(openAI["reasoning_effort"]))
+	if rawEffort == "" {
+		if rm := mapOf(openAI["reasoning"]); rm != nil {
+			rawEffort = strings.TrimSpace(str(rm["effort"]))
 		}
-		config["thinkingConfig"] = map[string]any{
-			"thinkingBudget": budget, "includeThoughts": true,
+	}
+	if rawEffort != "" {
+		normalized := strings.ToLower(rawEffort)
+		if normalized == "none" || normalized == "off" || normalized == "disabled" {
+			config["thinkingConfig"] = map[string]any{
+				"thinkingBudget": 0, "includeThoughts": false,
+			}
+		} else {
+			var budget int
+			switch normalized {
+			case "low", "minimal":
+				budget = 1024
+			case "medium":
+				budget = 8192
+			case "high":
+				budget = 16000
+			default:
+				budget = 32768
+			}
+			config["thinkingConfig"] = map[string]any{
+				"thinkingBudget": budget, "includeThoughts": true,
+			}
 		}
 	}
 	return config, nil

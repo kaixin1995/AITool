@@ -205,3 +205,18 @@ func TestWorkBuddyCleanSSEAndRetryOn400(t *testing.T) {
 		t.Fatalf("expected empty assistant inserted between tool and user: ok=%v body=%s", okT, string(afterTool))
 	}
 }
+
+func TestWorkBuddyPromotesNestedReasoningEffort(t *testing.T) {
+	req := []byte(`{"model":"deepseek-v4.1-flash","reasoning":{"effort":"high"},"messages":[{"role":"user","content":"hi"}]}`)
+	prep := PrepareRequest(req, RequestOptions{})
+	var out map[string]any
+	if err := json.Unmarshal(prep.Body, &out); err != nil {
+		t.Fatal(err)
+	}
+	if out["reasoning_effort"] != "high" {
+		t.Fatalf("expected reasoning_effort=high, got %+v", out["reasoning_effort"])
+	}
+	if _, has := out["reasoning"]; has {
+		t.Fatalf("expected nested reasoning removed after promotion: %s", string(prep.Body))
+	}
+}
