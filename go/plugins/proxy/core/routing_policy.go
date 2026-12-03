@@ -276,7 +276,7 @@ func (p *CandidatePolicy) now() time.Time {
 // OnAccountQuotaRecovered 配额恢复时释放站点级配额休息与缓存。
 func (p *CandidatePolicy) OnAccountQuotaRecovered(token QuotaRestReleaseToken) {
 	p.mu.Lock()
-	delete(p.resetCache, token.SiteID)
+	delete(p.resetCache, strings.ToLower(token.SiteID))
 	p.mu.Unlock()
 	if p.Circuits != nil {
 		p.Circuits.ClearQuotaRest(token)
@@ -394,9 +394,9 @@ func (p *CandidatePolicy) loadResetsBatch(ctx context.Context, routes []*metadat
 	var misses []*metadata.RouteTarget
 	p.mu.Lock()
 	for _, r := range routes {
-		key := r.SiteKeyId
+		key := strings.ToLower(r.SiteKeyId)
 		if key == "" {
-			key = r.SiteId
+			key = strings.ToLower(r.SiteId)
 		}
 		if entry, ok := p.resetCache[key]; ok && now.Sub(entry.fetchedAt) < quotaResetCacheTTL {
 			out[r] = entry.earliestReset
@@ -420,15 +420,15 @@ func (p *CandidatePolicy) loadResetsBatch(ctx context.Context, routes []*metadat
 	for _, r := range misses {
 		var earliest *time.Time
 		if r.SiteKeyId != "" {
-			earliest = keyResets[r.SiteKeyId]
-		} else if t, ok := siteResets[r.SiteId]; ok {
+			earliest = keyResets[strings.ToLower(r.SiteKeyId)]
+		} else if t, ok := siteResets[strings.ToLower(r.SiteId)]; ok {
 			earliest = t
 		} else if r.AccountIdentity != nil {
 			earliest = oauthResets[r.SiteId]
 		}
-		key := r.SiteKeyId
+		key := strings.ToLower(r.SiteKeyId)
 		if key == "" {
-			key = r.SiteId
+			key = strings.ToLower(r.SiteId)
 		}
 		p.resetCache[key] = quotaResetCacheEntry{fetchedAt: now, earliestReset: earliest}
 		out[r] = earliest
@@ -441,14 +441,14 @@ func (p *CandidatePolicy) queryKeyResetMap(ctx context.Context, misses []*metada
 	siteIDs := map[string]struct{}{}
 	for _, r := range misses {
 		if r.SiteKeyId != "" {
-			keyIDs[r.SiteKeyId] = struct{}{}
+			keyIDs[strings.ToLower(r.SiteKeyId)] = struct{}{}
 		} else if r.SiteId != "" {
-			siteIDs[r.SiteId] = struct{}{}
+			siteIDs[strings.ToLower(r.SiteId)] = struct{}{}
 		}
 	}
 	if len(keyIDs) > 0 {
 		ph, args := sqlInSet(keyIDs)
-		rows, err := p.Reader.QueryContext(ctx, `SELECT Id, SiteId, LastQuotaRawJson FROM SiteKeys WHERE Id IN (`+ph+`)`, args...)
+		rows, err := p.Reader.QueryContext(ctx, `SELECT Id, SiteId, LastQuotaRawJson FROM SiteKeys WHERE LOWER(Id) IN (`+ph+`)`, args...)
 		if err == nil {
 			defer rows.Close()
 			for rows.Next() {
@@ -456,7 +456,8 @@ func (p *CandidatePolicy) queryKeyResetMap(ctx context.Context, misses []*metada
 				var raw sql.NullString
 				if rows.Scan(&id, &siteID, &raw) == nil && raw.Valid {
 					if t := extractEarliestFutureResetFromJSON(raw.String, p.now()); t != nil {
-						byKey[id] = minTimePtr(byKey[id], t)
+						k := strings.ToLower(id)
+						byKey[k] = minTimePtr(byKey[k], t)
 					}
 				}
 			}
@@ -464,7 +465,7 @@ func (p *CandidatePolicy) queryKeyResetMap(ctx context.Context, misses []*metada
 	}
 	if len(siteIDs) > 0 {
 		ph, args := sqlInSet(siteIDs)
-		rows, err := p.Reader.QueryContext(ctx, `SELECT SiteId, LastQuotaRawJson FROM SiteKeys WHERE SiteId IN (`+ph+`) AND IsEnabled=1`, args...)
+		rows, err := p.Reader.QueryContext(ctx, `SELECT SiteId, LastQuotaRawJson FROM SiteKeys WHERE LOWER(SiteId) IN (`+ph+`) AND IsEnabled=1`, args...)
 		if err == nil {
 			defer rows.Close()
 			for rows.Next() {
@@ -472,7 +473,8 @@ func (p *CandidatePolicy) queryKeyResetMap(ctx context.Context, misses []*metada
 				var raw sql.NullString
 				if rows.Scan(&siteID, &raw) == nil && raw.Valid {
 					if t := extractEarliestFutureResetFromJSON(raw.String, p.now()); t != nil {
-						bySite[siteID] = minTimePtr(bySite[siteID], t)
+						s := strings.ToLower(siteID)
+						bySite[s] = minTimePtr(bySite[s], t)
 					}
 				}
 			}

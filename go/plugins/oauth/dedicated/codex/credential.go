@@ -84,7 +84,7 @@ func saveAccountCredentials(ctx context.Context, writer *sql.DB, accountID strin
 		}
 	}()
 	res, err := conn.ExecContext(ctx,
-		"UPDATE CodexAccounts SET AccessToken=?, RefreshToken=?, IdToken=?, TokenExpiresAt=?, LastRefreshAt=? WHERE Id=?",
+		"UPDATE CodexAccounts SET AccessToken=?, RefreshToken=?, IdToken=?, TokenExpiresAt=?, LastRefreshAt=? WHERE Id=? COLLATE NOCASE",
 		dbArg(account.AccessToken), dbArg(account.RefreshToken), dbArg(account.IdToken),
 		dbTimeArg(account.TokenExpiresAt), dbTimeArg(account.LastRefreshAt), accountID)
 	if err != nil {
@@ -126,7 +126,7 @@ func syncLinkedSite(ctx context.Context, writer *sql.DB, accountID string, accou
 	if account.AccessToken != nil {
 		siteKey = *account.AccessToken
 	}
-	res, err := conn.ExecContext(ctx, "UPDATE Sites SET ApiKey=? WHERE Id=?", siteKey, account.LinkedSiteId)
+	res, err := conn.ExecContext(ctx, "UPDATE Sites SET ApiKey=? WHERE Id=? COLLATE NOCASE", siteKey, account.LinkedSiteId)
 	if err != nil {
 		return err
 	}
@@ -154,7 +154,7 @@ func recoverAccountState(ctx context.Context, conn *sql.Conn, accountID string, 
 	var accessToken, refreshToken, lastRefresh sql.NullString
 	var requiresReauth, manuallyDisabled, featureDisabled, quotaCooling int
 	err := conn.QueryRowContext(ctx, `SELECT AccessToken, RefreshToken, LastRefreshAt, RequiresReauth, ManuallyDisabled, DisabledByFeatureToggle, IsQuotaCooling
-		FROM CodexAccounts WHERE Id=?`, accountID).
+		FROM CodexAccounts WHERE Id=? COLLATE NOCASE`, accountID).
 		Scan(&accessToken, &refreshToken, &lastRefresh, &requiresReauth, &manuallyDisabled, &featureDisabled, &quotaCooling)
 	if err != nil {
 		return fmt.Errorf("Codex credentials changed before account recovery: %w", err)
@@ -176,7 +176,7 @@ func recoverAccountState(ctx context.Context, conn *sql.Conn, accountID string, 
 	enabledInt := boolToInt(enabled)
 	featureOffInt := boolToInt(featureOff)
 	res, err := conn.ExecContext(ctx, `UPDATE CodexAccounts SET RequiresReauth=0, IsEnabled=?, DisabledByFeatureToggle=?
-		WHERE Id=? AND RequiresReauth=1 AND AccessToken IS ? AND RefreshToken IS ? AND LastRefreshAt IS ?`,
+		WHERE Id=? COLLATE NOCASE AND RequiresReauth=1 AND AccessToken IS ? AND RefreshToken IS ? AND LastRefreshAt IS ?`,
 		enabledInt, featureOffInt, accountID, dbArg(account.AccessToken), dbArg(account.RefreshToken), dbTimeArg(account.LastRefreshAt))
 	if err != nil {
 		return err
@@ -184,7 +184,7 @@ func recoverAccountState(ctx context.Context, conn *sql.Conn, accountID string, 
 	if n, _ := res.RowsAffected(); n != 1 {
 		return errors.New("Codex account state changed before recovery.")
 	}
-	res, err = conn.ExecContext(ctx, "UPDATE Sites SET IsEnabled=? WHERE Id=?", enabledInt, account.LinkedSiteId)
+	res, err = conn.ExecContext(ctx, "UPDATE Sites SET IsEnabled=? WHERE Id=? COLLATE NOCASE", enabledInt, account.LinkedSiteId)
 	if err != nil {
 		return err
 	}
@@ -309,7 +309,7 @@ func (r *CredentialRefresher) RefreshBySite(ctx context.Context, linkedSiteID, s
 	if err := ctx.Err(); err != nil {
 		return ""
 	}
-	rows, err := r.Reader.QueryContext(ctx, "SELECT Id FROM CodexAccounts WHERE LinkedSiteId=?", linkedSiteID)
+	rows, err := r.Reader.QueryContext(ctx, "SELECT Id FROM CodexAccounts WHERE LinkedSiteId=? COLLATE NOCASE", linkedSiteID)
 	if err != nil {
 		return ""
 	}
@@ -619,7 +619,7 @@ func (t *TokenRefresher) classifyFailure(accountID string, err error) {
 	if t.retryAt == nil {
 		t.retryAt = map[string]time.Time{}
 	}
-	t.retryAt[accountID] = retryAt
+	t.retryAt[strings.ToLower(accountID)] = retryAt
 	t.mu.Unlock()
 	if t.Logger != nil {
 		t.Logger.Warn("Codex 账号 Token 刷新失败，已暂停重试；若需使用请在账号管理中重新授权登录",
@@ -628,22 +628,23 @@ func (t *TokenRefresher) classifyFailure(accountID string, err error) {
 }
 
 func (t *TokenRefresher) shouldBackoff(accountID string, now time.Time) bool {
+	key := strings.ToLower(accountID)
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	retryAt, ok := t.retryAt[accountID]
+	retryAt, ok := t.retryAt[key]
 	if !ok {
 		return false
 	}
 	if now.Before(retryAt) {
 		return true
 	}
-	delete(t.retryAt, accountID)
+	delete(t.retryAt, key)
 	return false
 }
 
 func (t *TokenRefresher) clearBackoff(accountID string) {
 	t.mu.Lock()
-	delete(t.retryAt, accountID)
+	delete(t.retryAt, strings.ToLower(accountID))
 	t.mu.Unlock()
 }
 
@@ -679,7 +680,7 @@ func loadCodexAccount(ctx context.Context, db dbQuerier, accountID string) (*dom
 	var accessToken, refreshToken, idToken, email sql.NullString
 	var expiresAt, lastRefresh sql.NullString
 	err := db.QueryRowContext(ctx, `SELECT Id, DisplayName, Email, AccessToken, RefreshToken, IdToken, TokenExpiresAt, LastRefreshAt, LinkedSiteId,
-		IsEnabled, RequiresReauth FROM CodexAccounts WHERE Id=?`, accountID).
+		IsEnabled, RequiresReauth FROM CodexAccounts WHERE Id=? COLLATE NOCASE`, accountID).
 		Scan(&account.Id, &account.DisplayName, &email, &accessToken, &refreshToken, &idToken,
 			&expiresAt, &lastRefresh, &account.LinkedSiteId, &account.IsEnabled, &account.RequiresReauth)
 	if errors.Is(err, sql.ErrNoRows) {

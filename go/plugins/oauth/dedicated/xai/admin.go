@@ -549,7 +549,7 @@ func (a *AdminAPI) refreshToken(w http.ResponseWriter, r *http.Request) {
 	tokens, err := oauth.RefreshToken(r.Context(), *account.RefreshToken)
 	if errors.Is(err, XaiRefreshTokenInvalid) {
 		now := a.now()
-		_, _ = a.d.Writer.ExecContext(r.Context(), `UPDATE XaiAccounts SET RequiresReauth=1, UpdatedAt=? WHERE Id=?`,
+		_, _ = a.d.Writer.ExecContext(r.Context(), `UPDATE XaiAccounts SET RequiresReauth=1, UpdatedAt=? WHERE Id=? COLLATE NOCASE`,
 			domain.FormatDbTime(now), account.Id)
 		a.invalidate()
 		writeMsg(w, http.StatusBadRequest, err.Error())
@@ -580,14 +580,14 @@ func (a *AdminAPI) refreshToken(w http.ResponseWriter, r *http.Request) {
 	account.RequiresReauth = false
 	account.UpdatedAt = lr
 
-	if _, err := a.d.Writer.ExecContext(r.Context(), `UPDATE XaiAccounts SET AccessToken=?, RefreshToken=?, Scope=?, TokenExpiresAt=?, LastRefreshAt=?, RequiresReauth=0, UpdatedAt=? WHERE Id=?`,
+	if _, err := a.d.Writer.ExecContext(r.Context(), `UPDATE XaiAccounts SET AccessToken=?, RefreshToken=?, Scope=?, TokenExpiresAt=?, LastRefreshAt=?, RequiresReauth=0, UpdatedAt=? WHERE Id=? COLLATE NOCASE`,
 		textArg(account.AccessToken), textArg(account.RefreshToken), textArg(account.Scope), timeArg(account.TokenExpiresAt),
 		domain.FormatDbTime(now), domain.FormatDbTime(now), account.Id); err != nil {
 		writeMsg(w, http.StatusBadRequest, "刷新 Token 失败："+err.Error())
 		return
 	}
 	if account.LinkedSiteId != emptyGUID && strings.TrimSpace(tokens.AccessToken) != "" {
-		_, _ = a.d.Writer.ExecContext(r.Context(), `UPDATE Sites SET ApiKey=? WHERE Id=?`, tokens.AccessToken, account.LinkedSiteId)
+		_, _ = a.d.Writer.ExecContext(r.Context(), `UPDATE Sites SET ApiKey=? WHERE Id=? COLLATE NOCASE`, tokens.AccessToken, account.LinkedSiteId)
 	}
 	a.invalidate()
 	mvcbind.WriteJSON(w, http.StatusOK, "application/json; charset=utf-8", a.toSummary(account))
@@ -708,7 +708,7 @@ func (a *AdminAPI) fetchModels(w http.ResponseWriter, r *http.Request) {
 		enabled bool
 	}
 	existingDict := map[string]mappingInfo{}
-	rows, err := a.d.Reader.QueryContext(r.Context(), `SELECT Id, RemoteModelName, IsEnabled FROM SiteModelMappings WHERE SiteId=?`, account.LinkedSiteId)
+	rows, err := a.d.Reader.QueryContext(r.Context(), `SELECT Id, RemoteModelName, IsEnabled FROM SiteModelMappings WHERE SiteId=? COLLATE NOCASE`, account.LinkedSiteId)
 	if err == nil {
 		defer rows.Close()
 		for rows.Next() {

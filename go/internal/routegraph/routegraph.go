@@ -133,30 +133,34 @@ func RemoveSitesInTx(ctx context.Context, tx *sql.Tx, siteIDs []string) (int, er
 	if len(ids) == 0 {
 		return 0, nil
 	}
-	siteCount, err := countWhereIn(ctx, tx, `SELECT COUNT(*) FROM Sites WHERE Id IN (`, ids)
+	lowerIDs := make([]string, len(ids))
+	for i, id := range ids {
+		lowerIDs[i] = strings.ToLower(id)
+	}
+	siteCount, err := countWhereIn(ctx, tx, `SELECT COUNT(*) FROM Sites WHERE LOWER(Id) IN (`, lowerIDs)
 	if err != nil {
 		return 0, err
 	}
 	if siteCount == 0 {
 		return 0, nil
 	}
-	if _, err := execWhereIn(ctx, tx, `DELETE FROM SiteModelMappings WHERE SiteId IN (`, ids); err != nil {
+	if _, err := execWhereIn(ctx, tx, `DELETE FROM SiteModelMappings WHERE LOWER(SiteId) IN (`, lowerIDs); err != nil {
 		return 0, err
 	}
-	// 仅直接指向站点的规则属于级联范围；TargetKind 决定归属，SiteId/名称哨兵字段不算。
+	// 仅直接指向站点的规则属于级联范围；TargetKind 决定归属，SiteId/名称哨兵字段不算（兼容旧库空白 TargetKind）。
 	affected, err := queryWhereIn(ctx, tx, `SELECT DISTINCT ExternalModelName FROM ProxyRouteRules
-		WHERE TargetKind = 'Site' AND SiteId IN (`, ids)
+		WHERE (TargetKind = 'Site' OR TargetKind IS NULL OR trim(TargetKind) = '') AND LOWER(SiteId) IN (`, lowerIDs)
 	if err != nil {
 		return 0, err
 	}
-	if _, err := execWhereIn(ctx, tx, `DELETE FROM ProxyRouteRules WHERE TargetKind = 'Site' AND SiteId IN (`, ids); err != nil {
+	if _, err := execWhereIn(ctx, tx, `DELETE FROM ProxyRouteRules WHERE (TargetKind = 'Site' OR TargetKind IS NULL OR trim(TargetKind) = '') AND LOWER(SiteId) IN (`, lowerIDs); err != nil {
 		return 0, err
 	}
 	// 级联删除站点的所有密钥，避免遗留孤儿 SiteKey。
-	if _, err := execWhereIn(ctx, tx, `DELETE FROM SiteKeys WHERE SiteId IN (`, ids); err != nil {
+	if _, err := execWhereIn(ctx, tx, `DELETE FROM SiteKeys WHERE LOWER(SiteId) IN (`, lowerIDs); err != nil {
 		return 0, err
 	}
-	if _, err := execWhereIn(ctx, tx, `DELETE FROM Sites WHERE Id IN (`, ids); err != nil {
+	if _, err := execWhereIn(ctx, tx, `DELETE FROM Sites WHERE LOWER(Id) IN (`, lowerIDs); err != nil {
 		return 0, err
 	}
 	if err := CleanupEmptyRouteEntriesInTx(ctx, tx, affected); err != nil {
@@ -237,7 +241,7 @@ func snapshotGraph(ctx context.Context, tx *sql.Tx) (graphSnapshot, error) {
 	if err := rows.Err(); err != nil {
 		return snap, err
 	}
-	rows, err = tx.QueryContext(ctx, `SELECT Id, ExternalModelName, TargetKind, SiteId, SiteModelName FROM ProxyRouteRules`)
+	rows, err = tx.QueryContext(ctx, `SELECT Id, ExternalModelName, COALESCE(TargetKind, ''), SiteId, SiteModelName FROM ProxyRouteRules`)
 	if err != nil {
 		return snap, err
 	}
@@ -278,19 +282,19 @@ func destructiveSources(ctx context.Context, tx *sql.Tx, before graphSnapshot) (
 	}
 	remainingEntries := map[string]bool{}
 	for _, e := range after.entries {
-		remainingEntries[e.id] = true
+		remainingEntries[strings.ToLower(e.id)] = true
 	}
 	afterRules := map[string]graphRule{}
 	for _, r := range after.rules {
-		afterRules[r.id] = r
+		afterRules[strings.ToLower(r.id)] = r
 	}
 	afterMappings := map[string]graphMapping{}
 	for _, m := range after.mappings {
-		afterMappings[m.id] = m
+		afterMappings[strings.ToLower(m.id)] = m
 	}
 	var removedMappings []graphMapping
 	for _, m := range before.mappings {
-		a, ok := afterMappings[m.id]
+		a, ok := afterMappings[strings.ToLower(m.id)]
 		if !ok || (m.isEnabled && !a.isEnabled) || m.remoteModelName != a.remoteModelName {
 			removedMappings = append(removedMappings, m)
 		}
@@ -304,14 +308,14 @@ func destructiveSources(ctx context.Context, tx *sql.Tx, before graphSnapshot) (
 		}
 	}
 	for _, e := range before.entries {
-		if !remainingEntries[e.id] {
+		if !remainingEntries[strings.ToLower(e.id)] {
 			add(e.entryName)
 		}
 	}
 	for _, r := range before.rules {
-		a, ok := afterRules[r.id]
+		a, ok := afterRules[strings.ToLower(r.id)]
 		removedMappingHit := false
-		if r.targetKind == "Site" {
+		if r.targetKind == "Site" || strings.TrimSpace(r.targetKind) == "" {
 			for _, m := range removedMappings {
 				// Guid 等值比较（不区分文本大小写）。
 				if strings.EqualFold(m.siteID, r.siteID) && m.remoteModelName == r.siteModelName {

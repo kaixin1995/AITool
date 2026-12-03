@@ -118,7 +118,7 @@ func (s *CooldownService) TryApplyCooldownFromError(ctx context.Context, httpSta
 		return false, nil
 	}
 	var accountID string
-	err := s.Reader.QueryRowContext(ctx, "SELECT Id FROM CodexAccounts WHERE LinkedSiteId=? LIMIT 1", linkedSiteID).Scan(&accountID)
+	err := s.Reader.QueryRowContext(ctx, "SELECT Id FROM CodexAccounts WHERE LinkedSiteId=? COLLATE NOCASE LIMIT 1", linkedSiteID).Scan(&accountID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -134,10 +134,10 @@ func (s *CooldownService) TryApplyCooldownFromError(ctx context.Context, httpSta
 // ApplyCooldown 标记账号冷却到 until 并停用关联站点（缓存失效）；供被动冷却与统一插件能力接口共用。
 func (s *CooldownService) ApplyCooldown(ctx context.Context, accountID, linkedSiteID string, until time.Time) error {
 	if _, err := s.Writer.ExecContext(ctx,
-		"UPDATE CodexAccounts SET IsQuotaCooling=1, QuotaCoolingUntil=? WHERE Id=?", domain.FormatDbTime(until), accountID); err != nil {
+		"UPDATE CodexAccounts SET IsQuotaCooling=1, QuotaCoolingUntil=? WHERE Id=? COLLATE NOCASE", domain.FormatDbTime(until), accountID); err != nil {
 		return err
 	}
-	if _, err := s.Writer.ExecContext(ctx, "UPDATE Sites SET IsEnabled=0 WHERE Id=? AND IsEnabled=1", linkedSiteID); err != nil {
+	if _, err := s.Writer.ExecContext(ctx, "UPDATE Sites SET IsEnabled=0 WHERE Id=? COLLATE NOCASE AND IsEnabled=1", linkedSiteID); err != nil {
 		return err
 	}
 	s.invalidate()
@@ -266,17 +266,17 @@ func (s *CooldownService) clearCoolingAndRestoreSite(ctx context.Context, accoun
 		}
 	}()
 	// 重置只清除冷却，不改变账号的启用状态。
-	if _, err := conn.ExecContext(ctx, "UPDATE CodexAccounts SET IsQuotaCooling=0, QuotaCoolingUntil=NULL WHERE Id=?", accountID); err != nil {
+	if _, err := conn.ExecContext(ctx, "UPDATE CodexAccounts SET IsQuotaCooling=0, QuotaCoolingUntil=NULL WHERE Id=? COLLATE NOCASE", accountID); err != nil {
 		return err
 	}
 	*step = "恢复站点路由"
 	var enabled int
 	var linkedSiteID string
-	if err := conn.QueryRowContext(ctx, "SELECT IsEnabled, LinkedSiteId FROM CodexAccounts WHERE Id=?", accountID).Scan(&enabled, &linkedSiteID); err != nil {
+	if err := conn.QueryRowContext(ctx, "SELECT IsEnabled, LinkedSiteId FROM CodexAccounts WHERE Id=? COLLATE NOCASE", accountID).Scan(&enabled, &linkedSiteID); err != nil {
 		return err
 	}
 	if enabled == 1 {
-		if _, err := conn.ExecContext(ctx, "UPDATE Sites SET IsEnabled=1 WHERE Id=? AND IsEnabled=0", linkedSiteID); err != nil {
+		if _, err := conn.ExecContext(ctx, "UPDATE Sites SET IsEnabled=1 WHERE Id=? COLLATE NOCASE AND IsEnabled=0", linkedSiteID); err != nil {
 			return err
 		}
 	}
@@ -296,7 +296,7 @@ func (s *CooldownService) readLocalResetState(ctx context.Context, accountID, fa
 	defer cancel()
 	var cooling, enabled int
 	var linkedSiteID string
-	err := s.Reader.QueryRowContext(readCtx, "SELECT IsQuotaCooling, IsEnabled, LinkedSiteId FROM CodexAccounts WHERE Id=?", accountID).
+	err := s.Reader.QueryRowContext(readCtx, "SELECT IsQuotaCooling, IsEnabled, LinkedSiteId FROM CodexAccounts WHERE Id=? COLLATE NOCASE", accountID).
 		Scan(&cooling, &enabled, &linkedSiteID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return QuotaResetResult{UnconfirmedStep: failedStep}
@@ -311,7 +311,7 @@ func (s *CooldownService) readLocalResetState(ctx context.Context, accountID, fa
 		return QuotaResetResult{Completed: true, CoolingCleared: true}
 	}
 	var siteEnabled int
-	if err := s.Reader.QueryRowContext(readCtx, "SELECT IsEnabled FROM Sites WHERE Id=?", linkedSiteID).Scan(&siteEnabled); err != nil || siteEnabled != 1 {
+	if err := s.Reader.QueryRowContext(readCtx, "SELECT IsEnabled FROM Sites WHERE Id=? COLLATE NOCASE", linkedSiteID).Scan(&siteEnabled); err != nil || siteEnabled != 1 {
 		return QuotaResetResult{CoolingCleared: true, UnconfirmedStep: "恢复站点路由"}
 	}
 	return QuotaResetResult{Completed: true, CoolingCleared: true}
@@ -381,7 +381,7 @@ func recoverOneCooling(ctx context.Context, conn *sql.Conn, accountID string) (b
 		}
 	}()
 	res, err := conn.ExecContext(ctx, `UPDATE CodexAccounts SET IsQuotaCooling=0, QuotaCoolingUntil=NULL
-		WHERE Id=? AND IsQuotaCooling=1 AND QuotaCoolingUntil IS NOT NULL
+		WHERE Id=? COLLATE NOCASE AND IsQuotaCooling=1 AND QuotaCoolingUntil IS NOT NULL
 		  AND (SELECT CodexFeaturesEnabled FROM SystemRuntimeSettings WHERE Id=1)=1`, accountID)
 	if err != nil {
 		return false, err
@@ -397,12 +397,12 @@ func recoverOneCooling(ctx context.Context, conn *sql.Conn, accountID string) (b
 	var enabled, manual, feature, reauth int
 	var linkedSiteID string
 	if err := conn.QueryRowContext(ctx,
-		"SELECT IsEnabled, ManuallyDisabled, DisabledByFeatureToggle, RequiresReauth, LinkedSiteId FROM CodexAccounts WHERE Id=?", accountID).
+		"SELECT IsEnabled, ManuallyDisabled, DisabledByFeatureToggle, RequiresReauth, LinkedSiteId FROM CodexAccounts WHERE Id=? COLLATE NOCASE", accountID).
 		Scan(&enabled, &manual, &feature, &reauth, &linkedSiteID); err != nil {
 		return false, err
 	}
 	if enabled == 1 && manual == 0 && feature == 0 && reauth == 0 {
-		if _, err := conn.ExecContext(ctx, "UPDATE Sites SET IsEnabled=1 WHERE Id=?", linkedSiteID); err != nil {
+		if _, err := conn.ExecContext(ctx, "UPDATE Sites SET IsEnabled=1 WHERE Id=? COLLATE NOCASE", linkedSiteID); err != nil {
 			return false, err
 		}
 	}

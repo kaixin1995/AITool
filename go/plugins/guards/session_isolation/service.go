@@ -440,7 +440,7 @@ func (svc *Service) isWorkBuddy(ctx context.Context, account *AccountIdentity) (
 	}
 	var vendor string
 	err := svc.DB.QueryRowContext(ctx,
-		"SELECT VendorKey FROM DeviceOAuthAccounts WHERE Id=? AND IsDeleted=0", account.AccountID).Scan(&vendor)
+		"SELECT VendorKey FROM DeviceOAuthAccounts WHERE Id=? COLLATE NOCASE AND IsDeleted=0", account.AccountID).Scan(&vendor)
 	if err != nil {
 		return false, errors.New("Device OAuth vendor verification is unavailable.")
 	}

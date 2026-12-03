@@ -386,7 +386,7 @@ func (p *Provisioner) Delete(ctx context.Context, accountID string) (bool, error
 				return false, err
 			}
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM XaiAccounts WHERE Id=?`, accountID); err != nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM XaiAccounts WHERE Id=? COLLATE NOCASE`, account.Id); err != nil {
 			return false, err
 		}
 		return true, nil
@@ -567,7 +567,7 @@ type dbQuerier interface {
 }
 
 func loadAccountT(ctx context.Context, q dbQuerier, id string) (*domain.XaiAccount, error) {
-	account, err := scanAccount(q.QueryRowContext(ctx, accountColumnsSQL+` WHERE Id=?`, id))
+	account, err := scanAccount(q.QueryRowContext(ctx, accountColumnsSQL+` WHERE Id=? COLLATE NOCASE`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -628,7 +628,7 @@ type siteRow struct {
 func loadSiteT(ctx context.Context, q dbQuerier, id string) (*siteRow, error) {
 	var s siteRow
 	var enabled int
-	err := q.QueryRowContext(ctx, `SELECT Id, Name, BaseUrl, ApiKey, IsEnabled FROM Sites WHERE Id=?`, id).
+	err := q.QueryRowContext(ctx, `SELECT Id, Name, BaseUrl, ApiKey, IsEnabled FROM Sites WHERE Id=? COLLATE NOCASE`, id).
 		Scan(&s.Id, &s.Name, &s.BaseUrl, &s.ApiKey, &enabled)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -646,7 +646,7 @@ type siteMapping struct {
 }
 
 func queryMappingsT(ctx context.Context, q dbQuerier, siteID string) ([]*siteMapping, error) {
-	rows, err := q.QueryContext(ctx, `SELECT Id, RemoteModelName, ModelLibraryItemId, LastStatus, IsEnabled FROM SiteModelMappings WHERE SiteId=?`, siteID)
+	rows, err := q.QueryContext(ctx, `SELECT Id, RemoteModelName, ModelLibraryItemId, LastStatus, IsEnabled FROM SiteModelMappings WHERE SiteId=? COLLATE NOCASE`, siteID)
 	if err != nil {
 		return nil, err
 	}
@@ -907,7 +907,7 @@ func (s *QuotaService) persist(ctx context.Context, account *domain.XaiAccount, 
 		}
 	}()
 	checked := domain.FormatDbTime(s.now())
-	if _, err := s.Writer.ExecContext(ctx, `UPDATE XaiAccounts SET LastQuotaRawJson=?, LastQuotaCheckedAt=? WHERE Id=?`,
+	if _, err := s.Writer.ExecContext(ctx, `UPDATE XaiAccounts SET LastQuotaRawJson=?, LastQuotaCheckedAt=? WHERE Id=? COLLATE NOCASE`,
 		info.RawJson, checked, account.Id); err != nil {
 		s.warn("Persist xai quota result failed", "accountId", account.Id, "error", err)
 		return
@@ -960,7 +960,7 @@ func (s *QuotaService) SetEnabled(ctx context.Context, account *domain.XaiAccoun
 	if lower == "feature-toggle-off" && account.IsEnabled {
 		disabledByFeature = 1
 	}
-	if _, err := s.Writer.ExecContext(ctx, `UPDATE XaiAccounts SET IsEnabled=?, DisabledByFeatureToggle=? WHERE Id=?`,
+	if _, err := s.Writer.ExecContext(ctx, `UPDATE XaiAccounts SET IsEnabled=?, DisabledByFeatureToggle=? WHERE Id=? COLLATE NOCASE`,
 		boolToInt(enabled), disabledByFeature, account.Id); err != nil {
 		s.warn("SetEnabled failed", "accountId", account.Id, "error", err)
 		return
@@ -993,7 +993,7 @@ func (s *QuotaService) setLinkedSiteEnabled(ctx context.Context, linkedSiteID st
 	if linkedSiteID == "" {
 		return
 	}
-	if _, err := s.Writer.ExecContext(ctx, `UPDATE Sites SET IsEnabled=? WHERE Id=? AND IsEnabled<>?`, boolToInt(enabled), linkedSiteID, boolToInt(enabled)); err != nil {
+	if _, err := s.Writer.ExecContext(ctx, `UPDATE Sites SET IsEnabled=? WHERE Id=? COLLATE NOCASE AND IsEnabled<>?`, boolToInt(enabled), linkedSiteID, boolToInt(enabled)); err != nil {
 		s.warn("Set linked site enabled failed", "siteId", linkedSiteID, "error", err)
 	}
 }
@@ -1014,14 +1014,14 @@ func (s *QuotaService) ApplyFeatureToggle(ctx context.Context, enabled bool) err
 				s.warn("Feature restore failed", "accountId", account.Id, "error", err)
 			}
 			if _, err := s.Writer.ExecContext(ctx, `UPDATE XaiAccounts SET DisabledByFeatureToggle=0
-				WHERE Id=? AND RequiresReauth=1 AND DisabledByFeatureToggle=1
+				WHERE Id=? COLLATE NOCASE AND RequiresReauth=1 AND DisabledByFeatureToggle=1
 				  AND (SELECT CodexFeaturesEnabled FROM SystemRuntimeSettings WHERE Id=1)=1`, account.Id); err != nil {
 				s.warn("Feature restore failed", "accountId", account.Id, "error", err)
 			}
 			continue
 		}
 		disabledByFeature := boolToInt(account.IsEnabled)
-		if _, err := s.Writer.ExecContext(ctx, `UPDATE XaiAccounts SET IsEnabled=0, DisabledByFeatureToggle=? WHERE Id=?`, disabledByFeature, account.Id); err != nil {
+		if _, err := s.Writer.ExecContext(ctx, `UPDATE XaiAccounts SET IsEnabled=0, DisabledByFeatureToggle=? WHERE Id=? COLLATE NOCASE`, disabledByFeature, account.Id); err != nil {
 			s.warn("Feature disable failed", "accountId", account.Id, "error", err)
 			continue
 		}
@@ -1208,7 +1208,7 @@ func (s *QuotaService) invalidateCredential(ctx context.Context, account *domain
 		}
 	}()
 	res, err := tx.ExecContext(ctx, `UPDATE XaiAccounts SET RequiresReauth=1, IsEnabled=0
-		WHERE Id=? AND IsDeleted=0 AND AccessToken IS ? AND RefreshToken IS ? AND LastRefreshAt IS ?`,
+		WHERE Id=? COLLATE NOCASE AND IsDeleted=0 AND AccessToken IS ? AND RefreshToken IS ? AND LastRefreshAt IS ?`,
 		account.Id, textArg(account.AccessToken), textArg(account.RefreshToken), timeArg(account.LastRefreshAt))
 	if err != nil {
 		s.warn("Invalidate xai credential failed", "error", err)
@@ -1226,7 +1226,7 @@ func (s *QuotaService) invalidateCredential(ctx context.Context, account *domain
 		return false
 	}
 	if current.LinkedSiteId != emptyGUID {
-		if _, err := tx.ExecContext(ctx, `UPDATE Sites SET IsEnabled=0 WHERE Id=?`, current.LinkedSiteId); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE Sites SET IsEnabled=0 WHERE Id=? COLLATE NOCASE`, current.LinkedSiteId); err != nil {
 			s.warn("Invalidate xai credential failed", "error", err)
 			return false
 		}

@@ -142,7 +142,7 @@ func queryMappingNames(ctx context.Context, tx *sql.Tx, siteID string, names []s
 		for _, v := range chunk {
 			args = append(args, v)
 		}
-		rows, err := tx.QueryContext(ctx, `SELECT RemoteModelName FROM SiteModelMappings WHERE SiteId=? AND RemoteModelName IN (`+
+		rows, err := tx.QueryContext(ctx, `SELECT RemoteModelName FROM SiteModelMappings WHERE SiteId=? COLLATE NOCASE AND RemoteModelName IN (`+
 			inPlaceholders(len(chunk))+`)`, args...)
 		if err != nil {
 			return nil, err

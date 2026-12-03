@@ -270,7 +270,10 @@ func (a *AdminAPI) replaceMembers(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Members []MemberInput `json:"members"`
 	}
-	_ = decodeOptionalJSON(r, &req)
+	if err := decodeOptionalJSON(r, &req); err != nil {
+		writeFailure(w, http.StatusBadRequest, "请求体格式错误", domain.ErrInvalidBody)
+		return
+	}
 	res, err := a.sync.ReplaceMembers(r.Context(), id, req.Members)
 	if err != nil {
 		handleSyncError(w, err)
@@ -401,7 +404,10 @@ func (a *AdminAPI) updateModels(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		ExposedModels []string `json:"exposedModels"`
 	}
-	_ = decodeOptionalJSON(r, &req)
+	if err := decodeOptionalJSON(r, &req); err != nil {
+		writeFailure(w, http.StatusBadRequest, "请求体格式错误", domain.ErrInvalidBody)
+		return
+	}
 	res, err := a.sync.UpdateModels(r.Context(), id, serializeModelsJSON(req.ExposedModels))
 	if err != nil {
 		handleSyncError(w, err)
@@ -561,8 +567,11 @@ func readJSON(w http.ResponseWriter, r *http.Request, dest any) bool {
 func decodeOptionalJSON(r *http.Request, dest any) error {
 	defer func() { _ = r.Body.Close() }()
 	data, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
-	if err != nil || len(data) == 0 {
+	if err != nil {
 		return err
+	}
+	if strings.TrimSpace(string(data)) == "" {
+		return nil
 	}
 	return json.Unmarshal(data, dest)
 }

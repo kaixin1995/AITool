@@ -43,23 +43,25 @@ func (c *Cache) GetChatModels(ctx context.Context) ([]ChatModelSummary, error) {
 
 	counts := make(map[string]int, len(models))
 	for _, mp := range mappings {
-		if _, ok := models[mp.ModelLibraryItemId]; !ok {
+		mid := strings.ToLower(mp.ModelLibraryItemId)
+		if _, ok := models[mid]; !ok {
 			continue
 		}
-		if _, ok := sites[mp.SiteId]; !ok {
+		if _, ok := sites[strings.ToLower(mp.SiteId)]; !ok {
 			continue
 		}
-		counts[mp.ModelLibraryItemId]++
+		counts[mid]++
 	}
 
 	out := make([]ChatModelSummary, 0, len(counts))
-	for id, cnt := range counts {
+	for mid, cnt := range counts {
 		if cnt <= 0 {
 			continue
 		}
+		m := models[mid]
 		out = append(out, ChatModelSummary{
-			ModelID:            id,
-			DisplayName:        models[id].ModelName,
+			ModelID:            m.Id,
+			DisplayName:        m.ModelName,
 			AvailableSiteCount: cnt,
 		})
 	}
@@ -188,10 +190,10 @@ func (c *Cache) GetFallbackTarget(ctx context.Context, modelID string) (*RouteTa
 	return opts[0].Target, true, nil
 }
 
-// GetEnabledModelByID 按 ID 查询启用模型。
+// GetEnabledModelByID 按 ID 查询启用模型（大小写无关 GUID）。
 func (c *Cache) GetEnabledModelByID(ctx context.Context, modelID string) (domain.ModelLibraryItem, bool, error) {
 	var models []domain.ModelLibraryItem
-	if err := storage.QueryAll(ctx, c.reader, &models, `Id = ? AND IsEnabled = 1`, modelID); err != nil {
+	if err := storage.QueryAll(ctx, c.reader, &models, `LOWER(Id) = LOWER(?) AND IsEnabled = 1`, modelID); err != nil {
 		return domain.ModelLibraryItem{}, false, err
 	}
 	if len(models) == 0 {
@@ -263,7 +265,7 @@ func LoadCompatibilityRules(ctx context.Context, r storage.DBTX, profileID *stri
 		return ""
 	}
 	var prof domain.CompatibilityProfile
-	found, err := storage.QueryFirst(ctx, r, &prof, `Id = ? AND IsEnabled = 1`, strings.TrimSpace(*profileID))
+	found, err := storage.QueryFirst(ctx, r, &prof, `LOWER(Id) = LOWER(?) AND IsEnabled = 1`, strings.TrimSpace(*profileID))
 	if err != nil || !found {
 		return ""
 	}

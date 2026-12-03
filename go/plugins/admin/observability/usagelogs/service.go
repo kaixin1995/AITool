@@ -381,7 +381,7 @@ func (s *UsageLogsService) handleSummary(w http.ResponseWriter, r *http.Request)
 				var model, reqAtStr string
 				var inTok, cachTok, outTok int64
 				if err := rows.Scan(&model, &reqAtStr, &inTok, &cachTok, &outTok); err == nil {
-					if dt, perr := domain.ParseDbTime(reqAtStr); perr == nil {
+					if dt, perr := domain.ParseDbStoredText(reqAtStr); perr == nil {
 						c := s.Pricing.CalculateCostUsd(model, dt.Time, inTok, cachTok, outTok)
 						if c.CostUsd != nil {
 							if sum, aerr := decimal.Add(totalCost, *c.CostUsd); aerr == nil {

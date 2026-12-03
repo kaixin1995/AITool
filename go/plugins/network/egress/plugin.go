@@ -160,7 +160,7 @@ func profileToResponse(row ProxyProfileRow) map[string]any {
 func (p *Plugin) loadProfileRow(ctx context.Context, id string) (*ProxyProfileRow, error) {
 	var row ProxyProfileRow
 	err := p.store.Reader.QueryRowContext(ctx,
-		"SELECT Id, [Key], Name, ProxyUrl, Revision, ProtectedUsername, ProtectedPassword, ConfigurationError, ProtectedLegacyConfiguration, Description, IsEnabled, SortOrder, CreatedAt, UpdatedAt FROM ProxyProfiles WHERE Id=?",
+		"SELECT Id, [Key], Name, ProxyUrl, Revision, ProtectedUsername, ProtectedPassword, ConfigurationError, ProtectedLegacyConfiguration, Description, IsEnabled, SortOrder, CreatedAt, UpdatedAt FROM ProxyProfiles WHERE Id=? COLLATE NOCASE",
 		id).Scan(&row.ID, &row.Key, &row.Name, &row.ProxyURL, &row.Revision,
 		&row.ProtectedUsername, &row.ProtectedPassword, &row.ConfigurationError,
 		&row.ProtectedLegacyConfiguration, &row.Description, &row.IsEnabled, &row.SortOrder,
@@ -320,7 +320,7 @@ func (p *Plugin) updateProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.TrimSpace(payload.Key) != "" && !strings.EqualFold(strings.TrimSpace(payload.Key), row.Key) {
 		var dup int
-		_ = p.store.Reader.QueryRowContext(r.Context(), "SELECT COUNT(1) FROM ProxyProfiles WHERE [Key]=? AND Id<>?",
+		_ = p.store.Reader.QueryRowContext(r.Context(), "SELECT COUNT(1) FROM ProxyProfiles WHERE [Key]=? AND Id<>? COLLATE NOCASE",
 			strings.TrimSpace(payload.Key), row.ID).Scan(&dup)
 		if dup > 0 {
 			fail(w, http.StatusConflict, "方案标识 Key 已存在", "duplicate_key")
@@ -350,7 +350,7 @@ func (p *Plugin) updateProfile(w http.ResponseWriter, r *http.Request) {
 	newRevision++
 	row.Revision = newRevision
 	res, err := p.store.Writer.ExecContext(r.Context(),
-		"UPDATE ProxyProfiles SET [Key]=?, Name=?, ProxyUrl=?, Revision=?, ProtectedUsername=?, ProtectedPassword=?, ConfigurationError=?, Description=?, IsEnabled=?, SortOrder=?, UpdatedAt=? WHERE Id=? AND Revision=?",
+		"UPDATE ProxyProfiles SET [Key]=?, Name=?, ProxyUrl=?, Revision=?, ProtectedUsername=?, ProtectedPassword=?, ConfigurationError=?, Description=?, IsEnabled=?, SortOrder=?, UpdatedAt=? WHERE Id=? COLLATE NOCASE AND Revision=?",
 		row.Key, row.Name, row.ProxyURL, row.Revision, row.ProtectedUsername, row.ProtectedPassword,
 		row.ConfigurationError, row.Description, row.IsEnabled, row.SortOrder, row.UpdatedAt,
 		row.ID, oldRevision)
@@ -387,18 +387,18 @@ func (p *Plugin) deleteProfile(w http.ResponseWriter, r *http.Request) {
 	}()
 	// 先抢 SQLite 写锁再读引用：与策略写入同锁，杜绝 assign-vs-delete TOCTOU。
 	var found int
-	if err := conn.QueryRowContext(r.Context(), "SELECT COUNT(1) FROM ProxyProfiles WHERE Id=?", id).Scan(&found); err != nil || found == 0 {
+	if err := conn.QueryRowContext(r.Context(), "SELECT COUNT(1) FROM ProxyProfiles WHERE Id=? COLLATE NOCASE", id).Scan(&found); err != nil || found == 0 {
 		fail(w, http.StatusNotFound, "代理方案不存在", "proxy_not_found")
 		return
 	}
 	var refs int
-	if err := conn.QueryRowContext(r.Context(), "SELECT COUNT(1) FROM AccountNetworkPolicies WHERE ProxyProfileId=?", id).Scan(&refs); err != nil {
+	if err := conn.QueryRowContext(r.Context(), "SELECT COUNT(1) FROM AccountNetworkPolicies WHERE ProxyProfileId=? COLLATE NOCASE", id).Scan(&refs); err != nil {
 		fail(w, http.StatusInternalServerError, "删除代理方案失败", "storage_error")
 		return
 	}
 	if refs > 0 {
 		ownerRows, qerr := conn.QueryContext(r.Context(),
-			"SELECT ProviderKey, AccountId FROM AccountNetworkPolicies WHERE ProxyProfileId=?", id)
+			"SELECT ProviderKey, AccountId FROM AccountNetworkPolicies WHERE ProxyProfileId=? COLLATE NOCASE", id)
 		refsPayload := []map[string]any{}
 		if qerr == nil {
 			for ownerRows.Next() {
@@ -415,7 +415,7 @@ func (p *Plugin) deleteProfile(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	if _, err := conn.ExecContext(r.Context(), "DELETE FROM ProxyProfiles WHERE Id=?", id); err != nil {
+	if _, err := conn.ExecContext(r.Context(), "DELETE FROM ProxyProfiles WHERE Id=? COLLATE NOCASE", id); err != nil {
 		fail(w, http.StatusInternalServerError, "删除代理方案失败", "storage_error")
 		return
 	}

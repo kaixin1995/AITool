@@ -211,7 +211,57 @@ func (c *Cache) GetRuntimeSettings(ctx context.Context) (*domain.SystemRuntimeSe
 	return v.(*domain.SystemRuntimeSettings), nil
 }
 
-// IterateEnabledModels 遍历启用模型（/v1/models 展示）。
+// EnabledRouteModel 对外可调用路由模型摘要（对齐 .NET /v1/models：来自启用路由入口，含 1M 等自定义入口）。
+type EnabledRouteModel struct {
+	ModelName   string
+	DisplayName string
+	CreatedAt   time.Time
+}
+
+// GetEnabledRouteModels 返回所有已展开的有效启用路由入口（按入口名升序），并从模型库/入口表回填显示名与创建时间。
+func (c *Cache) GetEnabledRouteModels(ctx context.Context) ([]EnabledRouteModel, error) {
+	idx, entries, err := c.buildRouteIndex(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var models []domain.ModelLibraryItem
+	_ = storage.QueryAll(ctx, c.reader, &models, `1=1`)
+	modelByName := make(map[string]domain.ModelLibraryItem, len(models))
+	for _, m := range models {
+		modelByName[m.ModelName] = m
+	}
+	names := make([]string, 0, len(idx))
+	for name, targets := range idx {
+		if len(targets) == 0 || strings.TrimSpace(name) == "" {
+			continue
+		}
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	now := time.Now().UTC()
+	out := make([]EnabledRouteModel, 0, len(names))
+	for _, name := range names {
+		item := EnabledRouteModel{
+			ModelName:   name,
+			DisplayName: name,
+			CreatedAt:   now,
+		}
+		if m, ok := modelByName[name]; ok {
+			if strings.TrimSpace(m.DisplayName) != "" {
+				item.DisplayName = m.DisplayName
+			}
+			if !m.CreatedAt.Time.IsZero() {
+				item.CreatedAt = m.CreatedAt.Time
+			}
+		} else if e, ok := entries[name]; ok && !e.CreatedAt.Time.IsZero() {
+			item.CreatedAt = e.CreatedAt.Time
+		}
+		out = append(out, item)
+	}
+	return out, nil
+}
+
+// IterateEnabledModels 遍历启用模型（保留兼容）。
 func (c *Cache) IterateEnabledModels(ctx context.Context, fn func(m domain.ModelLibraryItem)) error {
 	var models []domain.ModelLibraryItem
 	if err := storage.QueryAll(ctx, c.reader, &models, `IsEnabled = 1`); err != nil {
@@ -374,13 +424,24 @@ func (c *Cache) expandAll(ctx context.Context) (map[string][]*RouteTarget, map[s
 		mappingBySiteModel[msid+"|"+mmid] = m
 		if m.MaxConcurrency > 0 {
 			limits[msid+"|"+rmLower] = m.MaxConcurrency
+			for _, sk := range keysBySite[msid] {
+				limits[strings.ToLower(sk.Id)+"|"+rmLower] = m.MaxConcurrency
+			}
 		}
 	}
-	_ = allRules
+	entryHasRef := make(map[string]bool, len(allRules))
+	for _, r := range allRules {
+		if isRouteEntryReference(r) {
+			entryHasRef[r.ExternalModelName] = true
+		}
+	}
 
 	// ---- 阶段一：物理叶（仅 Site 直连规则；多 Key 展开）----
 	expanded := make([]*RouteTarget, 0, 64)
 	for _, r := range routes {
+		if !isSiteTarget(r) {
+			continue
+		}
 		rsid := strings.ToLower(r.SiteId)
 		site, ok := siteById[rsid]
 		if !ok || !site.IsEnabled {
@@ -490,7 +551,7 @@ func (c *Cache) expandAll(ctx context.Context) (map[string][]*RouteTarget, map[s
 				continue
 			}
 			src, ok := entryById[strings.ToLower(*rule.TargetRouteEntryId)]
-			if !ok || src.IsDisabled {
+			if !ok || src.IsDisabled || src.EntryName == root || entryHasRef[src.EntryName] {
 				continue
 			}
 			sourceLeaves := leavesByExternal[src.EntryName]
@@ -541,11 +602,21 @@ func sourceHasReferenceExpansion(leaves []*RouteTarget) bool {
 	return false
 }
 
-// sortTargets 三级优先级排序（ModelPriority → InstancePriority → Priority，稳定）。
+// sortTargets 优先级排序（分组序 FallbackGroupOrder 优先 → ModelPriority → InstancePriority → Priority，稳定；对齐 .NET SortRouteTargets）。
 func sortTargets(ts []*RouteTarget) []*RouteTarget {
 	out := make([]*RouteTarget, len(ts))
 	copy(out, ts)
 	sort.SliceStable(out, func(i, j int) bool {
+		gi, gj := out[i].ModelPriority, out[j].ModelPriority
+		if out[i].FallbackGroupId != "" {
+			gi = out[i].FallbackGroupOrder
+		}
+		if out[j].FallbackGroupId != "" {
+			gj = out[j].FallbackGroupOrder
+		}
+		if gi != gj {
+			return gi < gj
+		}
 		if out[i].ModelPriority != out[j].ModelPriority {
 			return out[i].ModelPriority < out[j].ModelPriority
 		}
@@ -563,7 +634,7 @@ type keyCandidate struct {
 	EgressProxyUrl *string
 }
 
-// resolveSiteKeyCandidates 多 Key 展开：启用 Key 按优先级；无 Key 回退站点 ApiKey。
+// resolveSiteKeyCandidates 多 Key 展开：启用 Key 按优先级；无 Key 时始终回退站点 ApiKey（兼容无密钥本地站与 OAuth 租约站，对齐 .NET）。
 func resolveSiteKeyCandidates(fallbackAPIKey string, keys []domain.SiteKey) []keyCandidate {
 	if len(keys) > 0 {
 		sorted := make([]domain.SiteKey, len(keys))
@@ -575,13 +646,10 @@ func resolveSiteKeyCandidates(fallbackAPIKey string, keys []domain.SiteKey) []ke
 		}
 		return out
 	}
-	if fallbackAPIKey != "" {
-		return []keyCandidate{{id: "", apiKey: fallbackAPIKey}}
-	}
-	return nil
+	return []keyCandidate{{id: "", apiKey: fallbackAPIKey}}
 }
 
-// ResolveClientEmulation 三层解析（映射 > 模型 > 站点；Google 托管强制 Antigravity）。
+// ResolveClientEmulation 三层解析（映射 > 模型 > 站点；Google 托管强制 Antigravity；Codex 托管默认 CodexCli）。
 func ResolveClientEmulation(mappingEmulation, modelEmulation, siteEmulation, managedSource string) string {
 	if useLiveGoogleHeaders(managedSource) {
 		return domain.EmulationAntigravity
@@ -597,11 +665,14 @@ func ResolveClientEmulation(mappingEmulation, modelEmulation, siteEmulation, man
 		}
 		return normalized
 	}
+	if strings.EqualFold(strings.TrimSpace(managedSource), domain.ManagedSourceCodex) {
+		return domain.EmulationCodexCli
+	}
 	return domain.EmulationNone
 }
 
 func useLiveGoogleHeaders(managedSource string) bool {
-	return managedSource == domain.ManagedSourceGoogle
+	return strings.EqualFold(strings.TrimSpace(managedSource), domain.ManagedSourceGoogle)
 }
 
 // selectEgress 出口代理优先级：映射 > 密钥 > 站点。

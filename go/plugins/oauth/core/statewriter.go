@@ -42,35 +42,35 @@ type providerConfig struct {
 var providerConfigs = map[string]providerConfig{
 	"codex": {
 		table: "CodexAccounts", softDelete: false, linkedColumn: "LinkedSiteId",
-		eligibility:              "Id=? AND ManuallyDisabled=0 AND DisabledByFeatureToggle=0 AND RequiresReauth=0 AND IsQuotaCooling=0",
-		enableEligibility:        "Id=? AND RequiresReauth=0",
-		featureEnableEligibility: "Id=? AND RequiresReauth=0 AND DisabledByFeatureToggle=1",
+		eligibility:              "Id=? COLLATE NOCASE AND ManuallyDisabled=0 AND DisabledByFeatureToggle=0 AND RequiresReauth=0 AND IsQuotaCooling=0",
+		enableEligibility:        "Id=? COLLATE NOCASE AND RequiresReauth=0",
+		featureEnableEligibility: "Id=? COLLATE NOCASE AND RequiresReauth=0 AND DisabledByFeatureToggle=1",
 		hasDisabledByUpstream:    true,
 	},
 	"google": {
 		table: "GoogleAccounts", softDelete: false, linkedColumn: "LinkedSiteId",
-		eligibility:              "Id=? AND ManuallyDisabled=0 AND DisabledByFeatureToggle=0 AND DisabledByUpstream=0 AND RequiresReauth=0 AND IsQuotaCooling=0",
-		enableEligibility:        "Id=? AND RequiresReauth=0",
-		featureEnableEligibility: "Id=? AND RequiresReauth=0 AND DisabledByFeatureToggle=1 AND DisabledByUpstream=0",
+		eligibility:              "Id=? COLLATE NOCASE AND ManuallyDisabled=0 AND DisabledByFeatureToggle=0 AND DisabledByUpstream=0 AND RequiresReauth=0 AND IsQuotaCooling=0",
+		enableEligibility:        "Id=? COLLATE NOCASE AND RequiresReauth=0",
+		featureEnableEligibility: "Id=? COLLATE NOCASE AND RequiresReauth=0 AND DisabledByFeatureToggle=1 AND DisabledByUpstream=0",
 		hasDisabledByUpstream:    true,
 	},
 	"kimi": {
 		table: "KimiAccounts", softDelete: true, linkedColumn: "LinkedSiteId",
-		eligibility:              "Id=? AND ManuallyDisabled=0 AND DisabledByFeatureToggle=0 AND IsDeleted=0 AND RequiresReauth=0",
-		enableEligibility:        "Id=? AND IsDeleted=0 AND RequiresReauth=0",
-		featureEnableEligibility: "Id=? AND IsDeleted=0 AND RequiresReauth=0 AND DisabledByFeatureToggle=1 AND ManuallyDisabled=0",
+		eligibility:              "Id=? COLLATE NOCASE AND ManuallyDisabled=0 AND DisabledByFeatureToggle=0 AND IsDeleted=0 AND RequiresReauth=0",
+		enableEligibility:        "Id=? COLLATE NOCASE AND IsDeleted=0 AND RequiresReauth=0",
+		featureEnableEligibility: "Id=? COLLATE NOCASE AND IsDeleted=0 AND RequiresReauth=0 AND DisabledByFeatureToggle=1 AND ManuallyDisabled=0",
 	},
 	"xai": {
 		table: "XaiAccounts", softDelete: true, linkedColumn: "LinkedSiteId",
-		eligibility:              "Id=? AND ManuallyDisabled=0 AND DisabledByFeatureToggle=0 AND IsDeleted=0 AND RequiresReauth=0",
-		enableEligibility:        "Id=? AND IsDeleted=0 AND RequiresReauth=0",
-		featureEnableEligibility: "Id=? AND IsDeleted=0 AND RequiresReauth=0 AND DisabledByFeatureToggle=1 AND ManuallyDisabled=0",
+		eligibility:              "Id=? COLLATE NOCASE AND ManuallyDisabled=0 AND DisabledByFeatureToggle=0 AND IsDeleted=0 AND RequiresReauth=0",
+		enableEligibility:        "Id=? COLLATE NOCASE AND IsDeleted=0 AND RequiresReauth=0",
+		featureEnableEligibility: "Id=? COLLATE NOCASE AND IsDeleted=0 AND RequiresReauth=0 AND DisabledByFeatureToggle=1 AND ManuallyDisabled=0",
 	},
 	"device-oauth": {
 		table: "DeviceOAuthAccounts", softDelete: true, linkedColumn: "LinkedSiteId",
-		eligibility:              "Id=? AND ManuallyDisabled=0 AND DisabledByFeatureToggle=0 AND IsDeleted=0 AND RequiresReauth=0",
-		enableEligibility:        "Id=? AND IsDeleted=0 AND RequiresReauth=0",
-		featureEnableEligibility: "Id=? AND IsDeleted=0 AND RequiresReauth=0 AND DisabledByFeatureToggle=1 AND ManuallyDisabled=0",
+		eligibility:              "Id=? COLLATE NOCASE AND ManuallyDisabled=0 AND DisabledByFeatureToggle=0 AND IsDeleted=0 AND RequiresReauth=0",
+		enableEligibility:        "Id=? COLLATE NOCASE AND IsDeleted=0 AND RequiresReauth=0",
+		featureEnableEligibility: "Id=? COLLATE NOCASE AND IsDeleted=0 AND RequiresReauth=0 AND DisabledByFeatureToggle=1 AND ManuallyDisabled=0",
 	},
 }
 
@@ -172,11 +172,11 @@ func (w *StateWriter) Change(ctx context.Context, providerKey, accountID string,
 
 	// 事务内读关联站点（账号级上次检查时间留作排程依据：禁用写入后仍为旧值）。
 	var linkedSiteID string
-	if err := conn.QueryRowContext(ctx, fmt.Sprintf("SELECT %s FROM %s WHERE Id=?", cfg.linkedColumn, cfg.table), accountID).Scan(&linkedSiteID); err != nil {
+	if err := conn.QueryRowContext(ctx, fmt.Sprintf("SELECT %s FROM %s WHERE Id=? COLLATE NOCASE", cfg.linkedColumn, cfg.table), accountID).Scan(&linkedSiteID); err != nil {
 		return false, err
 	}
 	if linkedSiteID != "" && linkedSiteID != "00000000-0000-0000-0000-000000000000" {
-		if _, serr := conn.ExecContext(ctx, "UPDATE Sites SET IsEnabled=? WHERE Id=?", boolToInt(enabled), linkedSiteID); serr != nil {
+		if _, serr := conn.ExecContext(ctx, "UPDATE Sites SET IsEnabled=? WHERE Id=? COLLATE NOCASE", boolToInt(enabled), linkedSiteID); serr != nil {
 			return false, serr
 		}
 	}
@@ -197,8 +197,8 @@ func (w *StateWriter) Change(ctx context.Context, providerKey, accountID string,
 		defer cancel()
 		var lastSuccess *time.Time
 		var lastStr sql.NullString
-		if lerr := w.Reader.QueryRowContext(sctx, fmt.Sprintf("SELECT LastQuotaCheckedAt FROM %s WHERE Id=?", cfg.table), accountID).Scan(&lastStr); lerr == nil && lastStr.Valid {
-			if dt, perr := domain.ParseDbTime(lastStr.String); perr == nil && !dt.Time.IsZero() {
+		if lerr := w.Reader.QueryRowContext(sctx, fmt.Sprintf("SELECT LastQuotaCheckedAt FROM %s WHERE Id=? COLLATE NOCASE", cfg.table), accountID).Scan(&lastStr); lerr == nil && lastStr.Valid {
+			if dt, perr := domain.ParseDbStoredText(lastStr.String); perr == nil && !dt.Time.IsZero() {
 				t := dt.Time
 				lastSuccess = &t
 			}
@@ -260,11 +260,11 @@ func (w *StateWriter) Enable(ctx context.Context, providerKey, accountID string,
 		return false, nil
 	}
 	var linkedSiteID string
-	if err := conn.QueryRowContext(ctx, fmt.Sprintf("SELECT %s FROM %s WHERE Id=?", cfg.linkedColumn, cfg.table), accountID).Scan(&linkedSiteID); err != nil {
+	if err := conn.QueryRowContext(ctx, fmt.Sprintf("SELECT %s FROM %s WHERE Id=? COLLATE NOCASE", cfg.linkedColumn, cfg.table), accountID).Scan(&linkedSiteID); err != nil {
 		return false, err
 	}
 	if linkedSiteID != "" && linkedSiteID != "00000000-0000-0000-0000-000000000000" {
-		if _, serr := conn.ExecContext(ctx, "UPDATE Sites SET IsEnabled=1 WHERE Id=?", linkedSiteID); serr != nil {
+		if _, serr := conn.ExecContext(ctx, "UPDATE Sites SET IsEnabled=1 WHERE Id=? COLLATE NOCASE", linkedSiteID); serr != nil {
 			return false, serr
 		}
 	}
@@ -347,7 +347,7 @@ func (m *ModelRefetch) readSnapshot(ctx context.Context, old *CredentialSnapshot
 		live = " AND IsDeleted=0"
 	}
 	err := m.Reader.QueryRowContext(ctx, fmt.Sprintf(
-		"SELECT Id, LinkedSiteId, AccessToken, RefreshToken, LastRefreshAt FROM %s WHERE Id=?%s", table, live),
+		"SELECT Id, LinkedSiteId, AccessToken, RefreshToken, LastRefreshAt FROM %s WHERE Id=? COLLATE NOCASE%s", table, live),
 		old.AccountID).Scan(&id, &siteID, &accessToken, &refreshToken, &lastRefreshText)
 	if err != nil || !strings.EqualFold(siteID, old.SiteID) || accessToken.String != token {
 		return nil

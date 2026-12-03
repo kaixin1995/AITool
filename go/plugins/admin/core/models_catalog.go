@@ -113,8 +113,8 @@ func (p *Plugin) listModels(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	siteCounts := map[string]int{}
-	rows, err := p.d.Reader.QueryContext(ctx, `SELECT m.ModelLibraryItemId, COUNT(*) FROM SiteModelMappings m
-		JOIN Sites s ON s.Id = m.SiteId WHERE m.IsEnabled = 1 AND s.IsEnabled = 1 GROUP BY m.ModelLibraryItemId`)
+	rows, err := p.d.Reader.QueryContext(ctx, `SELECT LOWER(m.ModelLibraryItemId), COUNT(*) FROM SiteModelMappings m
+		JOIN Sites s ON LOWER(s.Id) = LOWER(m.SiteId) WHERE m.IsEnabled = 1 AND s.IsEnabled = 1 GROUP BY LOWER(m.ModelLibraryItemId)`)
 	if err != nil {
 		fail(w, http.StatusInternalServerError, err.Error(), domain.ErrInternal)
 		return
@@ -127,7 +127,7 @@ func (p *Plugin) listModels(w http.ResponseWriter, r *http.Request) {
 			fail(w, http.StatusInternalServerError, err.Error(), domain.ErrInternal)
 			return
 		}
-		siteCounts[id] = n
+		siteCounts[strings.ToLower(id)] = n
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
@@ -157,7 +157,7 @@ func (p *Plugin) listModels(w http.ResponseWriter, r *http.Request) {
 		item := modelListItem{
 			Id: m.Id, ModelName: m.ModelName, DisplayName: m.DisplayName, IsEnabled: m.IsEnabled,
 			OverrideReasoningEffort: m.OverrideReasoningEffort, CompatibilityProfileId: m.CompatibilityProfileId,
-			SiteCount: siteCounts[m.Id],
+			SiteCount: siteCounts[strings.ToLower(m.Id)],
 		}
 		// GroupBy(x => x.vendor, 忽略厂商名大小写)：以组键（首个出现的厂商定义）为准。
 		key := strings.ToLower(v.VendorName)

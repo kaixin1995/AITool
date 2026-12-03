@@ -139,7 +139,7 @@ func (s *QuotaService) GetAccounts(ctx context.Context) ([]QuotaTarget, error) {
 // GetAccount 查询单个有效账号。
 func (s *QuotaService) GetAccount(ctx context.Context, accountID string) (*QuotaTarget, error) {
 	var acc domain.DeviceOAuthAccount
-	found, err := storage.QueryFirst(ctx, s.Reader, &acc, `Id = ? AND IsDeleted = 0 AND DisabledByFeatureToggle = 0`, accountID)
+	found, err := storage.QueryFirst(ctx, s.Reader, &acc, `LOWER(Id) = LOWER(?) AND IsDeleted = 0 AND DisabledByFeatureToggle = 0`, accountID)
 	if err != nil || !found {
 		return nil, err
 	}
@@ -206,7 +206,7 @@ func (s *QuotaService) Query(ctx context.Context, accountID string, forceRefresh
 	if snap.Success && snap.RawJSON != "" {
 		nowStr := domain.FormatDbTime(s.now().UTC())
 		if _, werr := s.Writer.ExecContext(ctx,
-			`UPDATE DeviceOAuthAccounts SET LastQuotaRawJson=?, LastQuotaCheckedAt=? WHERE Id=?`,
+			`UPDATE DeviceOAuthAccounts SET LastQuotaRawJson=?, LastQuotaCheckedAt=? WHERE Id=? COLLATE NOCASE`,
 			snap.RawJSON, nowStr, accountID,
 		); werr != nil {
 			s.Logger.Warn("Persist device-oauth quota result failed", "accountId", accountID, "error", werr)
@@ -365,13 +365,13 @@ func (s *QuotaService) SetEnabled(ctx context.Context, accountID string, current
 		newDisFeature = currentEnabled
 	}
 	if _, err := s.Writer.ExecContext(ctx,
-		`UPDATE DeviceOAuthAccounts SET IsEnabled=?, DisabledByFeatureToggle=? WHERE Id=?`,
+		`UPDATE DeviceOAuthAccounts SET IsEnabled=?, DisabledByFeatureToggle=? WHERE Id=? COLLATE NOCASE`,
 		boolToInt(newEnabled), boolToInt(newDisFeature), accountID,
 	); err != nil {
 		return err
 	}
 	if acc.LinkedSiteId != "" && acc.LinkedSiteId != emptyGUID {
-		_, _ = s.Writer.ExecContext(ctx, `UPDATE Sites SET IsEnabled=? WHERE Id=?`, boolToInt(newEnabled), acc.LinkedSiteId)
+		_, _ = s.Writer.ExecContext(ctx, `UPDATE Sites SET IsEnabled=? WHERE Id=? COLLATE NOCASE`, boolToInt(newEnabled), acc.LinkedSiteId)
 	}
 	if s.Cache != nil {
 		s.Cache.InvalidateRouteTargets()
@@ -394,18 +394,18 @@ func (s *QuotaService) ApplyFeatureToggle(ctx context.Context, enabled bool) err
 			}
 			_, _ = s.Writer.ExecContext(ctx,
 				`UPDATE DeviceOAuthAccounts SET DisabledByFeatureToggle=0
-				 WHERE Id=? AND RequiresReauth=1 AND DisabledByFeatureToggle=1
+				 WHERE Id=? COLLATE NOCASE AND RequiresReauth=1 AND DisabledByFeatureToggle=1
 				 AND (SELECT CodexFeaturesEnabled FROM SystemRuntimeSettings WHERE Id=1)=1`,
 				acc.Id,
 			)
 			continue
 		}
 		_, _ = s.Writer.ExecContext(ctx,
-			`UPDATE DeviceOAuthAccounts SET DisabledByFeatureToggle=?, IsEnabled=0 WHERE Id=?`,
+			`UPDATE DeviceOAuthAccounts SET DisabledByFeatureToggle=?, IsEnabled=0 WHERE Id=? COLLATE NOCASE`,
 			boolToInt(acc.IsEnabled), acc.Id,
 		)
 		if acc.LinkedSiteId != "" && acc.LinkedSiteId != emptyGUID {
-			_, _ = s.Writer.ExecContext(ctx, `UPDATE Sites SET IsEnabled=0 WHERE Id=?`, acc.LinkedSiteId)
+			_, _ = s.Writer.ExecContext(ctx, `UPDATE Sites SET IsEnabled=0 WHERE Id=? COLLATE NOCASE`, acc.LinkedSiteId)
 		}
 	}
 	if s.Cache != nil {

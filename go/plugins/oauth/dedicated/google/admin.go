@@ -340,7 +340,7 @@ func (a *AdminAPI) account(r *http.Request, id string) (*domain.GoogleAccount, e
 
 // selectedModelsForSite 站点已启用映射的远端模型名（去空白、去重，忽略大小写；保留库内顺序）。
 func (a *AdminAPI) selectedModelsForSite(ctx context.Context, siteID string) []string {
-	rows, err := a.d.Reader.QueryContext(ctx, `SELECT RemoteModelName FROM SiteModelMappings WHERE SiteId=? AND IsEnabled=1`, siteID)
+	rows, err := a.d.Reader.QueryContext(ctx, `SELECT RemoteModelName FROM SiteModelMappings WHERE SiteId=? COLLATE NOCASE AND IsEnabled=1`, siteID)
 	if err != nil {
 		return []string{}
 	}
@@ -783,7 +783,7 @@ func withRefreshFallback(tokens *TokenSet, fallback string) *TokenSet {
 }
 
 func refreshTokenConflicts(ctx context.Context, q dbQuerier, excludeID, refreshToken, importedRefreshToken string) (bool, error) {
-	rows, err := q.QueryContext(ctx, `SELECT 1 FROM GoogleAccounts WHERE Id<>? AND (RefreshToken=? OR RefreshToken=?) LIMIT 1`,
+	rows, err := q.QueryContext(ctx, `SELECT 1 FROM GoogleAccounts WHERE Id<>? COLLATE NOCASE AND (RefreshToken=? OR RefreshToken=?) LIMIT 1`,
 		excludeID, refreshToken, importedRefreshToken)
 	if err != nil {
 		return false, err
@@ -922,13 +922,13 @@ func (a *AdminAPI) listAccounts(w http.ResponseWriter, r *http.Request) {
 	selected := map[string][]string{}
 	siteIDs := map[string]bool{}
 	for _, acct := range accounts {
-		siteIDs[acct.LinkedSiteId] = true
+		siteIDs[strings.ToLower(acct.LinkedSiteId)] = true
 	}
 	if len(siteIDs) > 0 {
 		args := make([]any, 0, len(siteIDs))
 		query := `SELECT SiteId, RemoteModelName FROM SiteModelMappings WHERE IsEnabled=1 AND (1=0`
 		for id := range siteIDs {
-			query += ` OR SiteId=?`
+			query += ` OR SiteId=? COLLATE NOCASE`
 			args = append(args, id)
 		}
 		query += `)`
@@ -948,13 +948,14 @@ func (a *AdminAPI) listAccounts(w http.ResponseWriter, r *http.Request) {
 			if !remote.Valid || strings.TrimSpace(remote.String) == "" {
 				continue
 			}
-			selected[siteID] = append(selected[siteID], remote.String)
+			siteKey := strings.ToLower(siteID)
+			selected[siteKey] = append(selected[siteKey], remote.String)
 		}
 		mappingRows.Close()
 	}
 	out := make([]accountSummary, 0, len(accounts))
 	for _, acct := range accounts {
-		names := selected[acct.LinkedSiteId]
+		names := selected[strings.ToLower(acct.LinkedSiteId)]
 		seen := map[string]bool{}
 		uniq := []string{}
 		for _, n := range names {
@@ -1040,7 +1041,7 @@ func (a *AdminAPI) toggle(w http.ResponseWriter, r *http.Request) {
 	if enabled && !account.RequiresReauth {
 		account.DisabledByUpstream = false
 	}
-	if _, err := tx.ExecContext(r.Context(), `UPDATE GoogleAccounts SET IsEnabled=?, ManuallyDisabled=?, DisabledByUpstream=? WHERE Id=?`,
+	if _, err := tx.ExecContext(r.Context(), `UPDATE GoogleAccounts SET IsEnabled=?, ManuallyDisabled=?, DisabledByUpstream=? WHERE Id=? COLLATE NOCASE`,
 		boolToInt(account.IsEnabled), boolToInt(account.ManuallyDisabled), boolToInt(account.DisabledByUpstream), account.Id); err != nil {
 		a.internalError(w, err)
 		return
@@ -1049,7 +1050,7 @@ func (a *AdminAPI) toggle(w http.ResponseWriter, r *http.Request) {
 		a.internalError(w, err)
 		return
 	} else if site != nil && site.IsEnabled != account.IsEnabled {
-		if _, err := tx.ExecContext(r.Context(), `UPDATE Sites SET IsEnabled=? WHERE Id=?`, boolToInt(account.IsEnabled), site.Id); err != nil {
+		if _, err := tx.ExecContext(r.Context(), `UPDATE Sites SET IsEnabled=? WHERE Id=? COLLATE NOCASE`, boolToInt(account.IsEnabled), site.Id); err != nil {
 			a.internalError(w, err)
 			return
 		}
@@ -1271,7 +1272,7 @@ func (a *AdminAPI) disableForModelForbidden(w http.ResponseWriter, ctx context.C
 		}
 	}()
 	res, err := tx.ExecContext(ctx, `UPDATE GoogleAccounts SET IsEnabled=0, DisabledByUpstream=1
-		WHERE Id=? AND LinkedSiteId=? AND AccessToken=? AND RefreshToken IS ? AND LastRefreshAt IS ?`,
+		WHERE Id=? COLLATE NOCASE AND LinkedSiteId=? COLLATE NOCASE AND AccessToken=? AND RefreshToken IS ? AND LastRefreshAt IS ?`,
 		snapshot.AccountID, snapshot.SiteID, snapshot.AccessToken, textArg(snapshot.RefreshToken),
 		refreshText(snapshot.LastRefreshAt))
 	if err != nil {
@@ -1280,7 +1281,7 @@ func (a *AdminAPI) disableForModelForbidden(w http.ResponseWriter, ctx context.C
 	}
 	changed, _ := res.RowsAffected()
 	if changed != 0 {
-		if _, err := tx.ExecContext(ctx, `UPDATE Sites SET IsEnabled=0 WHERE Id=?`, snapshot.SiteID); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE Sites SET IsEnabled=0 WHERE Id=? COLLATE NOCASE`, snapshot.SiteID); err != nil {
 			a.internalError(w, err)
 			return false
 		}
@@ -1316,7 +1317,7 @@ func (a *AdminAPI) modelItems(ctx context.Context, linkedSiteID string, models [
 	existingByRemote := map[string]*siteMapping{}
 	for _, m := range mappings {
 		if m.modelLibraryItemID != emptyGUID {
-			mappingIDs[m.modelLibraryItemID] = true
+			mappingIDs[strings.ToLower(m.modelLibraryItemID)] = true
 		}
 		if _, dup := existingByRemote[strings.ToLower(m.remoteName)]; !dup {
 			existingByRemote[strings.ToLower(m.remoteName)] = m
@@ -1333,7 +1334,7 @@ func (a *AdminAPI) modelItems(ctx context.Context, linkedSiteID string, models [
 		if mapping != nil {
 			entry.ExistingMappingID = strPtr(mapping.id)
 			entry.IsEnabled = mapping.isEnabled
-			if item := byID[mapping.modelLibraryItemID]; item != nil && !strings.EqualFold(item.modelName, m.Slug) {
+			if item := byID[strings.ToLower(mapping.modelLibraryItemID)]; item != nil && !strings.EqualFold(item.modelName, m.Slug) {
 				entry.ExistingDisplayName = strPtr(item.modelName)
 			}
 		}

@@ -239,7 +239,7 @@ func (a *AdminAPI) summary(acct *domain.KimiAccount, message *string, selectedMo
 
 // selectedModelsForSite 站点已启用映射的远端名（Kimi 映射存上游规范 ID，反查公开名）。
 func (a *AdminAPI) selectedModelsForSite(ctx context.Context, siteID string) []string {
-	rows, err := a.d.Reader.QueryContext(ctx, `SELECT m.RemoteModelName FROM SiteModelMappings m WHERE m.SiteId=? AND m.IsEnabled=1`, siteID)
+	rows, err := a.d.Reader.QueryContext(ctx, `SELECT m.RemoteModelName FROM SiteModelMappings m WHERE m.SiteId=? COLLATE NOCASE AND m.IsEnabled=1`, siteID)
 	if err != nil {
 		return []string{}
 	}

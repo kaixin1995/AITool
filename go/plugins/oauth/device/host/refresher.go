@@ -71,7 +71,7 @@ func (r *Refresher) RefreshForSite(ctx context.Context, linkedSiteID, staleAcces
 		return "", nil
 	}
 	var owners []domain.DeviceOAuthAccount
-	if err := storage.QueryAll(ctx, r.Reader, &owners, `LinkedSiteId = ? AND IsDeleted = 0`, linkedSiteID); err != nil {
+	if err := storage.QueryAll(ctx, r.Reader, &owners, `LOWER(LinkedSiteId) = LOWER(?) AND IsDeleted = 0`, linkedSiteID); err != nil {
 		return "", err
 	}
 	if len(owners) != 1 {
@@ -155,7 +155,7 @@ func (r *Refresher) refreshCore(
 			return "", nil
 		}
 		var owners []domain.DeviceOAuthAccount
-		if err := storage.QueryAll(ctx, r.Reader, &owners, `LinkedSiteId = ? AND IsDeleted = 0`, expectedSiteID); err != nil || len(owners) != 1 {
+		if err := storage.QueryAll(ctx, r.Reader, &owners, `LOWER(LinkedSiteId) = LOWER(?) AND IsDeleted = 0`, expectedSiteID); err != nil || len(owners) != 1 {
 			return "", err
 		}
 	}
@@ -318,7 +318,7 @@ func reconcileSiteCredential(ctx context.Context, writer *sql.DB, cache CacheInv
 		}
 		siteID := acc.LinkedSiteId
 		var owners []domain.DeviceOAuthAccount
-		if err := storage.QueryAll(ctx, tx, &owners, `LinkedSiteId = ? AND IsDeleted = 0`, siteID); err != nil {
+		if err := storage.QueryAll(ctx, tx, &owners, `LOWER(LinkedSiteId) = LOWER(?) AND IsDeleted = 0`, siteID); err != nil {
 			return err
 		}
 		otherOwner, err := hasOtherSiteOwner(ctx, tx, siteID)
@@ -337,7 +337,7 @@ func reconcileSiteCredential(ctx context.Context, writer *sql.DB, cache CacheInv
 			return errors.New("Device OAuth site ownership changed.")
 		}
 		if site.ApiKey != *acc.AccessToken {
-			if _, err := tx.ExecContext(ctx, `UPDATE Sites SET ApiKey=? WHERE Id=?`, *acc.AccessToken, siteID); err != nil {
+			if _, err := tx.ExecContext(ctx, `UPDATE Sites SET ApiKey=? WHERE Id=? COLLATE NOCASE`, *acc.AccessToken, siteID); err != nil {
 				return err
 			}
 			changed = true
@@ -352,10 +352,10 @@ func reconcileSiteCredential(ctx context.Context, writer *sql.DB, cache CacheInv
 
 func hasOtherSiteOwner(ctx context.Context, q storage.DBTX, siteID string) (bool, error) {
 	queries := []string{
-		`SELECT EXISTS(SELECT 1 FROM CodexAccounts WHERE LinkedSiteId=?)`,
-		`SELECT EXISTS(SELECT 1 FROM GoogleAccounts WHERE LinkedSiteId=?)`,
-		`SELECT EXISTS(SELECT 1 FROM KimiAccounts WHERE LinkedSiteId=? AND IsDeleted=0)`,
-		`SELECT EXISTS(SELECT 1 FROM XaiAccounts WHERE LinkedSiteId=? AND IsDeleted=0)`,
+		`SELECT EXISTS(SELECT 1 FROM CodexAccounts WHERE LinkedSiteId=? COLLATE NOCASE)`,
+		`SELECT EXISTS(SELECT 1 FROM GoogleAccounts WHERE LinkedSiteId=? COLLATE NOCASE)`,
+		`SELECT EXISTS(SELECT 1 FROM KimiAccounts WHERE LinkedSiteId=? COLLATE NOCASE AND IsDeleted=0)`,
+		`SELECT EXISTS(SELECT 1 FROM XaiAccounts WHERE LinkedSiteId=? COLLATE NOCASE AND IsDeleted=0)`,
 	}
 	for _, stmt := range queries {
 		var exists int

@@ -189,7 +189,7 @@ func (s *QuotaService) persist(ctx context.Context, account *domain.GoogleAccoun
 		}
 	}()
 	checked := domain.FormatDbTime(s.now())
-	if _, err := s.Writer.ExecContext(ctx, `UPDATE GoogleAccounts SET LastQuotaRawJson=?, LastQuotaCheckedAt=? WHERE Id=?`,
+	if _, err := s.Writer.ExecContext(ctx, `UPDATE GoogleAccounts SET LastQuotaRawJson=?, LastQuotaCheckedAt=? WHERE Id=? COLLATE NOCASE`,
 		info.RawJson, checked, account.Id); err != nil {
 		s.warn("Persist google quota result failed", "accountId", account.Id, "error", err)
 		return
@@ -234,7 +234,7 @@ func (s *QuotaService) SetEnabled(ctx context.Context, account *domain.GoogleAcc
 	if lower == "feature-toggle-off" && account.IsEnabled {
 		disabledByFeature = 1
 	}
-	if _, err := s.Writer.ExecContext(ctx, `UPDATE GoogleAccounts SET IsEnabled=?, DisabledByFeatureToggle=? WHERE Id=?`,
+	if _, err := s.Writer.ExecContext(ctx, `UPDATE GoogleAccounts SET IsEnabled=?, DisabledByFeatureToggle=? WHERE Id=? COLLATE NOCASE`,
 		boolToInt(enabled), disabledByFeature, account.Id); err != nil {
 		s.warn("SetEnabled failed", "accountId", account.Id, "error", err)
 		return
@@ -247,7 +247,7 @@ func (s *QuotaService) setLinkedSiteEnabled(ctx context.Context, linkedSiteID st
 	if linkedSiteID == "" {
 		return
 	}
-	if _, err := s.Writer.ExecContext(ctx, `UPDATE Sites SET IsEnabled=? WHERE Id=? AND IsEnabled<>?`, boolToInt(enabled), linkedSiteID, boolToInt(enabled)); err != nil {
+	if _, err := s.Writer.ExecContext(ctx, `UPDATE Sites SET IsEnabled=? WHERE Id=? COLLATE NOCASE AND IsEnabled<>?`, boolToInt(enabled), linkedSiteID, boolToInt(enabled)); err != nil {
 		s.warn("Set linked site enabled failed", "siteId", linkedSiteID, "error", err)
 	}
 }
@@ -268,14 +268,14 @@ func (s *QuotaService) ApplyFeatureToggle(ctx context.Context, enabled bool) err
 				s.warn("Feature restore failed", "accountId", account.Id, "error", err)
 			}
 			if _, err := s.Writer.ExecContext(ctx, `UPDATE GoogleAccounts SET DisabledByFeatureToggle=0
-				WHERE Id=? AND RequiresReauth=1 AND DisabledByFeatureToggle=1
+				WHERE Id=? COLLATE NOCASE AND RequiresReauth=1 AND DisabledByFeatureToggle=1
 				  AND (SELECT CodexFeaturesEnabled FROM SystemRuntimeSettings WHERE Id=1)=1`, account.Id); err != nil {
 				s.warn("Feature restore failed", "accountId", account.Id, "error", err)
 			}
 			continue
 		}
 		disabledByFeature := boolToInt(account.IsEnabled)
-		if _, err := s.Writer.ExecContext(ctx, `UPDATE GoogleAccounts SET IsEnabled=0, DisabledByFeatureToggle=? WHERE Id=?`, disabledByFeature, account.Id); err != nil {
+		if _, err := s.Writer.ExecContext(ctx, `UPDATE GoogleAccounts SET IsEnabled=0, DisabledByFeatureToggle=? WHERE Id=? COLLATE NOCASE`, disabledByFeature, account.Id); err != nil {
 			s.warn("Feature disable failed", "accountId", account.Id, "error", err)
 			continue
 		}

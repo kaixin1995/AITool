@@ -96,7 +96,7 @@ func QueryWindowUsage(ctx context.Context, reader *sql.DB, keyID string, startTi
 		return 0, decimal.Zero, false, nil
 	}
 	rows, err := reader.QueryContext(ctx,
-		`SELECT Tokens, CostUsd, Unpriced FROM GatewayRequestMetrics WHERE AccessKeyId = ? AND StartedUtcTicks >= ?`,
+		`SELECT Tokens, CostUsd, Unpriced FROM GatewayRequestMetrics WHERE AccessKeyId = ? COLLATE NOCASE AND StartedUtcTicks >= ?`,
 		keyID, startTicks)
 	if err != nil {
 		return 0, decimal.Zero, false, err

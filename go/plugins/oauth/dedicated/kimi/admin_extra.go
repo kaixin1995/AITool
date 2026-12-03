@@ -573,9 +573,9 @@ func (a *AdminAPI) exportCredential(w http.ResponseWriter, r *http.Request) {
 		placeholders = strings.TrimSuffix(placeholders, ",")
 		args := make([]any, 0, len(idList))
 		for _, id := range idList {
-			args = append(args, id)
+			args = append(args, strings.ToLower(id))
 		}
-		rows, err = a.d.Reader.QueryContext(r.Context(), accountColumnsSQL+` WHERE IsDeleted=0 AND Id IN (`+placeholders+`)`, args...)
+		rows, err = a.d.Reader.QueryContext(r.Context(), accountColumnsSQL+` WHERE IsDeleted=0 AND LOWER(Id) IN (`+placeholders+`)`, args...)
 	} else {
 		rows, err = a.d.Reader.QueryContext(r.Context(), accountColumnsSQL+` WHERE IsDeleted=0`)
 	}

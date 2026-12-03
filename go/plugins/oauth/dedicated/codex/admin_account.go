@@ -56,7 +56,7 @@ func (a *AdminAPI) toggle(w http.ResponseWriter, r *http.Request) {
 	requestedEnabled := !acct.IsEnabled
 	acct.ManuallyDisabled = !requestedEnabled
 	acct.IsEnabled = requestedEnabled && !acct.RequiresReauth && !acct.DisabledByFeatureToggle && !acct.IsQuotaCooling
-	if _, err := tx.ExecContext(r.Context(), `UPDATE CodexAccounts SET IsEnabled=?, ManuallyDisabled=? WHERE Id=?`,
+	if _, err := tx.ExecContext(r.Context(), `UPDATE CodexAccounts SET IsEnabled=?, ManuallyDisabled=? WHERE Id=? COLLATE NOCASE`,
 		boolToInt(acct.IsEnabled), boolToInt(acct.ManuallyDisabled), id); err != nil {
 		a.internalError(w, err)
 		return
@@ -67,7 +67,7 @@ func (a *AdminAPI) toggle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if site != nil {
-		if _, err := tx.ExecContext(r.Context(), `UPDATE Sites SET IsEnabled=? WHERE Id=?`, boolToInt(acct.IsEnabled), site.Id); err != nil {
+		if _, err := tx.ExecContext(r.Context(), `UPDATE Sites SET IsEnabled=? WHERE Id=? COLLATE NOCASE`, boolToInt(acct.IsEnabled), site.Id); err != nil {
 			a.internalError(w, err)
 			return
 		}
@@ -257,7 +257,7 @@ func (a *AdminAPI) manualRefresh(ctx context.Context, accountID string, newRefre
 	}
 	if newRefreshToken != nil {
 		acct.RefreshToken = strPtr(*newRefreshToken)
-		if _, err := a.d.Writer.ExecContext(ctx, `UPDATE CodexAccounts SET RefreshToken=? WHERE Id=?`, *newRefreshToken, accountID); err != nil {
+		if _, err := a.d.Writer.ExecContext(ctx, `UPDATE CodexAccounts SET RefreshToken=? WHERE Id=? COLLATE NOCASE`, *newRefreshToken, accountID); err != nil {
 			return manualRefreshOutcome{}, err
 		}
 	}
@@ -397,7 +397,7 @@ func (a *AdminAPI) fetchModels(w http.ResponseWriter, r *http.Request) {
 	byID := map[string]domain.ModelLibraryItem{}
 	byName := map[string]domain.ModelLibraryItem{}
 	for _, item := range modelItems {
-		byID[item.Id] = item
+		byID[strings.ToLower(item.Id)] = item
 		if _, dup := byName[item.ModelName]; !dup {
 			byName[item.ModelName] = item
 		}
@@ -420,7 +420,7 @@ func (a *AdminAPI) fetchModels(w http.ResponseWriter, r *http.Request) {
 		// 需同时通过映射引用的 ModelLibraryItemId 加载，避免已导入的模型查不到。
 		var item *domain.ModelLibraryItem
 		if hasMapping {
-			if mi, ok := byID[mapping.modelLibraryItemID]; ok {
+			if mi, ok := byID[strings.ToLower(mapping.modelLibraryItemID)]; ok {
 				item = &mi
 			}
 		}
@@ -429,7 +429,7 @@ func (a *AdminAPI) fetchModels(w http.ResponseWriter, r *http.Request) {
 				item = &mi
 			}
 		}
-		hasValidImport := hasMapping && item != nil && mapping.modelLibraryItemID == item.Id
+		hasValidImport := hasMapping && item != nil && strings.EqualFold(mapping.modelLibraryItemID, item.Id)
 		entry := remoteModelItem{RemoteModelName: remote.Slug, DisplayName: remote.Slug}
 		if hasValidImport {
 			entry.ExistingMappingID = &mapping.id
@@ -468,7 +468,7 @@ type siteMapping struct {
 
 func (a *AdminAPI) siteMappings(r *http.Request, siteID string) ([]siteMapping, error) {
 	rows, err := a.d.Reader.QueryContext(r.Context(), `SELECT Id, RemoteModelName, ModelLibraryItemId, IsEnabled
-		FROM SiteModelMappings WHERE SiteId=?`, siteID)
+		FROM SiteModelMappings WHERE SiteId=? COLLATE NOCASE`, siteID)
 	if err != nil {
 		return nil, err
 	}
@@ -491,7 +491,7 @@ func (a *AdminAPI) modelItems(r *http.Request, remoteModels []RemoteModel, mappi
 	ids := map[string]bool{}
 	for _, m := range mappings {
 		if m.modelLibraryItemID != "" && m.modelLibraryItemID != emptyGUID {
-			ids[m.modelLibraryItemID] = true
+			ids[strings.ToLower(m.modelLibraryItemID)] = true
 		}
 	}
 	var args []any

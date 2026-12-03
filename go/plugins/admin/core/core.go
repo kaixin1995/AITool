@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 
@@ -176,14 +177,15 @@ func (p *Plugin) mountSites(r chi.Router) {
 }
 
 type sitePayload struct {
-	Name              string `json:"name"`
-	BaseUrl           string `json:"baseUrl"`
-	EndpointPathMode  string `json:"endpointPathMode"`
-	ApiKey            string `json:"apiKey"`
-	SupportsOpenAi    bool   `json:"supportsOpenAi"`
-	SupportsAnthropic bool   `json:"supportsAnthropic"`
-	SupportsResponses bool   `json:"supportsResponses"`
-	ClientEmulation   string `json:"clientEmulation"`
+	Name              string  `json:"name"`
+	BaseUrl           string  `json:"baseUrl"`
+	EndpointPathMode  string  `json:"endpointPathMode"`
+	ApiKey            string  `json:"apiKey"`
+	ProtocolType      string  `json:"protocolType"`
+	SupportsOpenAi    bool    `json:"supportsOpenAi"`
+	SupportsAnthropic bool    `json:"supportsAnthropic"`
+	SupportsResponses bool    `json:"supportsResponses"`
+	ClientEmulation   string  `json:"clientEmulation"`
 	ExtraHeadersJson  string  `json:"extraHeadersJson"`
 	EgressProxyUrl    string  `json:"egressProxyUrl"`
 	QuotaBalanceJson  *string `json:"quotaBalanceJson"`
@@ -197,15 +199,17 @@ type sitePayload struct {
 }
 
 func normalizeSitePayload(in *sitePayload) domain.Site {
+	suppResp := metadata.SupportsResponses(in.SupportsOpenAi, in.SupportsAnthropic, in.SupportsResponses, in.ProtocolType)
+	proto := metadata.ResolveSiteProtocolType(in.SupportsOpenAi, in.SupportsAnthropic, suppResp, in.ProtocolType)
 	s := domain.Site{
 		Name:              strings.TrimSpace(in.Name),
 		BaseUrl:           strings.TrimSpace(in.BaseUrl),
 		EndpointPathMode:  in.EndpointPathMode,
-		ApiKey:            in.ApiKey,
-		ProtocolType:      "OpenAI",
+		ApiKey:            strings.TrimSpace(in.ApiKey),
+		ProtocolType:      proto,
 		SupportsOpenAi:    in.SupportsOpenAi,
 		SupportsAnthropic: in.SupportsAnthropic,
-		SupportsResponses: in.SupportsResponses,
+		SupportsResponses: suppResp,
 		ClientEmulation:   domain.NormalizeEmulation(in.ClientEmulation),
 	}
 	if s.EndpointPathMode == "" {
@@ -229,37 +233,57 @@ func normalizeSitePayload(in *sitePayload) domain.Site {
 	return s
 }
 
+func primarySiteKey(keys []domain.SiteKey, fallback string) string {
+	for _, k := range keys {
+		if k.IsEnabled && strings.TrimSpace(k.KeyValue) != "" {
+			return k.KeyValue
+		}
+	}
+	for _, k := range keys {
+		if strings.TrimSpace(k.KeyValue) != "" {
+			return k.KeyValue
+		}
+	}
+	return fallback
+}
+
 func (p *Plugin) listSites(w http.ResponseWriter, r *http.Request) {
 	includeManaged := r.URL.Query().Get("includeManaged") == "true"
 	var sites []domain.Site
-	q := "1=1"
+	q := "1=1 ORDER BY Name ASC"
 	if !includeManaged {
-		q = "(ManagedSource IS NULL OR ManagedSource = '')"
+		q = "(ManagedSource IS NULL OR ManagedSource = '') ORDER BY Name ASC"
 	}
 	if err := storage.QueryAll(r.Context(), p.d.Reader, &sites, q); err != nil {
 		fail(w, 500, err.Error(), domain.ErrInternal)
 		return
 	}
-	// Key 计数
-	keyCounts := map[string]int{}
+	// 全量 Key 分组（大小写无关 SiteId，统计全部 Key 并解析主 Key 脱敏展示）
+	keysBySite := map[string][]domain.SiteKey{}
 	var keys []domain.SiteKey
-	if err := storage.QueryAll(r.Context(), p.d.Reader, &keys, `IsEnabled = 1`); err == nil {
+	if err := storage.QueryAll(r.Context(), p.d.Reader, &keys, `1=1`); err == nil {
 		for _, k := range keys {
-			keyCounts[k.SiteId]++
+			sid := strings.ToLower(k.SiteId)
+			keysBySite[sid] = append(keysBySite[sid], k)
+		}
+		for sid := range keysBySite {
+			sortKeysByPriority(keysBySite[sid])
 		}
 	}
 	items := make([]map[string]any, 0, len(sites))
 	for _, s := range sites {
+		sKeys := keysBySite[strings.ToLower(s.Id)]
 		items = append(items, map[string]any{
 			"id": s.Id, "name": s.Name, "baseUrl": s.BaseUrl,
-			"endpointPathMode": s.EndpointPathMode, "apiKeyMasked": maskKey(s.ApiKey),
-			"keyCount":       keyCounts[s.Id],
+			"endpointPathMode": s.EndpointPathMode, "apiKeyMasked": maskKey(primarySiteKey(sKeys, s.ApiKey)),
+			"keyCount":       len(sKeys),
 			"supportsOpenAi": s.SupportsOpenAi, "supportsAnthropic": s.SupportsAnthropic,
-			"supportsResponses": s.SupportsResponses, "protocolType": s.ProtocolType,
-			"clientEmulation":  s.ClientEmulation,
-			"extraHeadersJson": deref(s.ExtraHeadersJson), "egressProxyUrl": deref(s.EgressProxyUrl),
-			"quotaBalanceJson": deref(s.QuotaBalanceJson),
-			"isEnabled": s.IsEnabled, "createdAt": domain.FormatDbTimeJSON(s.CreatedAt.Time),
+			"supportsResponses": metadata.SupportsResponses(s.SupportsOpenAi, s.SupportsAnthropic, s.SupportsResponses, s.ProtocolType),
+			"protocolType":      metadata.ResolveSiteProtocolType(s.SupportsOpenAi, s.SupportsAnthropic, s.SupportsResponses, s.ProtocolType),
+			"clientEmulation":   s.ClientEmulation,
+			"extraHeadersJson":  deref(s.ExtraHeadersJson), "egressProxyUrl": deref(s.EgressProxyUrl),
+			"quotaBalanceJson":  deref(s.QuotaBalanceJson),
+			"isEnabled":         s.IsEnabled, "createdAt": domain.FormatDbTimeJSON(s.CreatedAt.Time),
 		})
 	}
 	ok(w, items, "")
@@ -270,7 +294,7 @@ func (p *Plugin) createSite(w http.ResponseWriter, r *http.Request) {
 	if !readBody(w, r, &in) {
 		return
 	}
-	if in.Name == "" || in.BaseUrl == "" {
+	if strings.TrimSpace(in.Name) == "" || strings.TrimSpace(in.BaseUrl) == "" {
 		fail(w, 400, "站点名称与 BaseUrl 必填", domain.ErrValidation)
 		return
 	}
@@ -286,8 +310,8 @@ func (p *Plugin) createSite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// ApiKey 种子 → Priority 0 默认 SiteKey（对齐 .NET 迁移语义）
-	if in.ApiKey != "" {
-		k := &domain.SiteKey{Id: newGUID(), SiteId: s.Id, KeyValue: in.ApiKey, Priority: 0,
+	if strings.TrimSpace(in.ApiKey) != "" {
+		k := &domain.SiteKey{Id: newGUID(), SiteId: s.Id, KeyValue: strings.TrimSpace(in.ApiKey), Priority: 0,
 			IsEnabled: true, CreatedAt: domain.NowDbTime()}
 		if err := storage.Insert(r.Context(), p.d.Writer, k); err != nil {
 			fail(w, 500, err.Error(), domain.ErrInternal)
@@ -315,17 +339,17 @@ func (p *Plugin) createSite(w http.ResponseWriter, r *http.Request) {
 func (p *Plugin) getSite(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	var s domain.Site
-	found, err := storage.QueryFirst(r.Context(), p.d.Reader, &s, `Id = ?`, id)
+	found, err := storage.QueryFirst(r.Context(), p.d.Reader, &s, `LOWER(Id) = LOWER(?)`, id)
 	if err != nil {
 		fail(w, 500, err.Error(), domain.ErrInternal)
 		return
 	}
-	if !found {
+	if !found || (s.ManagedSource != nil && strings.TrimSpace(*s.ManagedSource) != "") {
 		fail(w, 404, "站点不存在", domain.ErrNotFound)
 		return
 	}
 	var keys []domain.SiteKey
-	if err := storage.QueryAll(r.Context(), p.d.Reader, &keys, `SiteId = ?`, id); err != nil {
+	if err := storage.QueryAll(r.Context(), p.d.Reader, &keys, `LOWER(SiteId) = LOWER(?)`, s.Id); err != nil {
 		fail(w, 500, err.Error(), domain.ErrInternal)
 		return
 	}
@@ -341,8 +365,9 @@ func (p *Plugin) getSite(w http.ResponseWriter, r *http.Request) {
 	ok(w, map[string]any{
 		"id": s.Id, "name": s.Name, "baseUrl": s.BaseUrl, "endpointPathMode": s.EndpointPathMode,
 		"supportsOpenAi": s.SupportsOpenAi, "supportsAnthropic": s.SupportsAnthropic,
-		"supportsResponses": s.SupportsResponses, "protocolType": s.ProtocolType,
-		"clientEmulation": s.ClientEmulation, "extraHeadersJson": deref(s.ExtraHeadersJson),
+		"supportsResponses": metadata.SupportsResponses(s.SupportsOpenAi, s.SupportsAnthropic, s.SupportsResponses, s.ProtocolType),
+		"protocolType":      metadata.ResolveSiteProtocolType(s.SupportsOpenAi, s.SupportsAnthropic, s.SupportsResponses, s.ProtocolType),
+		"clientEmulation":   s.ClientEmulation, "extraHeadersJson": deref(s.ExtraHeadersJson),
 		"egressProxyUrl": deref(s.EgressProxyUrl), "quotaBalanceJson": deref(s.QuotaBalanceJson), "isEnabled": s.IsEnabled,
 		"createdAt": domain.FormatDbTimeJSON(s.CreatedAt.Time),
 		"keys":      keyItems,
@@ -355,13 +380,17 @@ func (p *Plugin) updateSite(w http.ResponseWriter, r *http.Request) {
 	if !readBody(w, r, &in) {
 		return
 	}
+	if strings.TrimSpace(in.Name) == "" || strings.TrimSpace(in.BaseUrl) == "" {
+		fail(w, 400, "站点名称与 BaseUrl 必填", domain.ErrValidation)
+		return
+	}
 	if err := clientemulation.ValidateHeadersJSON(in.ExtraHeadersJson); err != nil {
 		fail(w, 400, "extraHeadersJson 非法: "+err.Error(), domain.ErrValidation)
 		return
 	}
 	var s domain.Site
-	found, _ := storage.QueryFirst(r.Context(), p.d.Reader, &s, `Id = ?`, id)
-	if !found {
+	found, _ := storage.QueryFirst(r.Context(), p.d.Reader, &s, `LOWER(Id) = LOWER(?)`, id)
+	if !found || (s.ManagedSource != nil && strings.TrimSpace(*s.ManagedSource) != "") {
 		fail(w, 404, "站点不存在", domain.ErrNotFound)
 		return
 	}
@@ -378,11 +407,38 @@ func (p *Plugin) updateSite(w http.ResponseWriter, r *http.Request) {
 	} else {
 		updated.QuotaBalanceJson = s.QuotaBalanceJson
 	}
-	// 编辑不直接改 ApiKey（密钥经 keys 子端点管理；兼容保留原值）
-	updated.ApiKey = s.ApiKey
-	if err := storage.Update(r.Context(), p.d.Writer, &updated, `Id = ?`, id); err != nil {
+	newAPIKey := strings.TrimSpace(in.ApiKey)
+	if newAPIKey == "" {
+		updated.ApiKey = s.ApiKey
+	} else {
+		updated.ApiKey = newAPIKey
+	}
+	if err := storage.Update(r.Context(), p.d.Writer, &updated, `LOWER(Id) = LOWER(?)`, s.Id); err != nil {
 		fail(w, 500, err.Error(), domain.ErrInternal)
 		return
+	}
+	// 同步主 SiteKey（对齐 .NET SitesApiController.Update）
+	if newAPIKey != "" {
+		var keys []domain.SiteKey
+		if err := storage.QueryAll(r.Context(), p.d.Reader, &keys, `LOWER(SiteId) = LOWER(?)`, s.Id); err == nil {
+			sortKeysByPriority(keys)
+			if len(keys) > 0 {
+				primary := keys[0]
+				for _, k := range keys {
+					if k.IsEnabled {
+						primary = k
+						break
+					}
+				}
+				primary.KeyValue = newAPIKey
+				_ = storage.Update(r.Context(), p.d.Writer, &primary, `LOWER(Id) = LOWER(?)`, primary.Id)
+			} else {
+				_ = storage.Insert(r.Context(), p.d.Writer, &domain.SiteKey{
+					Id: newGUID(), SiteId: s.Id, KeyValue: newAPIKey, Priority: 0,
+					IsEnabled: true, CreatedAt: domain.NowDbTime(),
+				})
+			}
+		}
 	}
 	p.changed()
 	ok(w, nil, "保存成功")
@@ -391,13 +447,13 @@ func (p *Plugin) updateSite(w http.ResponseWriter, r *http.Request) {
 func (p *Plugin) toggleSite(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	var s domain.Site
-	found, _ := storage.QueryFirst(r.Context(), p.d.Reader, &s, `Id = ?`, id)
-	if !found {
+	found, _ := storage.QueryFirst(r.Context(), p.d.Reader, &s, `LOWER(Id) = LOWER(?)`, id)
+	if !found || (s.ManagedSource != nil && strings.TrimSpace(*s.ManagedSource) != "") {
 		fail(w, 404, "站点不存在", domain.ErrNotFound)
 		return
 	}
 	s.IsEnabled = !s.IsEnabled
-	if err := storage.Update(r.Context(), p.d.Writer, &s, `Id = ?`, id); err != nil {
+	if err := storage.Update(r.Context(), p.d.Writer, &s, `LOWER(Id) = LOWER(?)`, s.Id); err != nil {
 		fail(w, 500, err.Error(), domain.ErrInternal)
 		return
 	}
@@ -409,7 +465,7 @@ func (p *Plugin) toggleSite(w http.ResponseWriter, r *http.Request) {
 func (p *Plugin) deleteSite(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	var site domain.Site
-	found, err := storage.QueryFirst(r.Context(), p.d.Reader, &site, `Id = ?`, id)
+	found, err := storage.QueryFirst(r.Context(), p.d.Reader, &site, `LOWER(Id) = LOWER(?)`, id)
 	if err != nil {
 		fail(w, http.StatusInternalServerError, err.Error(), domain.ErrInternal)
 		return
@@ -422,7 +478,7 @@ func (p *Plugin) deleteSite(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, fmt.Sprintf("该站点为 %s 托管站点，请到对应账号管理页删除", *site.ManagedSource), "managed_site_protected")
 		return
 	}
-	if _, err := p.cascadeDeleteSites(r.Context(), []string{id}); err != nil {
+	if _, err := p.cascadeDeleteSites(r.Context(), []string{site.Id}); err != nil {
 		fail(w, http.StatusInternalServerError, err.Error(), domain.ErrInternal)
 		return
 	}
@@ -506,10 +562,10 @@ func (p *Plugin) InvalidateDeletedRouteEntry(string) { p.changed() }
 func (p *Plugin) InvalidateModelMetadata()           { p.changed() }
 func (p *Plugin) InvalidateRouteTargets()            { p.changed() }
 
-// exportSites 导出（站点 + 密钥回灌形态）。
+// exportSites 导出（站点 + 密钥回灌形态，含 id / apiKey / quotaBalanceJson 对齐前端选择与重新导入校验）。
 func (p *Plugin) exportSites(w http.ResponseWriter, r *http.Request) {
 	var sites []domain.Site
-	if err := storage.QueryAll(r.Context(), p.d.Reader, &sites, "(ManagedSource IS NULL OR ManagedSource = '')"); err != nil {
+	if err := storage.QueryAll(r.Context(), p.d.Reader, &sites, "(ManagedSource IS NULL OR ManagedSource = '') ORDER BY Name ASC"); err != nil {
 		fail(w, 500, err.Error(), domain.ErrInternal)
 		return
 	}
@@ -520,11 +576,13 @@ func (p *Plugin) exportSites(w http.ResponseWriter, r *http.Request) {
 	}
 	keysBySite := map[string][]domain.SiteKey{}
 	for _, k := range keys {
-		keysBySite[k.SiteId] = append(keysBySite[k.SiteId], k)
+		sid := strings.ToLower(k.SiteId)
+		keysBySite[sid] = append(keysBySite[sid], k)
 	}
 	out := make([]map[string]any, 0, len(sites))
 	for _, s := range sites {
-		siteKeys := keysBySite[s.Id]
+		siteKeys := keysBySite[strings.ToLower(s.Id)]
+		sortKeysByPriority(siteKeys)
 		keyArr := make([]map[string]any, 0, len(siteKeys))
 		for _, k := range siteKeys {
 			keyArr = append(keyArr, map[string]any{
@@ -532,39 +590,65 @@ func (p *Plugin) exportSites(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 		out = append(out, map[string]any{
-			"name": s.Name, "baseUrl": s.BaseUrl, "endpointPathMode": s.EndpointPathMode,
-			"supportsOpenAi": s.SupportsOpenAi, "supportsAnthropic": s.SupportsAnthropic,
-			"supportsResponses": s.SupportsResponses, "clientEmulation": s.ClientEmulation,
-			"extraHeadersJson": deref(s.ExtraHeadersJson), "egressProxyUrl": deref(s.EgressProxyUrl),
-			"isEnabled": s.IsEnabled, "keys": keyArr,
+			"id": s.Id, "name": s.Name, "baseUrl": s.BaseUrl, "endpointPathMode": s.EndpointPathMode,
+			"apiKey":            primarySiteKey(siteKeys, s.ApiKey),
+			"supportsOpenAi":    s.SupportsOpenAi, "supportsAnthropic": s.SupportsAnthropic,
+			"supportsResponses": metadata.SupportsResponses(s.SupportsOpenAi, s.SupportsAnthropic, s.SupportsResponses, s.ProtocolType),
+			"clientEmulation":   s.ClientEmulation,
+			"extraHeadersJson":  deref(s.ExtraHeadersJson), "egressProxyUrl": deref(s.EgressProxyUrl),
+			"quotaBalanceJson":  deref(s.QuotaBalanceJson),
+			"isEnabled":         s.IsEnabled, "keys": keyArr,
 		})
 	}
 	ok(w, out, "")
 }
 
-// importSites 导入（按导出形态回灌）。
+// importSites 导入（按导出形态回灌；空数组拒绝，无 keys 时自动用 apiKey 生成默认 SiteKey）。
 func (p *Plugin) importSites(w http.ResponseWriter, r *http.Request) {
 	var items []sitePayload
 	if !readBody(w, r, &items) {
 		return
 	}
+	if len(items) == 0 {
+		fail(w, 400, "导入站点列表不能为空", "empty_input")
+		return
+	}
 	imported := 0
 	for _, in := range items {
-		if in.Name == "" || in.BaseUrl == "" || clientemulation.ValidateHeadersJSON(in.ExtraHeadersJson) != nil {
+		if strings.TrimSpace(in.Name) == "" || strings.TrimSpace(in.BaseUrl) == "" || clientemulation.ValidateHeadersJSON(in.ExtraHeadersJson) != nil {
+			continue
+		}
+		hasAnyKey := strings.TrimSpace(in.ApiKey) != ""
+		for _, kv := range in.Keys {
+			if strings.TrimSpace(kv.KeyValue) != "" {
+				hasAnyKey = true
+				break
+			}
+		}
+		if !hasAnyKey {
 			continue
 		}
 		s := normalizeSitePayload(&in)
+		if s.ApiKey == "" {
+			for _, kv := range in.Keys {
+				if strings.TrimSpace(kv.KeyValue) != "" {
+					s.ApiKey = strings.TrimSpace(kv.KeyValue)
+					break
+				}
+			}
+		}
 		s.Id = newGUID()
 		s.CreatedAt = domain.NowDbTime()
 		if err := storage.Insert(r.Context(), p.d.Writer, &s); err != nil {
 			continue // 单条失败不中断（对齐 .NET 批量语义）
 		}
 		imported++
+		insertedKeys := 0
 		for _, kv := range in.Keys {
-			if kv.KeyValue == "" {
+			if strings.TrimSpace(kv.KeyValue) == "" {
 				continue
 			}
-			k := &domain.SiteKey{Id: newGUID(), SiteId: s.Id, KeyValue: kv.KeyValue,
+			k := &domain.SiteKey{Id: newGUID(), SiteId: s.Id, KeyValue: strings.TrimSpace(kv.KeyValue),
 				Priority: kv.Priority, IsEnabled: kv.IsEnabled == nil || *kv.IsEnabled, CreatedAt: domain.NowDbTime()}
 			if kv.Remark != "" {
 				k.Remark = &kv.Remark
@@ -572,6 +656,13 @@ func (p *Plugin) importSites(w http.ResponseWriter, r *http.Request) {
 			if err := storage.Insert(r.Context(), p.d.Writer, k); err != nil {
 				break
 			}
+			insertedKeys++
+		}
+		if insertedKeys == 0 && s.ApiKey != "" {
+			_ = storage.Insert(r.Context(), p.d.Writer, &domain.SiteKey{
+				Id: newGUID(), SiteId: s.Id, KeyValue: s.ApiKey, Priority: 0,
+				IsEnabled: true, CreatedAt: domain.NowDbTime(),
+			})
 		}
 	}
 	p.changed()
@@ -580,10 +671,31 @@ func (p *Plugin) importSites(w http.ResponseWriter, r *http.Request) {
 
 // ---- 站点密钥 ----
 
+func (p *Plugin) loadEditableSite(ctx context.Context, siteID string) (domain.Site, bool, error) {
+	var s domain.Site
+	found, err := storage.QueryFirst(ctx, p.d.Reader, &s, `LOWER(Id) = LOWER(?)`, siteID)
+	if err != nil || !found {
+		return domain.Site{}, false, err
+	}
+	if s.ManagedSource != nil && strings.TrimSpace(*s.ManagedSource) != "" {
+		return domain.Site{}, false, nil
+	}
+	return s, true, nil
+}
+
 func (p *Plugin) listSiteKeys(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
+	site, found, err := p.loadEditableSite(r.Context(), id)
+	if err != nil {
+		fail(w, 500, err.Error(), domain.ErrInternal)
+		return
+	}
+	if !found {
+		fail(w, 404, "站点不存在", domain.ErrNotFound)
+		return
+	}
 	var keys []domain.SiteKey
-	if err := storage.QueryAll(r.Context(), p.d.Reader, &keys, `SiteId = ?`, id); err != nil {
+	if err := storage.QueryAll(r.Context(), p.d.Reader, &keys, `LOWER(SiteId) = LOWER(?)`, site.Id); err != nil {
 		fail(w, 500, err.Error(), domain.ErrInternal)
 		return
 	}
@@ -601,19 +713,30 @@ func (p *Plugin) listSiteKeys(w http.ResponseWriter, r *http.Request) {
 
 func (p *Plugin) createSiteKey(w http.ResponseWriter, r *http.Request) {
 	siteID := chi.URLParam(r, "id")
-	var in struct {
-		KeyValue string `json:"keyValue"`
-		Remark   string `json:"remark"`
-		Priority int    `json:"priority"`
+	site, found, err := p.loadEditableSite(r.Context(), siteID)
+	if err != nil {
+		fail(w, 500, err.Error(), domain.ErrInternal)
+		return
 	}
-	if !readBody(w, r, &in) || in.KeyValue == "" {
+	if !found {
+		fail(w, 404, "站点不存在", domain.ErrNotFound)
+		return
+	}
+	var in struct {
+		KeyValue  string `json:"keyValue"`
+		Remark    string `json:"remark"`
+		Priority  int    `json:"priority"`
+		IsEnabled *bool  `json:"isEnabled"`
+	}
+	if !readBody(w, r, &in) || strings.TrimSpace(in.KeyValue) == "" {
 		fail(w, 400, "keyValue 必填", domain.ErrValidation)
 		return
 	}
-	k := &domain.SiteKey{Id: newGUID(), SiteId: siteID, KeyValue: in.KeyValue, Priority: in.Priority,
-		IsEnabled: true, CreatedAt: domain.NowDbTime()}
-	if in.Remark != "" {
-		k.Remark = &in.Remark
+	k := &domain.SiteKey{Id: newGUID(), SiteId: site.Id, KeyValue: strings.TrimSpace(in.KeyValue), Priority: in.Priority,
+		IsEnabled: in.IsEnabled == nil || *in.IsEnabled, CreatedAt: domain.NowDbTime()}
+	if strings.TrimSpace(in.Remark) != "" {
+		rm := strings.TrimSpace(in.Remark)
+		k.Remark = &rm
 	}
 	if err := storage.Insert(r.Context(), p.d.Writer, k); err != nil {
 		fail(w, 500, err.Error(), domain.ErrInternal)
@@ -626,30 +749,45 @@ func (p *Plugin) createSiteKey(w http.ResponseWriter, r *http.Request) {
 func (p *Plugin) updateSiteKey(w http.ResponseWriter, r *http.Request) {
 	siteID := chi.URLParam(r, "id")
 	keyID := chi.URLParam(r, "keyId")
+	site, foundSite, err := p.loadEditableSite(r.Context(), siteID)
+	if err != nil {
+		fail(w, 500, err.Error(), domain.ErrInternal)
+		return
+	}
+	if !foundSite {
+		fail(w, 404, "站点不存在", domain.ErrNotFound)
+		return
+	}
 	var in struct {
-		KeyValue  string `json:"keyValue"`
-		Remark    string `json:"remark"`
-		Priority  int    `json:"priority"`
-		IsEnabled bool   `json:"isEnabled"`
+		KeyValue  string  `json:"keyValue"`
+		Remark    *string `json:"remark"`
+		Priority  int     `json:"priority"`
+		IsEnabled *bool   `json:"isEnabled"`
 	}
 	if !readBody(w, r, &in) {
 		return
 	}
 	var k domain.SiteKey
-	found, _ := storage.QueryFirst(r.Context(), p.d.Reader, &k, `Id = ? AND SiteId = ?`, keyID, siteID)
+	found, _ := storage.QueryFirst(r.Context(), p.d.Reader, &k, `LOWER(Id) = LOWER(?) AND LOWER(SiteId) = LOWER(?)`, keyID, site.Id)
 	if !found {
 		fail(w, 404, "密钥不存在", domain.ErrNotFound)
 		return
 	}
-	if in.KeyValue != "" {
-		k.KeyValue = in.KeyValue
+	if strings.TrimSpace(in.KeyValue) != "" {
+		k.KeyValue = strings.TrimSpace(in.KeyValue)
 	}
-	if in.Remark != "" {
-		k.Remark = &in.Remark
+	if in.Remark != nil {
+		if rm := strings.TrimSpace(*in.Remark); rm != "" {
+			k.Remark = &rm
+		} else {
+			k.Remark = nil
+		}
 	}
 	k.Priority = in.Priority
-	k.IsEnabled = in.IsEnabled
-	if err := storage.Update(r.Context(), p.d.Writer, &k, `Id = ?`, keyID); err != nil {
+	if in.IsEnabled != nil {
+		k.IsEnabled = *in.IsEnabled
+	}
+	if err := storage.Update(r.Context(), p.d.Writer, &k, `LOWER(Id) = LOWER(?)`, k.Id); err != nil {
 		fail(w, 500, err.Error(), domain.ErrInternal)
 		return
 	}
@@ -660,7 +798,16 @@ func (p *Plugin) updateSiteKey(w http.ResponseWriter, r *http.Request) {
 func (p *Plugin) deleteSiteKey(w http.ResponseWriter, r *http.Request) {
 	siteID := chi.URLParam(r, "id")
 	keyID := chi.URLParam(r, "keyId")
-	n, err := storage.Delete(r.Context(), p.d.Writer, &domain.SiteKey{}, `Id = ? AND SiteId = ?`, keyID, siteID)
+	site, foundSite, err := p.loadEditableSite(r.Context(), siteID)
+	if err != nil {
+		fail(w, 500, err.Error(), domain.ErrInternal)
+		return
+	}
+	if !foundSite {
+		fail(w, 404, "站点不存在", domain.ErrNotFound)
+		return
+	}
+	n, err := storage.Delete(r.Context(), p.d.Writer, &domain.SiteKey{}, `LOWER(Id) = LOWER(?) AND LOWER(SiteId) = LOWER(?)`, keyID, site.Id)
 	if err != nil {
 		fail(w, 500, err.Error(), domain.ErrInternal)
 		return
@@ -676,14 +823,23 @@ func (p *Plugin) deleteSiteKey(w http.ResponseWriter, r *http.Request) {
 func (p *Plugin) toggleSiteKey(w http.ResponseWriter, r *http.Request) {
 	siteID := chi.URLParam(r, "id")
 	keyID := chi.URLParam(r, "keyId")
+	site, foundSite, err := p.loadEditableSite(r.Context(), siteID)
+	if err != nil {
+		fail(w, 500, err.Error(), domain.ErrInternal)
+		return
+	}
+	if !foundSite {
+		fail(w, 404, "站点不存在", domain.ErrNotFound)
+		return
+	}
 	var k domain.SiteKey
-	found, _ := storage.QueryFirst(r.Context(), p.d.Reader, &k, `Id = ? AND SiteId = ?`, keyID, siteID)
+	found, _ := storage.QueryFirst(r.Context(), p.d.Reader, &k, `LOWER(Id) = LOWER(?) AND LOWER(SiteId) = LOWER(?)`, keyID, site.Id)
 	if !found {
 		fail(w, 404, "密钥不存在", domain.ErrNotFound)
 		return
 	}
 	k.IsEnabled = !k.IsEnabled
-	if err := storage.Update(r.Context(), p.d.Writer, &k, `Id = ?`, keyID); err != nil {
+	if err := storage.Update(r.Context(), p.d.Writer, &k, `LOWER(Id) = LOWER(?)`, k.Id); err != nil {
 		fail(w, 500, err.Error(), domain.ErrInternal)
 		return
 	}
@@ -725,11 +881,15 @@ func (p *Plugin) quotaRefresh(w http.ResponseWriter, r *http.Request) {
 }
 
 func sortKeysByPriority(keys []domain.SiteKey) {
-	for i := 1; i < len(keys); i++ {
-		for j := i; j > 0 && keys[j].Priority < keys[j-1].Priority; j-- {
-			keys[j], keys[j-1] = keys[j-1], keys[j]
+	sort.SliceStable(keys, func(i, j int) bool {
+		if keys[i].Priority != keys[j].Priority {
+			return keys[i].Priority < keys[j].Priority
 		}
-	}
+		if !keys[i].CreatedAt.Time.Equal(keys[j].CreatedAt.Time) {
+			return keys[i].CreatedAt.Time.Before(keys[j].CreatedAt.Time)
+		}
+		return strings.ToLower(keys[i].Id) < strings.ToLower(keys[j].Id)
+	})
 }
 
 func deref(s *string) string {
@@ -752,7 +912,7 @@ func (p *Plugin) mountAccessKeys(r chi.Router) {
 
 func (p *Plugin) listAccessKeys(w http.ResponseWriter, r *http.Request) {
 	var keys []domain.ProxyAccessKey
-	if err := storage.QueryAll(r.Context(), p.d.Reader, &keys, `1=1`); err != nil {
+	if err := storage.QueryAll(r.Context(), p.d.Reader, &keys, `1=1 ORDER BY KeyName ASC`); err != nil {
 		fail(w, 500, err.Error(), domain.ErrInternal)
 		return
 	}
@@ -780,6 +940,27 @@ func parseRouteNames(jsonStr string) []string {
 	return arr
 }
 
+func normalizeAllowedRouteNames(names []string) string {
+	if len(names) == 0 {
+		return ""
+	}
+	seen := map[string]bool{}
+	clean := make([]string, 0, len(names))
+	for _, n := range names {
+		t := strings.TrimSpace(n)
+		if t == "" || seen[t] {
+			continue
+		}
+		seen[t] = true
+		clean = append(clean, t)
+	}
+	if len(clean) == 0 {
+		return ""
+	}
+	b, _ := json.Marshal(clean)
+	return string(b)
+}
+
 func (p *Plugin) createAccessKey(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		KeyName           string   `json:"keyName"`
@@ -792,19 +973,15 @@ func (p *Plugin) createAccessKey(w http.ResponseWriter, r *http.Request) {
 	plain := "sk-" + newGUID() + newGUID()[:8]
 	hash := metadata.AccessKeyHash(plain)
 	masked := plain[:7] + "***" + plain[len(plain)-4:]
-	routesJSON := ""
-	if len(in.AllowedRouteNames) > 0 {
-		b, _ := json.Marshal(in.AllowedRouteNames)
-		routesJSON = string(b)
-	}
-	k := &domain.ProxyAccessKey{Id: newGUID(), KeyName: in.KeyName, PlainKey: "",
+	routesJSON := normalizeAllowedRouteNames(in.AllowedRouteNames)
+	k := &domain.ProxyAccessKey{Id: newGUID(), KeyName: strings.TrimSpace(in.KeyName), PlainKey: "",
 		AccessKeyHash: hash, MaskedValue: masked, IsEnabled: true, AllowedRouteNames: routesJSON}
 	if err := storage.Insert(r.Context(), p.d.Writer, k); err != nil {
 		fail(w, 500, err.Error(), domain.ErrInternal)
 		return
 	}
 	p.changed()
-	ok(w, map[string]any{"plainKey": plain}, "密钥已创建（明文仅此一次展示）") // 对齐 .NET：仅 plainKey，keyId 从列表取
+	ok(w, map[string]any{"plainKey": plain, "keyId": k.Id, "keyName": k.KeyName, "isEnabled": k.IsEnabled}, "密钥已创建（明文仅此一次展示）")
 }
 
 // accessKeyPlain 明文不可恢复（启动迁移已清空 PlainKey；对齐 .NET 410 Gone）。
@@ -815,13 +992,13 @@ func (p *Plugin) accessKeyPlain(w http.ResponseWriter, r *http.Request) {
 func (p *Plugin) toggleAccessKey(w http.ResponseWriter, r *http.Request) {
 	keyID := chi.URLParam(r, "keyId")
 	var k domain.ProxyAccessKey
-	found, _ := storage.QueryFirst(r.Context(), p.d.Reader, &k, `Id = ?`, keyID)
+	found, _ := storage.QueryFirst(r.Context(), p.d.Reader, &k, `LOWER(Id) = LOWER(?)`, keyID)
 	if !found {
 		fail(w, 404, "密钥不存在", domain.ErrNotFound)
 		return
 	}
 	k.IsEnabled = !k.IsEnabled
-	if err := storage.Update(r.Context(), p.d.Writer, &k, `Id = ?`, keyID); err != nil {
+	if err := storage.Update(r.Context(), p.d.Writer, &k, `LOWER(Id) = LOWER(?)`, k.Id); err != nil {
 		fail(w, 500, err.Error(), domain.ErrInternal)
 		return
 	}
@@ -831,7 +1008,7 @@ func (p *Plugin) toggleAccessKey(w http.ResponseWriter, r *http.Request) {
 
 func (p *Plugin) deleteAccessKey(w http.ResponseWriter, r *http.Request) {
 	keyID := chi.URLParam(r, "keyId")
-	n, err := storage.Delete(r.Context(), p.d.Writer, &domain.ProxyAccessKey{}, `Id = ?`, keyID)
+	n, err := storage.Delete(r.Context(), p.d.Writer, &domain.ProxyAccessKey{}, `LOWER(Id) = LOWER(?)`, keyID)
 	if err != nil {
 		fail(w, 500, err.Error(), domain.ErrInternal)
 		return
@@ -853,18 +1030,13 @@ func (p *Plugin) updateAccessKeyRoutes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var k domain.ProxyAccessKey
-	found, _ := storage.QueryFirst(r.Context(), p.d.Reader, &k, `Id = ?`, keyID)
+	found, _ := storage.QueryFirst(r.Context(), p.d.Reader, &k, `LOWER(Id) = LOWER(?)`, keyID)
 	if !found {
 		fail(w, 404, "密钥不存在", domain.ErrNotFound)
 		return
 	}
-	routesJSON := ""
-	if len(in.AllowedRouteNames) > 0 {
-		b, _ := json.Marshal(in.AllowedRouteNames)
-		routesJSON = string(b)
-	}
-	k.AllowedRouteNames = routesJSON
-	if err := storage.Update(r.Context(), p.d.Writer, &k, `Id = ?`, keyID); err != nil {
+	k.AllowedRouteNames = normalizeAllowedRouteNames(in.AllowedRouteNames)
+	if err := storage.Update(r.Context(), p.d.Writer, &k, `LOWER(Id) = LOWER(?)`, k.Id); err != nil {
 		fail(w, 500, err.Error(), domain.ErrInternal)
 		return
 	}
@@ -880,37 +1052,89 @@ func (p *Plugin) mountSystem(r chi.Router) {
 	r.Post("/clear-usage-logs", p.clearUsageLogs)
 }
 
-func (p *Plugin) getSettings(w http.ResponseWriter, r *http.Request) {
+func (p *Plugin) ensureRuntimeSettings(ctx context.Context) (domain.SystemRuntimeSettings, error) {
 	var s domain.SystemRuntimeSettings
-	found, err := storage.QueryFirst(r.Context(), p.d.Reader, &s, `Id = 1`)
-	if err != nil || !found {
-		fail(w, 500, "运行时设置缺失", domain.ErrInternal)
-		return
+	found, err := storage.QueryFirst(ctx, p.d.Reader, &s, `Id = 1`)
+	if err != nil {
+		return s, err
+	}
+	if !found {
+		s = domain.SystemRuntimeSettings{
+			Id:                               1,
+			ProxyRequestTimeoutSeconds:       60,
+			ProxyStreamIdleTimeoutSeconds:    300,
+			ProxyRetryCount:                  1,
+			RateLimitRetryCount:              0,
+			DetectionRequestTimeoutSeconds:   60,
+			DetectionRetryCount:              0,
+			DetectionConcurrency:             1,
+			CircuitBreakerFailureThreshold:   5,
+			CircuitBreakerRecoveryMinutes:    2,
+			UsageLogRetentionDays:            7,
+			ConcurrencyQueueTimeoutSeconds:   120,
+			CodexInspectionIntervalSeconds:   1800,
+			CodexQuotaMaxCacheHours:          6,
+			CodexAutoDisableThresholdPercent: 95,
+		}
+		warn := "warn"
+		s.ResponsesUnknownItemPolicy = &warn
+		if ierr := storage.Insert(ctx, p.d.Writer, &s); ierr != nil {
+			return s, ierr
+		}
 	}
 	s.NormalizeDefaults()
+	return s, nil
+}
+
+func (p *Plugin) getSettings(w http.ResponseWriter, r *http.Request) {
+	s, err := p.ensureRuntimeSettings(r.Context())
+	if err != nil {
+		fail(w, 500, err.Error(), domain.ErrInternal)
+		return
+	}
 	ok(w, s, "")
 }
 
-// putSettings 更新（JSON 名 oauth* 映射 Codex* 列——domain 标签已对齐）。
+// putSettings 更新（先读取当前设置再叠加 JSON 字段，避免未传开关被重置为 false；对齐 .NET 钳制与 EMPTY_GUID→NULL）。
 func (p *Plugin) putSettings(w http.ResponseWriter, r *http.Request) {
-	var in domain.SystemRuntimeSettings
-	if !readBody(w, r, &in) {
+	cur, err := p.ensureRuntimeSettings(r.Context())
+	if err != nil {
+		fail(w, 500, err.Error(), domain.ErrInternal)
 		return
 	}
-	var cur domain.SystemRuntimeSettings
-	found, _ := storage.QueryFirst(r.Context(), p.d.Reader, &cur, `Id = 1`)
-	if !found {
-		fail(w, 404, "运行时设置缺失", domain.ErrNotFound)
+	in := cur
+	// 指针字段独立拷贝，避免 json.Unmarshal 原地覆盖 cur 的指针内容
+	var origPolicy *string
+	if cur.ResponsesUnknownItemPolicy != nil {
+		v := *cur.ResponsesUnknownItemPolicy
+		origPolicy = &v
+		cp := v
+		in.ResponsesUnknownItemPolicy = &cp
+	}
+	if cur.DefaultAiTargetMappingId != nil {
+		v := *cur.DefaultAiTargetMappingId
+		in.DefaultAiTargetMappingId = &v
+	}
+	if !readBody(w, r, &in) {
 		return
 	}
 	in.Id = 1
 	clampSettings(&in)
+	// 前端清空默认 AI 目标时会传 EMPTY_GUID（00000000-...），归一化为 NULL（对齐 .NET SystemRuntimeSettingsService）
+	if in.DefaultAiTargetMappingId != nil {
+		t := strings.TrimSpace(*in.DefaultAiTargetMappingId)
+		if t == "" || t == "00000000-0000-0000-0000-000000000000" {
+			in.DefaultAiTargetMappingId = nil
+		} else {
+			in.DefaultAiTargetMappingId = &t
+		}
+	}
 	// Responses 未知条目家族策略：仅接受白名单值 ("warn" / "reject")，其余（含 nil/空）保持现值。
 	if in.ResponsesUnknownItemPolicy != nil && (*in.ResponsesUnknownItemPolicy == "warn" || *in.ResponsesUnknownItemPolicy == "reject") {
 		v := *in.ResponsesUnknownItemPolicy
 		in.ResponsesUnknownItemPolicy = &v
 	} else {
-		in.ResponsesUnknownItemPolicy = cur.ResponsesUnknownItemPolicy
+		in.ResponsesUnknownItemPolicy = origPolicy
 	}
 	// 不可经 API 修改的字段保持原值
 	in.LastUsageLogPrunedAt = cur.LastUsageLogPrunedAt
@@ -933,7 +1157,7 @@ func (p *Plugin) putSettings(w http.ResponseWriter, r *http.Request) {
 	ok(w, nil, "已保存")
 }
 
-// clampSettings 数值钳制（对齐 .NET UpdateAsync 钳制范围）。
+// clampSettings 数值钳制（对齐 .NET SystemRuntimeSettingsService.UpdateAsync：允许 ProxyStreamIdleTimeoutSeconds=0 禁用空闲超时）。
 func clampSettings(s *domain.SystemRuntimeSettings) {
 	clampInt := func(v, lo, hi int) int {
 		if v < lo {
@@ -944,11 +1168,15 @@ func clampSettings(s *domain.SystemRuntimeSettings) {
 		}
 		return v
 	}
-	s.ProxyRequestTimeoutSeconds = clampInt(s.ProxyRequestTimeoutSeconds, 5, 600)
-	s.ProxyStreamIdleTimeoutSeconds = clampInt(s.ProxyStreamIdleTimeoutSeconds, 10, 3600)
+	if s.ProxyRequestTimeoutSeconds < 1 {
+		s.ProxyRequestTimeoutSeconds = 1
+	}
+	s.ProxyStreamIdleTimeoutSeconds = clampInt(s.ProxyStreamIdleTimeoutSeconds, 0, 86400)
 	s.ProxyRetryCount = clampInt(s.ProxyRetryCount, 0, 10)
-	s.RateLimitRetryCount = clampInt(s.RateLimitRetryCount, 0, 5)
-	s.DetectionRequestTimeoutSeconds = clampInt(s.DetectionRequestTimeoutSeconds, 5, 600)
+	s.RateLimitRetryCount = clampInt(s.RateLimitRetryCount, 0, 10)
+	if s.DetectionRequestTimeoutSeconds < 1 {
+		s.DetectionRequestTimeoutSeconds = 1
+	}
 	s.DetectionRetryCount = clampInt(s.DetectionRetryCount, 0, 5)
 	s.DetectionConcurrency = clampInt(s.DetectionConcurrency, 1, 32)
 	s.CircuitBreakerFailureThreshold = clampInt(s.CircuitBreakerFailureThreshold, 1, 100)
@@ -998,7 +1226,7 @@ func (p *Plugin) clearUsageLogs(w http.ResponseWriter, r *http.Request) {
 		}
 		if in.EndTime != "" {
 			if t, err := domain.ParseDbTime(in.EndTime); err == nil {
-				conds = append(conds, `RequestedAt <= ?`)
+				conds = append(conds, `RequestedAt < ?`)
 				args = append(args, t)
 			}
 		}
@@ -1010,6 +1238,10 @@ func (p *Plugin) clearUsageLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	n, _ := res.RowsAffected()
+	now := domain.NowDbTime()
+	_, _ = p.d.Writer.ExecContext(r.Context(),
+		`UPDATE SystemRuntimeSettings SET LastUsageLogPrunedAt = ?, LastUsageLogPrunedCount = ? WHERE Id = 1`,
+		now, n)
 	p.changed()
 	ok(w, map[string]any{"deletedCount": n}, "")
 }

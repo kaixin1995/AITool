@@ -311,7 +311,7 @@ func (s *PolicyStore) resolveSelection(ctx context.Context, conn sqlExecer, sele
 	}
 	var row ProxyProfileRow
 	err := conn.QueryRowContext(ctx,
-		"SELECT Id, [Key], Name, ProxyUrl, Revision, ProtectedUsername, ProtectedPassword, ConfigurationError, ProtectedLegacyConfiguration, Description, IsEnabled, SortOrder, CreatedAt, UpdatedAt FROM ProxyProfiles WHERE Id=?",
+		"SELECT Id, [Key], Name, ProxyUrl, Revision, ProtectedUsername, ProtectedPassword, ConfigurationError, ProtectedLegacyConfiguration, Description, IsEnabled, SortOrder, CreatedAt, UpdatedAt FROM ProxyProfiles WHERE Id=? COLLATE NOCASE",
 		derefStr(selection.ProxyProfileID)).Scan(
 		&row.ID, &row.Key, &row.Name, &row.ProxyURL, &row.Revision,
 		&row.ProtectedUsername, &row.ProtectedPassword, &row.ConfigurationError,
@@ -422,11 +422,12 @@ func (s *PolicyStore) GetLinkedSiteOwners(ctx context.Context, linkedSiteIDs []s
 	seen := map[string]bool{}
 	var ids []string
 	for _, id := range linkedSiteIDs {
-		if id == "" || id == "00000000-0000-0000-0000-000000000000" || seen[id] {
+		norm := strings.ToLower(strings.TrimSpace(id))
+		if norm == "" || norm == "00000000-0000-0000-0000-000000000000" || seen[norm] {
 			continue
 		}
-		seen[id] = true
-		ids = append(ids, id)
+		seen[norm] = true
+		ids = append(ids, norm)
 	}
 	if len(ids) == 0 {
 		return owners, nil
@@ -460,11 +461,12 @@ func (s *PolicyStore) GetLinkedSiteOwners(ctx context.Context, linkedSiteIDs []s
 					rows.Close()
 					return nil, err
 				}
-				if _, dup := owners[siteID]; dup {
+				siteKey := strings.ToLower(siteID)
+				if _, dup := owners[siteKey]; dup {
 					rows.Close()
 					return nil, policyErr("ambiguous_account_owner", "A linked site has more than one account owner.")
 				}
-				owners[siteID] = AccountIdentity{ProviderKey: provider, AccountID: accountID}
+				owners[siteKey] = AccountIdentity{ProviderKey: provider, AccountID: accountID}
 			}
 			if err := rows.Err(); err != nil {
 				rows.Close()

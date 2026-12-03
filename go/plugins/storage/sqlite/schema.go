@@ -480,10 +480,12 @@ var indexDDL = []string{
 	`CREATE UNIQUE INDEX IF NOT EXISTS UX_SiteModelMappings_SiteId_RemoteModelName ON "SiteModelMappings"("SiteId","RemoteModelName")`,
 }
 
-// startupMigrations 启动期幂等数据迁移（对齐 .NET InitializeDatabase 的数据清洗段）。
+// startupMigrations 启动期幂等数据迁移（对齐 .NET InitializeDatabase / AppDbContext 的数据清洗段）。
 var startupMigrations = []string{
 	// 网关校验只认 AccessKeyHash：清掉历史明文 PlainKey（不动 ID/哈希/权限）
 	`UPDATE ProxyAccessKeys SET PlainKey = '' WHERE PlainKey IS NOT NULL AND PlainKey <> ''`,
 	// 旧版明文 base64 refresh token 全部作废（新格式为 64 位大写 hex 摘要）
 	`DELETE FROM RefreshToken WHERE length(Token) <> 64 OR Token GLOB '*[^0-9A-F]*'`,
+	// 历史路由规则 TargetKind 归一化为 'Site'（对齐 .NET AppDbContext.cs）
+	`UPDATE ProxyRouteRules SET TargetKind = 'Site' WHERE TargetKind IS NULL OR trim(TargetKind) = ''`,
 }

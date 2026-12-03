@@ -291,14 +291,14 @@ func TestAdminSystemAndDashboard(t *testing.T) {
 	if code != 200 || !strings.Contains(string(body), `"proxyRequestTimeoutSeconds":60`) || !strings.Contains(string(body), `"responsesUnknownItemPolicy":"warn"`) {
 		t.Fatalf("settings 默认: %d %s", code, body)
 	}
-	// 更新 + 钳制（超界值收敛）+ ResponsesUnknownItemPolicy 切换与白名单约束
+	// 更新 + 钳制（对齐 .NET SystemRuntimeSettingsService：ProxyRequestTimeoutSeconds 仅钳下限 >=1，ProxyStreamIdleTimeoutSeconds 钳 [0, 86400]）+ ResponsesUnknownItemPolicy 白名单约束
 	code, _ = h.do(t, "PUT", "/api/admin/system/settings",
-		[]byte(`{"proxyRequestTimeoutSeconds":99999,"proxyRetryCount":2,"oauthFeaturesEnabled":true,"circuitBreakerFailureThreshold":8,"oauthAutoDisableThresholdPercent":90,"responsesUnknownItemPolicy":"reject"}`))
+		[]byte(`{"proxyRequestTimeoutSeconds":0,"proxyStreamIdleTimeoutSeconds":999999,"proxyRetryCount":2,"oauthFeaturesEnabled":true,"circuitBreakerFailureThreshold":8,"oauthAutoDisableThresholdPercent":90,"responsesUnknownItemPolicy":"reject"}`))
 	if code != 200 {
 		t.Fatalf("update: %d", code)
 	}
 	code, body = h.do(t, "GET", "/api/admin/system/settings", nil)
-	if !strings.Contains(string(body), `"proxyRequestTimeoutSeconds":600`) {
+	if !strings.Contains(string(body), `"proxyRequestTimeoutSeconds":1`) || !strings.Contains(string(body), `"proxyStreamIdleTimeoutSeconds":86400`) {
 		t.Fatalf("钳制未生效: %s", body)
 	}
 	if !strings.Contains(string(body), `"oauthFeaturesEnabled":true`) {
@@ -407,10 +407,10 @@ func TestAdminModelsRoutesCompat(t *testing.T) {
 	if code != 200 {
 		t.Fatal("toggle rule back")
 	}
-	// 唯一入口 main 被自引用排除 → 空
+	// 唯一入口 main 返回但标记不可自引用（对齐 .NET GetReferenceTargets）
 	code, body = h.do(t, "GET", "/api/admin/route-rules/reference-targets?parentEntryName=main", nil)
-	if !strings.Contains(string(body), `"data":[]`) {
-		t.Fatalf("reference targets 自排除: %s", body)
+	if !strings.Contains(string(body), `"entryName":"main"`) || !strings.Contains(string(body), `"canSelect":false`) || !strings.Contains(string(body), `"入口不能引用自身"`) {
+		t.Fatalf("reference targets 自引用标记: %s", body)
 	}
 	// 第二入口 entry-b（含 1 条规则）→ 出现在候选中
 	h.do(t, "POST", "/api/admin/route-rules/entries", []byte(`{"entryName":"entry-b"}`))

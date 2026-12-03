@@ -4,6 +4,7 @@
 package proxycore
 
 import (
+	"strings"
 	"sync"
 	"time"
 )
@@ -136,16 +137,17 @@ func (s *CircuitStore) restCore(key [16]byte, until time.Time, reason string, me
 	if !until.After(s.currentNow()) {
 		return
 	}
+	normSite := strings.ToLower(siteID)
 	s.restVersion++
-	if kind == RestQuota && siteID != "" {
-		s.quotaVersion[siteID] = s.restVersion
+	if kind == RestQuota && normSite != "" {
+		s.quotaVersion[normSite] = s.restVersion
 	}
 	rests, ok := s.rests[key]
 	if !ok {
 		rests = map[restOwner]restEntry{}
 		s.rests[key] = rests
 	}
-	owner := restOwner{kind, siteID}
+	owner := restOwner{kind, normSite}
 	prev, existed := rests[owner]
 	if !existed || until.After(prev.until) {
 		r := reason
@@ -201,13 +203,14 @@ type QuotaRestReleaseToken struct {
 func (s *CircuitStore) CaptureQuotaRestToken(siteID string) QuotaRestReleaseToken {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return QuotaRestReleaseToken{SiteID: siteID, Version: s.restVersion}
+	return QuotaRestReleaseToken{SiteID: strings.ToLower(siteID), Version: s.restVersion}
 }
 
 // TryRunQuotaRecovery 版本未被超越时执行恢复（回调由调用方注入）。
 func (s *CircuitStore) TryRunQuotaRecovery(token QuotaRestReleaseToken, recovery func()) bool {
+	normSite := strings.ToLower(token.SiteID)
 	s.mu.Lock()
-	if s.quotaVersion[token.SiteID] > token.Version {
+	if s.quotaVersion[normSite] > token.Version {
 		s.mu.Unlock()
 		return false
 	}
@@ -218,15 +221,16 @@ func (s *CircuitStore) TryRunQuotaRecovery(token QuotaRestReleaseToken, recovery
 
 // ClearQuotaRest 释放指定站点在 captured version 之前创建的配额 Rest（版本推进后作废）。
 func (s *CircuitStore) ClearQuotaRest(token QuotaRestReleaseToken) bool {
-	if token.SiteID == "" {
+	normSite := strings.ToLower(token.SiteID)
+	if normSite == "" {
 		return false
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.quotaVersion[token.SiteID] > token.Version {
+	if s.quotaVersion[normSite] > token.Version {
 		return false
 	}
-	owner := restOwner{kind: RestQuota, siteID: token.SiteID}
+	owner := restOwner{kind: RestQuota, siteID: normSite}
 	for k, rests := range s.rests {
 		if e, ok := rests[owner]; ok && e.version <= token.Version {
 			delete(rests, owner)

@@ -1083,12 +1083,10 @@ func extractAccessToken(r *http.Request) string {
 }
 
 func filterAvailableRoutes(routes []*metadata.RouteTarget, now time.Time) []*metadata.RouteTarget {
+	nowLocal := now.Local()
 	out := make([]*metadata.RouteTarget, 0, len(routes))
 	for _, rt := range routes {
-		if !isAvailabilityMatch(rt.AvailabilityMode, rt.TimeRangesJson, now) {
-			continue
-		}
-		if !isAvailabilityMatch(rt.ParentAvailabilityMode, rt.ParentTimeRangesJson, now) {
+		if !metadata.IsTargetAvailable(nowLocal, rt) {
 			continue
 		}
 		out = append(out, rt)
@@ -1097,52 +1095,10 @@ func filterAvailableRoutes(routes []*metadata.RouteTarget, now time.Time) []*met
 }
 
 func isAvailabilityMatch(mode, timeRangesJSON string, now time.Time) bool {
-	m := strings.ToLower(strings.TrimSpace(mode))
-	switch m {
-	case "", "always":
-		return true
-	case "disabled", "off":
-		return false
-	default:
-		if strings.TrimSpace(timeRangesJSON) == "" || strings.TrimSpace(timeRangesJSON) == "[]" {
-			return true
-		}
-		var ranges []struct {
-			Start    string `json:"start"`
-			End      string `json:"end"`
-			Days     []int  `json:"days"`
-			Weekdays []int  `json:"weekdays"`
-		}
-		if json.Unmarshal([]byte(timeRangesJSON), &ranges) != nil || len(ranges) == 0 {
-			return true
-		}
-		curMin := now.Hour()*60 + now.Minute()
-		weekday := int(now.Weekday())
-		for _, rg := range ranges {
-			days := rg.Days
-			if len(days) == 0 {
-				days = rg.Weekdays
-			}
-			if len(days) > 0 && !containsInt(days, weekday) {
-				continue
-			}
-			s, ok1 := parseHHMM(rg.Start)
-			e, ok2 := parseHHMM(rg.End)
-			if !ok1 || !ok2 {
-				continue
-			}
-			if s <= e {
-				if curMin >= s && curMin <= e {
-					return true
-				}
-			} else {
-				if curMin >= s || curMin <= e {
-					return true
-				}
-			}
-		}
-		return false
-	}
+	return metadata.IsTargetAvailable(now.Local(), &metadata.RouteTarget{
+		AvailabilityMode: mode,
+		TimeRangesJson:   timeRangesJSON,
+	})
 }
 
 func parseHHMM(s string) (int, bool) {

@@ -678,7 +678,7 @@ func (a *AdminAPI) fetchModels(w http.ResponseWriter, r *http.Request) {
 	itemsByID := map[string]domain.ModelLibraryItem{}
 	if hasSite {
 		var mappings []domain.SiteModelMapping
-		_ = storage.QueryAll(r.Context(), a.d.Reader, &mappings, `SiteId = ?`, acc.LinkedSiteId)
+		_ = storage.QueryAll(r.Context(), a.d.Reader, &mappings, `LOWER(SiteId) = LOWER(?)`, acc.LinkedSiteId)
 		for _, m := range mappings {
 			k := strings.ToLower(m.RemoteModelName)
 			if _, exists := mappingsByName[k]; !exists {

@@ -175,11 +175,23 @@ func (t *DbTime) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
-// ScanNullableDbTime 可空时间列辅助：NULL → nil。
+// ScanNullableDbTime 可空时间列辅助：NULL 或空白字符串 → nil。
 func ScanNullableDbTime(dest **DbTime, src any) error {
 	if src == nil {
 		*dest = nil
 		return nil
+	}
+	switch v := src.(type) {
+	case string:
+		if strings.TrimSpace(v) == "" {
+			*dest = nil
+			return nil
+		}
+	case []byte:
+		if strings.TrimSpace(string(v)) == "" {
+			*dest = nil
+			return nil
+		}
 	}
 	var d DbTime
 	if err := d.Scan(src); err != nil {

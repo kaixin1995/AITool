@@ -291,7 +291,15 @@ func (p *Plugin) catalogImportSelected(w http.ResponseWriter, r *http.Request) {
 	importedCount := 0
 	nowText := domain.FormatDbTime(time.Now().UTC())
 	for _, siteID := range siteOrder {
-		existingMappings, err := loadSiteMappingsTx(ctx, tx, siteID)
+		canonicalSiteID := siteID
+		var dbSiteID string
+		if err := tx.QueryRowContext(ctx, `SELECT Id FROM Sites WHERE Id = ? COLLATE NOCASE`, siteID).Scan(&dbSiteID); err == nil && dbSiteID != "" {
+			canonicalSiteID = dbSiteID
+		} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			mvcbind.WriteInternalError(w)
+			return
+		}
+		existingMappings, err := loadSiteMappingsTx(ctx, tx, canonicalSiteID)
 		if err != nil {
 			mvcbind.WriteInternalError(w)
 			return
@@ -326,20 +334,20 @@ func (p *Plugin) catalogImportSelected(w http.ResponseWriter, r *http.Request) {
 					if _, err := tx.ExecContext(ctx, `
 						INSERT INTO SiteModelMappings (Id, SiteId, ModelLibraryItemId, RemoteModelName, LastStatus, MaxConcurrency, IsEnabled, ClientEmulation)
 						VALUES (?, ?, ?, ?, 'imported', 0, 1, 'None')`,
-						newMapID, siteID, modelID, item.RemoteModelName); err != nil {
+						newMapID, canonicalSiteID, modelID, item.RemoteModelName); err != nil {
 						mvcbind.WriteInternalError(w)
 						return
 					}
 					existingMappings = append(existingMappings, catalogMappingRow{
 						ID:                 newMapID,
-						SiteID:             siteID,
+						SiteID:             canonicalSiteID,
 						ModelLibraryItemID: modelID,
 						RemoteModelName:    item.RemoteModelName,
 						IsEnabled:          true,
 					})
 				} else {
 					if _, err := tx.ExecContext(ctx, `
-						UPDATE SiteModelMappings SET ModelLibraryItemId = ?, IsEnabled = 1, LastStatus = 'updated' WHERE Id = ?`,
+						UPDATE SiteModelMappings SET ModelLibraryItemId = ?, IsEnabled = 1, LastStatus = 'updated' WHERE Id = ? COLLATE NOCASE`,
 						modelID, existing.ID); err != nil {
 						mvcbind.WriteInternalError(w)
 						return
@@ -350,7 +358,7 @@ func (p *Plugin) catalogImportSelected(w http.ResponseWriter, r *http.Request) {
 				importedCount++
 			} else if existing != nil {
 				if _, err := tx.ExecContext(ctx, `
-					UPDATE SiteModelMappings SET IsEnabled = 0, LastStatus = 'disabled' WHERE Id = ?`,
+					UPDATE SiteModelMappings SET IsEnabled = 0, LastStatus = 'disabled' WHERE Id = ? COLLATE NOCASE`,
 					existing.ID); err != nil {
 					mvcbind.WriteInternalError(w)
 					return
@@ -515,7 +523,7 @@ func (p *Plugin) resolveActiveCredential(ctx context.Context, siteID, fallbackKe
 	err := p.d.Reader.QueryRowContext(ctx, `
 		SELECT KeyValue, EgressProxyUrl
 		FROM SiteKeys
-		WHERE SiteId = ? AND IsEnabled = 1
+		WHERE SiteId = ? COLLATE NOCASE AND IsEnabled = 1
 		ORDER BY Priority ASC, CreatedAt ASC
 		LIMIT 1`, siteID).Scan(&keyVal, &proxyURL)
 	if err != nil {
@@ -544,7 +552,7 @@ func (p *Plugin) correlateRemoteModels(ctx context.Context, siteID string, remot
 	idsMap := map[string]struct{}{}
 	for _, m := range mappings {
 		if m.ModelLibraryItemID != "" && m.ModelLibraryItemID != "00000000-0000-0000-0000-000000000000" {
-			idsMap[m.ModelLibraryItemID] = struct{}{}
+			idsMap[strings.ToLower(m.ModelLibraryItemID)] = struct{}{}
 		}
 	}
 	modelByID, modelByName, err := loadCorrelatedModelItems(ctx, p.d.Reader, namesMap, idsMap)
@@ -564,7 +572,7 @@ func (p *Plugin) correlateRemoteModels(ctx context.Context, siteID string, remot
 		var modelItemName string
 		var foundItem bool
 		if mapping != nil {
-			modelItemName, foundItem = modelByID[mapping.ModelLibraryItemID]
+			modelItemName, foundItem = modelByID[strings.ToLower(mapping.ModelLibraryItemID)]
 		} else {
 			modelItemName, foundItem = modelByName[remoteName]
 		}
@@ -608,7 +616,7 @@ func loadSiteRow(ctx context.Context, reader *sql.DB, siteID string) (*domain.Si
 	err := reader.QueryRowContext(ctx, `
 		SELECT Id, Name, BaseUrl, EndpointPathMode, ApiKey, EgressProxyUrl
 		FROM Sites
-		WHERE Id = ?`, siteID).Scan(&s.Id, &s.Name, &s.BaseUrl, &s.EndpointPathMode, &s.ApiKey, &proxyURL)
+		WHERE Id = ? COLLATE NOCASE`, siteID).Scan(&s.Id, &s.Name, &s.BaseUrl, &s.EndpointPathMode, &s.ApiKey, &proxyURL)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -629,7 +637,7 @@ func loadSiteMappingsTx(ctx context.Context, q queryContexter, siteID string) ([
 	rows, err := q.QueryContext(ctx, `
 		SELECT Id, SiteId, ModelLibraryItemId, RemoteModelName, IsEnabled
 		FROM SiteModelMappings
-		WHERE SiteId = ?`, siteID)
+		WHERE SiteId = ? COLLATE NOCASE`, siteID)
 	if err != nil {
 		return nil, err
 	}
@@ -664,9 +672,9 @@ func loadCorrelatedModelItems(ctx context.Context, reader *sql.DB, names, ids ma
 	}
 	if len(ids) > 0 {
 		ph := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
-		clauses = append(clauses, "Id IN ("+ph+")")
+		clauses = append(clauses, "LOWER(Id) IN ("+ph+")")
 		for id := range ids {
-			args = append(args, id)
+			args = append(args, strings.ToLower(id))
 		}
 	}
 	rows, err := reader.QueryContext(ctx, `SELECT Id, ModelName FROM ModelLibraryItems WHERE `+strings.Join(clauses, " OR "), args...)
@@ -679,7 +687,7 @@ func loadCorrelatedModelItems(ctx context.Context, reader *sql.DB, names, ids ma
 		if err := rows.Scan(&id, &name); err != nil {
 			return nil, nil, err
 		}
-		byID[id] = name
+		byID[strings.ToLower(id)] = name
 		byName[name] = name
 	}
 	return byID, byName, rows.Err()

@@ -245,7 +245,7 @@ const periodColumns = `Id, AccountId, SiteId, WindowId, Label, DurationSeconds, 
 // loadOpenPeriod 该账号+窗口最新一条未结束的周期（对齐 .NET Where EndAt==null OrderBy LastObservedAt desc First）。
 func loadOpenPeriod(ctx context.Context, db *sql.DB, accountID, windowID string) (*domain.CodexQuotaPeriod, error) {
 	row := db.QueryRowContext(ctx, `SELECT `+periodColumns+`
-		FROM CodexQuotaPeriods WHERE AccountId=? AND WindowId=? AND EndAt IS NULL ORDER BY LastObservedAt DESC LIMIT 1`,
+		FROM CodexQuotaPeriods WHERE AccountId=? COLLATE NOCASE AND WindowId=? AND EndAt IS NULL ORDER BY LastObservedAt DESC LIMIT 1`,
 		accountID, windowID)
 	p, err := scanPeriod(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -256,7 +256,7 @@ func loadOpenPeriod(ctx context.Context, db *sql.DB, accountID, windowID string)
 
 // ListPeriods 某账号全部周期（按窗口、起始时间升序；windowID 为空 = 全部窗口）。
 func ListPeriods(ctx context.Context, db *sql.DB, accountID, windowID string) ([]*domain.CodexQuotaPeriod, error) {
-	q := `SELECT ` + periodColumns + ` FROM CodexQuotaPeriods WHERE AccountId=?`
+	q := `SELECT ` + periodColumns + ` FROM CodexQuotaPeriods WHERE AccountId=? COLLATE NOCASE`
 	args := []any{accountID}
 	if windowID != "" {
 		q += ` AND WindowId=?`
@@ -281,7 +281,7 @@ func ListPeriods(ctx context.Context, db *sql.DB, accountID, windowID string) ([
 
 // listRecentPeriods 最近观测的周期（管理端点：按 LastObservedAt 降序取前 limit 条）。
 func listRecentPeriods(ctx context.Context, db *sql.DB, accountID string, limit int) ([]*domain.CodexQuotaPeriod, error) {
-	rows, err := db.QueryContext(ctx, `SELECT `+periodColumns+` FROM CodexQuotaPeriods WHERE AccountId=? ORDER BY LastObservedAt DESC LIMIT ?`,
+	rows, err := db.QueryContext(ctx, `SELECT `+periodColumns+` FROM CodexQuotaPeriods WHERE AccountId=? COLLATE NOCASE ORDER BY LastObservedAt DESC LIMIT ?`,
 		accountID, limit)
 	if err != nil {
 		return nil, err
@@ -326,7 +326,7 @@ func updatePeriod(ctx context.Context, db *sql.DB, p *domain.CodexQuotaPeriod) e
 	_, err := db.ExecContext(ctx, `UPDATE CodexQuotaPeriods SET AccountId=?, SiteId=?, WindowId=?, Label=?, DurationSeconds=?, StartAt=?, ResetAt=?, EndAt=?,
 		BoundaryUncertain=?, FirstObservedAt=?, LastObservedAt=?, UsedPercent=?,
 		InputTokens=?, CachedTokens=?, OutputTokens=?, RequestCount=?, SuccessCount=?, LastUsageAt=?, UnknownCount=?,
-		EstimatedCostUsd=?, UnpricedCount=?, ModelsJson=?, AggregatedAt=? WHERE Id=?`,
+		EstimatedCostUsd=?, UnpricedCount=?, ModelsJson=?, AggregatedAt=? WHERE Id=? COLLATE NOCASE`,
 		p.AccountId, p.SiteId, p.WindowId, p.Label, p.DurationSeconds, timeArgDb(p.StartAt), timeArgDb(p.ResetAt), timeArgPtrDb(p.EndAt),
 		boolToInt(p.BoundaryUncertain), timeArgDb(p.FirstObservedAt), timeArgDb(p.LastObservedAt), floatArg(p.UsedPercent),
 		p.InputTokens, p.CachedTokens, p.OutputTokens, p.RequestCount, p.SuccessCount, timeArgPtrDb(p.LastUsageAt), p.UnknownCount,
@@ -366,8 +366,8 @@ func aggregatePeriod(ctx context.Context, db *sql.DB, p *domain.CodexQuotaPeriod
 	} else if p.ResetAt.Before(now) {
 		end = p.ResetAt.Time
 	}
-	rows, err := db.QueryContext(ctx, `SELECT AttemptedModel, RequestedAt, InputTokens, CachedTokens, OutputTokens, TotalTokens, Status
-		FROM ProxyUsageLogs WHERE TargetSiteId=? AND RequestedAt>=? AND RequestedAt<?`, p.SiteId, timeArgDb(p.StartAt), domain.FormatDbTime(end))
+	rows, err := db.QueryContext(ctx, `SELECT COALESCE(AttemptedModel, ''), RequestedAt, COALESCE(InputTokens, 0), COALESCE(CachedTokens, 0), COALESCE(OutputTokens, 0), COALESCE(TotalTokens, 0), COALESCE(Status, '')
+		FROM ProxyUsageLogs WHERE TargetSiteId=? COLLATE NOCASE AND RequestedAt>=? AND RequestedAt<?`, p.SiteId, timeArgDb(p.StartAt), domain.FormatDbTime(end))
 	if err != nil {
 		return err
 	}

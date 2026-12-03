@@ -7,9 +7,12 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"time"
 
+	"github.com/google/uuid"
 	_ "modernc.org/sqlite" // 纯 Go SQLite 驱动（零 CGO）
 
+	"github.com/kaixin1995/AITool/go/internal/domain"
 	"github.com/kaixin1995/AITool/go/pkg/pluginsdk"
 )
 
@@ -116,6 +119,10 @@ func (b *Backend) InitializeDatabase(ctx context.Context) error {
 			return fmt.Errorf("sqlite: 启动迁移失败: %w\nSQL: %s", err, mig)
 		}
 	}
+	// 4.5) 补全历史纯规则入口到 ProxyRouteEntries（对齐 .NET AppDbContext.cs，使引用目标与管理端一致可见）
+	if err := b.backfillRouteEntries(ctx); err != nil {
+		return err
+	}
 	// 5) SystemRuntimeSettings 单行种子（Id=1；仅空表插入）
 	if _, err := b.writer.ExecContext(ctx, `INSERT INTO SystemRuntimeSettings (
  Id, ProxyRequestTimeoutSeconds, ProxyStreamIdleTimeoutSeconds, ProxyRetryCount, RateLimitRetryCount,
@@ -143,9 +150,9 @@ WHERE NOT EXISTS (SELECT 1 FROM SystemRuntimeSettings WHERE Id = 1)`); err != ni
 // 用 datetime() 可解析性判定：正常值与带 offset 的历史格式保留，仅清掉确实无法解析的行；置 NULL 无副作用
 // （只影响巡检排序优先级，下一轮额度查询会重新写入）。失败只告警，不阻断启动。
 func (b *Backend) sanitizeAccountQuotaTimestamps(ctx context.Context) {
-	for _, table := range []string{"GoogleAccounts", "CodexAccounts", "KimiAccounts"} {
+	for _, table := range []string{"GoogleAccounts", "CodexAccounts", "KimiAccounts", "XaiAccounts", "DeviceOAuthAccounts"} {
 		res, err := b.writer.ExecContext(ctx, "UPDATE "+table+" SET LastQuotaCheckedAt = NULL "+
-			"WHERE LastQuotaCheckedAt IS NOT NULL AND LastQuotaCheckedAt != '' AND datetime(LastQuotaCheckedAt) IS NULL")
+			"WHERE LastQuotaCheckedAt IS NOT NULL AND (trim(LastQuotaCheckedAt) = '' OR datetime(LastQuotaCheckedAt) IS NULL)")
 		if err != nil {
 			if b.logger != nil {
 				b.logger.Warn("清理 LastQuotaCheckedAt 脏值失败", "table", table, "error", err)
@@ -156,6 +163,43 @@ func (b *Backend) sanitizeAccountQuotaTimestamps(ctx context.Context) {
 			b.logger.Warn("已清理无效的 LastQuotaCheckedAt 值", "count", n, "table", table)
 		}
 	}
+}
+
+// backfillRouteEntries 为 ProxyRouteRules 中存在但 ProxyRouteEntries 缺失的历史入口补建主记录。
+func (b *Backend) backfillRouteEntries(ctx context.Context) error {
+	rows, err := b.reader.QueryContext(ctx, `
+		SELECT DISTINCT r.ExternalModelName
+		FROM ProxyRouteRules r
+		WHERE trim(COALESCE(r.ExternalModelName, '')) <> ''
+		  AND NOT EXISTS (SELECT 1 FROM ProxyRouteEntries e WHERE e.EntryName = r.ExternalModelName)`)
+	if err != nil {
+		return fmt.Errorf("sqlite: 扫描缺失路由入口失败: %w", err)
+	}
+	var missing []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			rows.Close()
+			return err
+		}
+		missing = append(missing, name)
+	}
+	rows.Close()
+	if len(missing) == 0 {
+		return nil
+	}
+	nowText := domain.FormatDbTime(time.Now())
+	for _, name := range missing {
+		if _, err := b.writer.ExecContext(ctx,
+			`INSERT OR IGNORE INTO ProxyRouteEntries (Id, EntryName, IsDisabled, CreatedAt) VALUES (?, ?, 0, ?)`,
+			uuid.NewString(), name, nowText); err != nil {
+			return fmt.Errorf("sqlite: 补建路由入口 %q 失败: %w", name, err)
+		}
+	}
+	if b.logger != nil {
+		b.logger.Info("已补建缺失的路由入口记录", "count", len(missing))
+	}
+	return nil
 }
 
 // ensureColumns 老库增量补列：对每张表做 pragma_table_info 差集 ALTER ADD COLUMN。

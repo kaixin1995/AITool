@@ -287,18 +287,34 @@ func (p *Plugin) deleteRouteEntry(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusConflict, "该入口被其他路由引用，需确认后删除", "entry_referenced")
 		return
 	}
+	tx, err := p.d.Writer.BeginTx(ctx, nil)
+	if err != nil {
+		fail(w, 500, err.Error(), domain.ErrInternal)
+		return
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
 	if hasEntry {
-		if _, err := storage.Delete(ctx, p.d.Writer, &domain.ProxyRouteEntry{}, `EntryName = ?`, name); err != nil {
+		if _, err := storage.Delete(ctx, tx, &domain.ProxyRouteEntry{}, `EntryName = ?`, name); err != nil {
 			fail(w, 500, err.Error(), domain.ErrInternal)
 			return
 		}
 	}
 	if len(ownRules) > 0 {
-		if _, err := storage.Delete(ctx, p.d.Writer, &domain.ProxyRouteRule{}, `ExternalModelName = ?`, name); err != nil {
+		if _, err := storage.Delete(ctx, tx, &domain.ProxyRouteRule{}, `ExternalModelName = ?`, name); err != nil {
 			fail(w, 500, err.Error(), domain.ErrInternal)
 			return
 		}
 	}
+	if err := tx.Commit(); err != nil {
+		fail(w, 500, err.Error(), domain.ErrInternal)
+		return
+	}
+	committed = true
 	p.changed()
 	ok(w, nil, "已删除")
 }
@@ -574,11 +590,40 @@ func (p *Plugin) saveRouteRules(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusConflict, "号池托管入口不能手工修改", "pool_managed_entry")
 		return
 	}
+	oldHasRef := false
 	oldRefByTarget := map[string]string{}
 	for _, old := range allRules {
-		if old.ExternalModelName == entryName && isRouteEntryRef(old) && old.TargetRouteEntryId != nil {
-			oldRefByTarget[strings.ToLower(*old.TargetRouteEntryId)] = deref(old.TargetRouteEntryName)
+		if old.ExternalModelName == entryName && isRouteEntryRef(old) {
+			oldHasRef = true
+			if old.TargetRouteEntryId != nil {
+				oldRefByTarget[strings.ToLower(*old.TargetRouteEntryId)] = deref(old.TargetRouteEntryName)
+			}
 		}
+	}
+	newHasRef := false
+	for _, ri := range in.Rules {
+		k := normalizeRuleTargetKind(ri.TargetKind)
+		if k != "Site" && k != "RouteEntry" {
+			fail(w, 400, "未知目标类型", domain.ErrValidation)
+			return
+		}
+		if k == "RouteEntry" {
+			newHasRef = true
+		}
+	}
+	if !in.SupportsRouteReferences && (oldHasRef || newHasRef) {
+		fail(w, http.StatusConflict, "客户端不支持入口引用，请升级后重试", "route_references_unsupported")
+		return
+	}
+
+	var allSites []domain.Site
+	if err := storage.QueryAll(ctx, p.d.Reader, &allSites, `1=1`); err != nil {
+		fail(w, 500, err.Error(), domain.ErrInternal)
+		return
+	}
+	siteExists := make(map[string]bool, len(allSites))
+	for _, s := range allSites {
+		siteExists[strings.ToLower(s.Id)] = true
 	}
 
 	parentEntry := domain.ProxyRouteEntry{
@@ -629,9 +674,15 @@ func (p *Plugin) saveRouteRules(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 			}
-		} else if strings.TrimSpace(ri.SiteId) == "" || strings.TrimSpace(ri.SiteModelName) == "" {
-			fail(w, 400, "站点规则缺少 siteId/siteModelName", domain.ErrValidation)
-			return
+		} else {
+			if strings.TrimSpace(ri.SiteId) == "" || strings.TrimSpace(ri.SiteModelName) == "" {
+				fail(w, 400, "站点规则缺少 siteId/siteModelName", domain.ErrValidation)
+				return
+			}
+			if !siteExists[strings.ToLower(strings.TrimSpace(ri.SiteId))] {
+				fail(w, 400, "站点规则包含无效站点", domain.ErrValidation)
+				return
+			}
 		}
 	}
 
@@ -732,27 +783,45 @@ type routeRuleInput struct {
 	TimeRangesJson       string  `json:"timeRangesJson"`
 }
 
-// toggleRouteRule / deleteRouteRule 单规则操作。
+// toggleRouteRule / deleteRouteRule 单规则操作（拦截号池托管入口）。
 func (p *Plugin) toggleRouteRule(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
 	ruleID := chi.URLParam(r, "ruleId")
 	var rule domain.ProxyRouteRule
-	found, _ := storage.QueryFirst(r.Context(), p.d.Reader, &rule, `LOWER(Id) = LOWER(?)`, ruleID)
+	found, _ := storage.QueryFirst(ctx, p.d.Reader, &rule, `LOWER(Id) = LOWER(?)`, ruleID)
 	if !found {
 		fail(w, 404, "规则不存在", domain.ErrNotFound)
 		return
 	}
+	var parent domain.ProxyRouteEntry
+	if hasParent, _ := storage.QueryFirst(ctx, p.d.Reader, &parent, `EntryName = ?`, rule.ExternalModelName); hasParent && parent.ManagedByPoolId != nil {
+		fail(w, http.StatusConflict, "号池托管入口不能手工修改", "pool_managed_entry")
+		return
+	}
 	rule.IsEnabled = !rule.IsEnabled
-	if err := storage.Update(r.Context(), p.d.Writer, &rule, `LOWER(Id) = LOWER(?)`, rule.Id); err != nil {
+	if err := storage.Update(ctx, p.d.Writer, &rule, `LOWER(Id) = LOWER(?)`, rule.Id); err != nil {
 		fail(w, 500, err.Error(), domain.ErrInternal)
 		return
 	}
 	p.changed()
-	ok(w, nil, "")
+	ok(w, map[string]any{"isEnabled": rule.IsEnabled}, "")
 }
 
 func (p *Plugin) deleteRouteRule(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
 	ruleID := chi.URLParam(r, "ruleId")
-	n, err := storage.Delete(r.Context(), p.d.Writer, &domain.ProxyRouteRule{}, `LOWER(Id) = LOWER(?)`, ruleID)
+	var rule domain.ProxyRouteRule
+	found, _ := storage.QueryFirst(ctx, p.d.Reader, &rule, `LOWER(Id) = LOWER(?)`, ruleID)
+	if !found {
+		fail(w, 404, "规则不存在", domain.ErrNotFound)
+		return
+	}
+	var parent domain.ProxyRouteEntry
+	if hasParent, _ := storage.QueryFirst(ctx, p.d.Reader, &parent, `EntryName = ?`, rule.ExternalModelName); hasParent && parent.ManagedByPoolId != nil {
+		fail(w, http.StatusConflict, "号池托管入口不能手工修改", "pool_managed_entry")
+		return
+	}
+	n, err := storage.Delete(ctx, p.d.Writer, &domain.ProxyRouteRule{}, `LOWER(Id) = LOWER(?)`, rule.Id)
 	if err != nil {
 		fail(w, 500, err.Error(), domain.ErrInternal)
 		return
@@ -765,7 +834,7 @@ func (p *Plugin) deleteRouteRule(w http.ResponseWriter, r *http.Request) {
 	ok(w, nil, "")
 }
 
-// savePoolQueue 号池托管入口队列编辑（乐观并发：expected* 与当前不符 → 409）。
+// savePoolQueue 号池托管入口队列编辑（校验入口归属与完整集合 + 乐观并发：expected* 与当前不符 → 409 + 事务写）。
 func (p *Plugin) savePoolQueue(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		EntryId string `json:"entryId"`
@@ -782,28 +851,58 @@ func (p *Plugin) savePoolQueue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	type stale struct {
-		RuleId string
+	if strings.TrimSpace(in.EntryId) == "" {
+		fail(w, 400, "entryId 必填", domain.ErrValidation)
+		return
 	}
-	var staleList []stale
-	loaded := make([]domain.ProxyRouteRule, 0, len(in.Rules))
-	for _, q := range in.Rules {
-		var rule domain.ProxyRouteRule
-		found, _ := storage.QueryFirst(ctx, p.d.Reader, &rule, `LOWER(Id) = LOWER(?)`, q.RuleId)
-		if !found || rule.Priority != q.ExpectedPriority || rule.ModelPriority != q.ExpectedModelPriority ||
-			rule.InstancePriority != q.ExpectedInstancePriority || rule.IsEnabled != q.ExpectedIsEnabled {
-			staleList = append(staleList, stale{RuleId: q.RuleId})
-			continue
-		}
-		loaded = append(loaded, rule)
+	var entry domain.ProxyRouteEntry
+	foundEntry, _ := storage.QueryFirst(ctx, p.d.Reader, &entry, `LOWER(Id) = LOWER(?)`, strings.TrimSpace(in.EntryId))
+	if !foundEntry {
+		fail(w, 404, "入口不存在", domain.ErrNotFound)
+		return
 	}
-	if len(staleList) > 0 {
+	if entry.ManagedByPoolId == nil {
+		fail(w, http.StatusConflict, "非号池托管入口不支持队列保存", "not_pool_managed_entry")
+		return
+	}
+	var existing []domain.ProxyRouteRule
+	if err := storage.QueryAll(ctx, p.d.Reader, &existing, `ExternalModelName = ?`, entry.EntryName); err != nil {
+		fail(w, 500, err.Error(), domain.ErrInternal)
+		return
+	}
+	existingByID := make(map[string]domain.ProxyRouteRule, len(existing))
+	for _, er := range existing {
+		existingByID[strings.ToLower(er.Id)] = er
+	}
+	if len(in.Rules) != len(existing) {
 		fail(w, http.StatusConflict, "队列已被其他操作修改，请刷新后重试", "queue_conflict")
 		return
 	}
+	seen := make(map[string]bool, len(in.Rules))
+	loaded := make([]domain.ProxyRouteRule, 0, len(in.Rules))
+	for _, q := range in.Rules {
+		key := strings.ToLower(strings.TrimSpace(q.RuleId))
+		if key == "" || seen[key] {
+			fail(w, http.StatusConflict, "队列已被其他操作修改，请刷新后重试", "queue_conflict")
+			return
+		}
+		seen[key] = true
+		rule, okRule := existingByID[key]
+		if !okRule || rule.Priority != q.ExpectedPriority || rule.ModelPriority != q.ExpectedModelPriority ||
+			rule.InstancePriority != q.ExpectedInstancePriority || rule.IsEnabled != q.ExpectedIsEnabled {
+			fail(w, http.StatusConflict, "队列已被其他操作修改，请刷新后重试", "queue_conflict")
+			return
+		}
+		loaded = append(loaded, rule)
+	}
+	tx, err := p.d.Writer.BeginTx(ctx, nil)
+	if err != nil {
+		fail(w, 500, err.Error(), domain.ErrInternal)
+		return
+	}
+	defer func() { _ = tx.Rollback() }()
 	modelOrder := map[string]int{}
 	instanceCounts := map[string]int{}
-	// 重排队：按提交顺序写 Priority / ModelPriority / InstancePriority / IsEnabled
 	for i, q := range in.Rules {
 		um := loaded[i].UpstreamModelName
 		mp, okM := modelOrder[um]
@@ -813,12 +912,16 @@ func (p *Plugin) savePoolQueue(w http.ResponseWriter, r *http.Request) {
 		}
 		ip := instanceCounts[um]
 		instanceCounts[um] = ip + 1
-		if _, err := p.d.Writer.ExecContext(ctx,
+		if _, err := tx.ExecContext(ctx,
 			`UPDATE ProxyRouteRules SET Priority = ?, ModelPriority = ?, InstancePriority = ?, IsEnabled = ? WHERE LOWER(Id) = LOWER(?)`,
 			i, mp, ip, q.IsEnabled, loaded[i].Id); err != nil {
 			fail(w, 500, err.Error(), domain.ErrInternal)
 			return
 		}
+	}
+	if err := tx.Commit(); err != nil {
+		fail(w, 500, err.Error(), domain.ErrInternal)
+		return
 	}
 	p.changed()
 	ok(w, map[string]any{"message": "已保存"}, "已保存")
@@ -889,7 +992,7 @@ func (p *Plugin) routeReferenceTargets(w http.ResponseWriter, r *http.Request) {
 
 func (p *Plugin) listCompatProfiles(w http.ResponseWriter, r *http.Request) {
 	var profiles []domain.CompatibilityProfile
-	if err := storage.QueryAll(r.Context(), p.d.Reader, &profiles, `1=1`); err != nil {
+	if err := storage.QueryAll(r.Context(), p.d.Reader, &profiles, `1=1 ORDER BY Name ASC`); err != nil {
 		fail(w, 500, err.Error(), domain.ErrInternal)
 		return
 	}
@@ -936,12 +1039,12 @@ func (p *Plugin) createCompatProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p.changed()
-	ok(w, nil, "已创建")
+	ok(w, map[string]any{"id": pf.Id}, "已创建")
 }
 
 func (p *Plugin) getCompatProfile(w http.ResponseWriter, r *http.Request) {
 	var pf domain.CompatibilityProfile
-	found, err := storage.QueryFirst(r.Context(), p.d.Reader, &pf, `Id = ?`, chi.URLParam(r, "id"))
+	found, err := storage.QueryFirst(r.Context(), p.d.Reader, &pf, `LOWER(Id) = LOWER(?)`, chi.URLParam(r, "id"))
 	if err != nil {
 		fail(w, 500, err.Error(), domain.ErrInternal)
 		return
@@ -960,64 +1063,68 @@ func (p *Plugin) updateCompatProfile(w http.ResponseWriter, r *http.Request) {
 	if !readBody(w, r, &in) {
 		return
 	}
+	if strings.TrimSpace(in.Name) == "" {
+		fail(w, 400, "name 必填", domain.ErrValidation)
+		return
+	}
 	var pf domain.CompatibilityProfile
-	found, _ := storage.QueryFirst(r.Context(), p.d.Reader, &pf, `Id = ?`, id)
+	found, _ := storage.QueryFirst(r.Context(), p.d.Reader, &pf, `LOWER(Id) = LOWER(?)`, id)
 	if !found {
 		fail(w, 404, "规则集不存在", domain.ErrNotFound)
 		return
 	}
 	pf.Name = strings.TrimSpace(in.Name)
 	pf.Description = in.Description
-	if strings.TrimSpace(in.RulesJson) != "" {
-		pf.RulesJson = in.RulesJson
-	}
+	pf.RulesJson = orDefault(strings.TrimSpace(in.RulesJson), "[]")
 	pf.IsEnabled = in.IsEnabled
 	pf.UpdatedAt = domain.NowDbTime()
-	if err := storage.Update(r.Context(), p.d.Writer, &pf, `Id = ?`, id); err != nil {
+	if err := storage.Update(r.Context(), p.d.Writer, &pf, `LOWER(Id) = LOWER(?)`, pf.Id); err != nil {
 		fail(w, 500, err.Error(), domain.ErrInternal)
 		return
 	}
 	p.changed()
-	ok(w, nil, "已保存")
+	ok(w, map[string]any{"id": pf.Id}, "已保存")
 }
 
 func (p *Plugin) toggleCompatProfile(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	var pf domain.CompatibilityProfile
-	found, _ := storage.QueryFirst(r.Context(), p.d.Reader, &pf, `Id = ?`, id)
+	found, _ := storage.QueryFirst(r.Context(), p.d.Reader, &pf, `LOWER(Id) = LOWER(?)`, id)
 	if !found {
 		fail(w, 404, "规则集不存在", domain.ErrNotFound)
 		return
 	}
 	pf.IsEnabled = !pf.IsEnabled
 	pf.UpdatedAt = domain.NowDbTime()
-	if err := storage.Update(r.Context(), p.d.Writer, &pf, `Id = ?`, id); err != nil {
+	if err := storage.Update(r.Context(), p.d.Writer, &pf, `LOWER(Id) = LOWER(?)`, pf.Id); err != nil {
 		fail(w, 500, err.Error(), domain.ErrInternal)
 		return
 	}
 	p.changed()
-	ok(w, nil, "")
+	ok(w, map[string]any{"id": pf.Id, "isEnabled": pf.IsEnabled}, "")
 }
 
 func (p *Plugin) deleteCompatProfile(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
 	id := chi.URLParam(r, "id")
-	// 引用检查：模型库绑定
-	var bound []domain.ModelLibraryItem
-	if err := storage.QueryAll(r.Context(), p.d.Reader, &bound, `CompatibilityProfileId = ?`, id); err != nil {
-		fail(w, 500, err.Error(), domain.ErrInternal)
-		return
-	}
-	if len(bound) > 0 {
-		fail(w, http.StatusConflict, "规则集被模型绑定，请先解绑", "profile_in_use")
-		return
-	}
-	n, err := storage.Delete(r.Context(), p.d.Writer, &domain.CompatibilityProfile{}, `Id = ?`, id)
+	var pf domain.CompatibilityProfile
+	found, err := storage.QueryFirst(ctx, p.d.Reader, &pf, `LOWER(Id) = LOWER(?)`, id)
 	if err != nil {
 		fail(w, 500, err.Error(), domain.ErrInternal)
 		return
 	}
-	if n == 0 {
+	if !found {
 		fail(w, 404, "规则集不存在", domain.ErrNotFound)
+		return
+	}
+	// 对齐 .NET CompatibilityProfilesApiController.Delete：允许删除已绑定规则集，并同步解绑模型库引用
+	if _, err := p.d.Writer.ExecContext(ctx,
+		`UPDATE ModelLibraryItems SET CompatibilityProfileId = NULL WHERE LOWER(CompatibilityProfileId) = LOWER(?)`, pf.Id); err != nil {
+		fail(w, 500, err.Error(), domain.ErrInternal)
+		return
+	}
+	if _, err := storage.Delete(ctx, p.d.Writer, &domain.CompatibilityProfile{}, `LOWER(Id) = LOWER(?)`, pf.Id); err != nil {
+		fail(w, 500, err.Error(), domain.ErrInternal)
 		return
 	}
 	p.changed()

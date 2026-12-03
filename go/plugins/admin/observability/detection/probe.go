@@ -94,9 +94,9 @@ func (s *ProbeService) ProbeMapping(ctx context.Context, mappingID, source strin
 		return ProbeResultItem{MappingID: mappingID, Status: "fail", Error: &msg}
 	}
 	var site domain.Site
-	foundSite, _ := storage.QueryFirst(ctx, s.Reader, &site, "Id = ?", mapping.SiteId)
+	foundSite, _ := storage.QueryFirst(ctx, s.Reader, &site, "LOWER(Id) = LOWER(?)", mapping.SiteId)
 	var model domain.ModelLibraryItem
-	foundModel, _ := storage.QueryFirst(ctx, s.Reader, &model, "Id = ?", mapping.ModelLibraryItemId)
+	foundModel, _ := storage.QueryFirst(ctx, s.Reader, &model, "LOWER(Id) = LOWER(?)", mapping.ModelLibraryItemId)
 	if !foundSite || !foundModel {
 		msg := "站点或模型不存在"
 		return ProbeResultItem{MappingID: mapping.Id, SiteName: site.Name, RemoteModelName: mapping.RemoteModelName, Status: "fail", Error: &msg}
@@ -207,7 +207,7 @@ func (s *ProbeService) ProbeMapping(ctx context.Context, mappingID, source strin
 
 func (s *ProbeService) buildCandidate(ctx context.Context, site domain.Site, model domain.ModelLibraryItem, mapping domain.SiteModelMapping, proto string) (*metadata.RouteTarget, string, string) {
 	var keys []domain.SiteKey
-	_ = storage.QueryAll(ctx, s.Reader, &keys, "SiteId = ? AND IsEnabled = 1 ORDER BY Priority ASC, CreatedAt ASC, Id ASC", site.Id)
+	_ = storage.QueryAll(ctx, s.Reader, &keys, "LOWER(SiteId) = LOWER(?) AND IsEnabled = 1 ORDER BY Priority ASC, CreatedAt ASC, Id ASC", site.Id)
 	apiKey := site.ApiKey
 	siteKeyID := ""
 	egProxy := derefStr(site.EgressProxyUrl)

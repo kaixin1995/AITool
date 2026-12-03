@@ -152,7 +152,7 @@ func (s *TaskScheduler) Tick(ctx context.Context) error {
 // ExecuteTask 同步执行单个检测任务并写回 DetectionTaskExecutions（目标优先级：映射 > 模型 > 全部）。
 func (s *TaskScheduler) ExecuteTask(ctx context.Context, taskID string) error {
 	var task domain.DetectionTask
-	found, err := storage.QueryFirst(ctx, s.Reader, &task, "Id = ?", taskID)
+	found, err := storage.QueryFirst(ctx, s.Reader, &task, "LOWER(Id) = LOWER(?)", taskID)
 	if err != nil || !found || !task.IsEnabled {
 		return err
 	}
@@ -169,9 +169,9 @@ func (s *TaskScheduler) ExecuteTask(ctx context.Context, taskID string) error {
 	var mappings []domain.SiteModelMapping
 	switch {
 	case task.SiteModelMappingId != nil && strings.TrimSpace(*task.SiteModelMappingId) != "":
-		err = storage.QueryAll(ctx, s.Reader, &mappings, "Id = ?", *task.SiteModelMappingId)
+		err = storage.QueryAll(ctx, s.Reader, &mappings, "LOWER(Id) = LOWER(?)", *task.SiteModelMappingId)
 	case task.ModelLibraryItemId != nil && strings.TrimSpace(*task.ModelLibraryItemId) != "":
-		err = storage.QueryAll(ctx, s.Reader, &mappings, "ModelLibraryItemId = ?", *task.ModelLibraryItemId)
+		err = storage.QueryAll(ctx, s.Reader, &mappings, "LOWER(ModelLibraryItemId) = LOWER(?)", *task.ModelLibraryItemId)
 	default:
 		err = storage.QueryAll(ctx, s.Reader, &mappings, "1=1")
 	}

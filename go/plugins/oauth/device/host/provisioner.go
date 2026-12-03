@@ -506,7 +506,7 @@ func (p *Provisioner) Delete(ctx context.Context, accountID string) (bool, error
 				return false, err
 			}
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM DeviceOAuthAccounts WHERE Id=?`, accountID); err != nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM DeviceOAuthAccounts WHERE Id=? COLLATE NOCASE`, acc.Id); err != nil {
 			return false, err
 		}
 		return true, nil
@@ -853,13 +853,13 @@ func ptrOrNil[T any](v *T, ok bool) *T {
 
 func loadAccount(ctx context.Context, q storage.DBTX, id string) (*domain.DeviceOAuthAccount, error) {
 	var acc domain.DeviceOAuthAccount
-	found, err := storage.QueryFirst(ctx, q, &acc, `Id = ?`, id)
+	found, err := storage.QueryFirst(ctx, q, &acc, `LOWER(Id) = LOWER(?)`, id)
 	return ptrOrNil(&acc, found), err
 }
 
 func loadSite(ctx context.Context, q storage.DBTX, id string) (*domain.Site, error) {
 	var s domain.Site
-	found, err := storage.QueryFirst(ctx, q, &s, `Id = ?`, id)
+	found, err := storage.QueryFirst(ctx, q, &s, `LOWER(Id) = LOWER(?)`, id)
 	return ptrOrNil(&s, found), err
 }
 

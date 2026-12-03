@@ -234,6 +234,9 @@ func scanInto(rows *sql.Rows, dest reflect.Value, m *typeMeta) error {
 
 func nullSafeTarget(fv reflect.Value) any {
 	if fv.Kind() == reflect.Ptr {
+		if fv.Type().Elem().Implements(scannerPtrElemType) || reflect.PointerTo(fv.Type().Elem()).Implements(scannerType) {
+			return &nullSafePtrScanner{dst: fv}
+		}
 		return fv.Addr().Interface()
 	}
 	addr := fv.Addr().Interface()
@@ -256,6 +259,46 @@ func nullSafeTarget(fv reflect.Value) any {
 	}
 }
 
+var (
+	scannerType        = reflect.TypeOf((*sql.Scanner)(nil)).Elem()
+	scannerPtrElemType = scannerType
+)
+
+// nullSafePtrScanner 兼容可空 Scanner 指针列（如 *domain.DbTime）：NULL 或空白字符串统一置 nil，
+// 防止老库脏空串导致扫描整表失败。
+type nullSafePtrScanner struct {
+	dst reflect.Value
+}
+
+func (n *nullSafePtrScanner) Scan(src any) error {
+	if src == nil {
+		n.dst.SetZero()
+		return nil
+	}
+	switch v := src.(type) {
+	case string:
+		if strings.TrimSpace(v) == "" {
+			n.dst.SetZero()
+			return nil
+		}
+	case []byte:
+		if strings.TrimSpace(string(v)) == "" {
+			n.dst.SetZero()
+			return nil
+		}
+	}
+	elem := reflect.New(n.dst.Type().Elem())
+	sc, ok := elem.Interface().(sql.Scanner)
+	if !ok {
+		return fmt.Errorf("storage: %s 未实现 sql.Scanner", n.dst.Type())
+	}
+	if err := sc.Scan(src); err != nil {
+		return err
+	}
+	n.dst.Set(elem)
+	return nil
+}
+
 type nullSafeScanner struct {
 	inner sql.Scanner
 	dst   reflect.Value
@@ -265,6 +308,18 @@ func (n *nullSafeScanner) Scan(src any) error {
 	if src == nil {
 		n.dst.SetZero()
 		return nil
+	}
+	switch v := src.(type) {
+	case string:
+		if strings.TrimSpace(v) == "" {
+			n.dst.SetZero()
+			return nil
+		}
+	case []byte:
+		if strings.TrimSpace(string(v)) == "" {
+			n.dst.SetZero()
+			return nil
+		}
 	}
 	return n.inner.Scan(src)
 }

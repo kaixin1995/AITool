@@ -112,7 +112,7 @@ func (s *PruneScheduler) SeedFromDB(ctx context.Context) {
 	if err := s.Service.Reader.QueryRowContext(ctx, `SELECT LastUsageLogPrunedAt FROM SystemRuntimeSettings WHERE Id=1`).Scan(&raw); err != nil || !raw.Valid {
 		return
 	}
-	if dt, err := domain.ParseDbTime(raw.String); err == nil {
+	if dt, err := domain.ParseDbStoredText(raw.String); err == nil {
 		today := s.nowLocal().Format("2006-01-02")
 		if dt.Time.Local().Format("2006-01-02") == today {
 			s.mu.Lock()

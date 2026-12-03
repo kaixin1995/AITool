@@ -228,7 +228,7 @@ func (p *Provisioner) provisionCore(ctx context.Context, input ProvisionInput, o
 		site.ClientEmulation = "Kimi"
 		site.IsEnabled = account.IsEnabled
 		if _, err := tx.ExecContext(ctx, `UPDATE KimiAccounts SET AccessToken=?, RefreshToken=?, TokenType=?, Scope=?, TokenExpiresAt=?, LastRefreshAt=?,
-			Email=?, UserId=?, DeviceId=?, DisplayName=?, IsEnabled=?, RequiresReauth=?, DisabledByFeatureToggle=?, ManuallyDisabled=?, IsDeleted=?, UpdatedAt=? WHERE Id=?`,
+			Email=?, UserId=?, DeviceId=?, DisplayName=?, IsEnabled=?, RequiresReauth=?, DisabledByFeatureToggle=?, ManuallyDisabled=?, IsDeleted=?, UpdatedAt=? WHERE Id=? COLLATE NOCASE`,
 			textArg(account.AccessToken), textArg(account.RefreshToken), textArg(account.TokenType), textArg(account.Scope),
 			timeArg(account.TokenExpiresAt), timeArg(account.LastRefreshAt), textArg(account.Email), textArg(account.UserId),
 			textArg(account.DeviceId), account.DisplayName, boolToInt(account.IsEnabled), boolToInt(account.RequiresReauth),
@@ -236,7 +236,7 @@ func (p *Provisioner) provisionCore(ctx context.Context, input ProvisionInput, o
 			domain.FormatDbTime(account.UpdatedAt.Time), account.Id); err != nil {
 			return nil, err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE Sites SET ApiKey=?, Name=?, ExtraHeadersJson=?, ClientEmulation=?, IsEnabled=? WHERE Id=?`,
+		if _, err := tx.ExecContext(ctx, `UPDATE Sites SET ApiKey=?, Name=?, ExtraHeadersJson=?, ClientEmulation=?, IsEnabled=? WHERE Id=? COLLATE NOCASE`,
 			site.ApiKey, site.Name, site.ExtraHeaders, site.ClientEmulation, boolToInt(site.IsEnabled), site.Id); err != nil {
 			return nil, err
 		}
@@ -336,14 +336,14 @@ func (p *Provisioner) Toggle(ctx context.Context, accountID string, enabled bool
 	account.ManuallyDisabled = !enabled
 	account.IsEnabled = enabled && !account.RequiresReauth && !account.DisabledByFeatureToggle && !account.IsDeleted
 	account.UpdatedAt = domain.NewDbTime(now)
-	if _, err := tx.ExecContext(ctx, `UPDATE KimiAccounts SET IsEnabled=?, ManuallyDisabled=?, UpdatedAt=? WHERE Id=?`,
+	if _, err := tx.ExecContext(ctx, `UPDATE KimiAccounts SET IsEnabled=?, ManuallyDisabled=?, UpdatedAt=? WHERE Id=? COLLATE NOCASE`,
 		boolToInt(account.IsEnabled), boolToInt(account.ManuallyDisabled), domain.FormatDbTime(now), account.Id); err != nil {
 		return err
 	}
 	if site, err := loadSiteT(ctx, tx, account.LinkedSiteId); err != nil {
 		return err
 	} else if site != nil {
-		if _, err := tx.ExecContext(ctx, `UPDATE Sites SET IsEnabled=? WHERE Id=?`, boolToInt(account.IsEnabled), site.Id); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE Sites SET IsEnabled=? WHERE Id=? COLLATE NOCASE`, boolToInt(account.IsEnabled), site.Id); err != nil {
 			return err
 		}
 	}
@@ -387,14 +387,14 @@ func (p *Provisioner) Update(ctx context.Context, accountID, displayName string,
 			_ = tx.Rollback()
 		}
 	}()
-	if _, err := tx.ExecContext(ctx, `UPDATE KimiAccounts SET DisplayName=?, UpdatedAt=? WHERE Id=?`,
+	if _, err := tx.ExecContext(ctx, `UPDATE KimiAccounts SET DisplayName=?, UpdatedAt=? WHERE Id=? COLLATE NOCASE`,
 		account.DisplayName, domain.FormatDbTime(now), account.Id); err != nil {
 		return nil, err
 	}
 	if site, err := loadSiteT(ctx, tx, account.LinkedSiteId); err != nil {
 		return nil, err
 	} else if site != nil {
-		if _, err := tx.ExecContext(ctx, `UPDATE Sites SET Name=? WHERE Id=?`, account.DisplayName, site.Id); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE Sites SET Name=? WHERE Id=? COLLATE NOCASE`, account.DisplayName, site.Id); err != nil {
 			return nil, err
 		}
 	}
@@ -429,7 +429,7 @@ func (p *Provisioner) Delete(ctx context.Context, accountID string) (bool, error
 				return false, err
 			}
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM KimiAccounts WHERE Id=?`, accountID); err != nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM KimiAccounts WHERE Id=? COLLATE NOCASE`, accountID); err != nil {
 			return false, err
 		}
 		return true, nil
@@ -500,14 +500,14 @@ func (p *Provisioner) SyncRemoteModels(ctx context.Context, linkedSiteID string,
 		}
 		if mapping, ok := existingByUpstream[strings.ToLower(upstream)]; ok {
 			// 旧版本曾把上游规范 ID 直接当模型库名，这里把映射改挂到公开名条目上。
-			if mapping.modelLibraryItemID != item.id {
+			if !strings.EqualFold(mapping.modelLibraryItemID, item.id) {
 				orphanItemIDs = append(orphanItemIDs, mapping.modelLibraryItemID)
 				mapping.modelLibraryItemID = item.id
 			}
 			if mapping.isEnabled != m.Selected {
 				mapping.isEnabled = m.Selected
 			}
-			if _, err := tx.ExecContext(ctx, `UPDATE SiteModelMappings SET ModelLibraryItemId=?, IsEnabled=? WHERE Id=?`,
+			if _, err := tx.ExecContext(ctx, `UPDATE SiteModelMappings SET ModelLibraryItemId=?, IsEnabled=? WHERE Id=? COLLATE NOCASE`,
 				mapping.modelLibraryItemID, boolToInt(mapping.isEnabled), mapping.id); err != nil {
 				return err
 			}
@@ -561,7 +561,7 @@ func resolvePublicModelItem(ctx context.Context, tx *sql.Tx, publicName, upstrea
 					legacy.displayName = displayName
 				}
 			}
-			if _, err := tx.ExecContext(ctx, `UPDATE ModelLibraryItems SET ModelName=?, DisplayName=? WHERE Id=?`,
+			if _, err := tx.ExecContext(ctx, `UPDATE ModelLibraryItems SET ModelName=?, DisplayName=? WHERE Id=? COLLATE NOCASE`,
 				legacy.modelName, legacy.displayName, legacy.id); err != nil {
 				return nil, err
 			}
@@ -585,11 +585,11 @@ func resolvePublicModelItem(ctx context.Context, tx *sql.Tx, publicName, upstrea
 func cleanupOrphanModelItems(ctx context.Context, tx *sql.Tx, itemIDs []string) error {
 	for _, id := range itemIDs {
 		var refs int
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM SiteModelMappings WHERE ModelLibraryItemId=?`, id).Scan(&refs); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM SiteModelMappings WHERE ModelLibraryItemId=? COLLATE NOCASE`, id).Scan(&refs); err != nil {
 			return err
 		}
 		if refs == 0 {
-			if _, err := tx.ExecContext(ctx, `DELETE FROM ModelLibraryItems WHERE Id=?`, id); err != nil {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM ModelLibraryItems WHERE Id=? COLLATE NOCASE`, id); err != nil {
 				return err
 			}
 		}

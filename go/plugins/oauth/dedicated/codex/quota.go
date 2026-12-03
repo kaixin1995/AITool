@@ -193,7 +193,7 @@ func (s *QuotaService) cached(key string) *QuotaInfo {
 func (s *QuotaService) persist(ctx context.Context, account *domain.CodexAccount, info *QuotaInfo) {
 	checkedAt := s.now()
 	if _, err := s.Writer.ExecContext(ctx,
-		"UPDATE CodexAccounts SET LastQuotaRawJson=?, LastQuotaCheckedAt=? WHERE Id=?",
+		"UPDATE CodexAccounts SET LastQuotaRawJson=?, LastQuotaCheckedAt=? WHERE Id=? COLLATE NOCASE",
 		info.RawJSON, domain.FormatDbTime(checkedAt), account.Id); err != nil {
 		s.warn("Persist codex quota result failed for account", "accountId", account.Id, "error", err)
 		return
@@ -424,7 +424,7 @@ func (s *QuotaService) SetEnabled(ctx context.Context, account *domain.CodexAcco
 		disabledByFeature = 1
 	}
 	if _, err := s.Writer.ExecContext(ctx,
-		"UPDATE CodexAccounts SET IsEnabled=?, DisabledByFeatureToggle=? WHERE Id=?",
+		"UPDATE CodexAccounts SET IsEnabled=?, DisabledByFeatureToggle=? WHERE Id=? COLLATE NOCASE",
 		boolToInt(enabled), disabledByFeature, account.Id); err != nil {
 		s.warn("SetEnabled failed", "accountId", account.Id, "error", err)
 		return
@@ -439,7 +439,7 @@ func (s *QuotaService) setLinkedSiteEnabled(ctx context.Context, linkedSiteID st
 		return
 	}
 	if _, err := s.Writer.ExecContext(ctx,
-		"UPDATE Sites SET IsEnabled=? WHERE Id=? AND IsEnabled<>?", boolToInt(enabled), linkedSiteID, boolToInt(enabled)); err != nil {
+		"UPDATE Sites SET IsEnabled=? WHERE Id=? COLLATE NOCASE AND IsEnabled<>?", boolToInt(enabled), linkedSiteID, boolToInt(enabled)); err != nil {
 		s.warn("Set linked site enabled failed", "siteId", linkedSiteID, "error", err)
 	}
 }
@@ -474,7 +474,7 @@ func (s *QuotaService) ApplyFeatureToggle(ctx context.Context, enabled bool) err
 			}
 			// 需重登账号：仅清除特性禁用标记（开关开启时），不启用。
 			if _, err := s.Writer.ExecContext(ctx, `UPDATE CodexAccounts SET DisabledByFeatureToggle=0
-				WHERE Id=? AND RequiresReauth=1 AND DisabledByFeatureToggle=1
+				WHERE Id=? COLLATE NOCASE AND RequiresReauth=1 AND DisabledByFeatureToggle=1
 				  AND (SELECT CodexFeaturesEnabled FROM SystemRuntimeSettings WHERE Id=1)=1`, a.id); err != nil {
 				s.warn("Clear feature flag failed", "accountId", a.id, "error", err)
 			}
@@ -485,7 +485,7 @@ func (s *QuotaService) ApplyFeatureToggle(ctx context.Context, enabled bool) err
 			disabledByFeature = 1
 		}
 		if _, err := s.Writer.ExecContext(ctx,
-			"UPDATE CodexAccounts SET IsEnabled=0, DisabledByFeatureToggle=? WHERE Id=?", disabledByFeature, a.id); err != nil {
+			"UPDATE CodexAccounts SET IsEnabled=0, DisabledByFeatureToggle=? WHERE Id=? COLLATE NOCASE", disabledByFeature, a.id); err != nil {
 			s.warn("Feature disable failed", "accountId", a.id, "error", err)
 			continue
 		}

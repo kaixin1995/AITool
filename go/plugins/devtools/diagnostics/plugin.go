@@ -333,7 +333,7 @@ func (a *AdminAPI) resolveTestTarget(ctx context.Context, req AutoDiagnoseLoopRe
 	}
 	if hasNonZeroGUID(req.TargetSiteID) && a.d.Reader != nil {
 		var site domain.Site
-		if found, err := storage.QueryFirst(ctx, a.d.Reader, &site, `Id = ?`, req.TargetSiteID); err == nil && found && strings.TrimSpace(site.BaseUrl) != "" {
+		if found, err := storage.QueryFirst(ctx, a.d.Reader, &site, `LOWER(Id) = LOWER(?)`, req.TargetSiteID); err == nil && found && strings.TrimSpace(site.BaseUrl) != "" {
 			proto := req.TargetProtocol
 			if proto == "" {
 				proto = metadata.ResolveSiteProtocolType(site.SupportsOpenAi, site.SupportsAnthropic, site.SupportsResponses, site.ProtocolType)

@@ -39,7 +39,7 @@ func (c *Cache) GetDeveloperDebugModels(ctx context.Context) ([]DeveloperDebugMo
 	}
 	grouped := make(map[string]*agg)
 	for _, r := range rules {
-		site, ok := sites[r.SiteId]
+		site, ok := sites[strings.ToLower(r.SiteId)]
 		if !ok {
 			continue
 		}

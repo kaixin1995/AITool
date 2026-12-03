@@ -137,10 +137,11 @@ func (p *Plugin) handleModels(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var models []domain.ModelLibraryItem
-	_ = p.d.Cache.IterateEnabledModels(r.Context(), func(m domain.ModelLibraryItem) {
-		models = append(models, m)
-	})
+	models, err := p.d.Cache.GetEnabledRouteModels(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error(), "internal_error")
+		return
+	}
 	if isAnthropicModelsRequest(r) {
 		items := make([]map[string]any, 0, len(models))
 		for _, m := range models {
@@ -155,7 +156,7 @@ func (p *Plugin) handleModels(w http.ResponseWriter, r *http.Request) {
 				"id":           m.ModelName,
 				"type":         "model",
 				"display_name": display,
-				"created_at":   m.CreatedAt.Time.UTC().Format("2006-01-02T15:04:05Z"),
+				"created_at":   m.CreatedAt.UTC().Format("2006-01-02T15:04:05Z"),
 			})
 		}
 		var firstID, lastID *string
@@ -180,7 +181,7 @@ func (p *Plugin) handleModels(w http.ResponseWriter, r *http.Request) {
 		items = append(items, map[string]any{
 			"id":       m.ModelName,
 			"object":   "model",
-			"created":  m.CreatedAt.Time.Unix(),
+			"created":  m.CreatedAt.Unix(),
 			"owned_by": "aitool",
 		})
 	}
@@ -330,7 +331,7 @@ func (p *Plugin) process(w http.ResponseWriter, r *http.Request, embeddings bool
 	}
 	// 白名单过滤
 	allowed := parseAllowed(env.AccessKey.AllowedRouteNames)
-	if len(allowed) > 0 && !allowed[gen.Model] {
+	if len(allowed) > 0 && !allowed[strings.ToLower(gen.Model)] {
 		writeError(w, http.StatusForbidden, "无权访问该模型", "route_forbidden")
 		return
 	}

@@ -174,16 +174,16 @@ func (r *CredentialRefresher) Disable(ctx context.Context, linkedSiteID, reason 
 		return false
 	}
 	// Recheck under the canonical lock: the account must still be the site's only account and still hold the sent token.
-	if account == nil || !strings.EqualFold(account.Id, candidates[0].Id) || account.LinkedSiteId != candidates[0].LinkedSiteId ||
+	if account == nil || !strings.EqualFold(account.Id, candidates[0].Id) || !strings.EqualFold(account.LinkedSiteId, candidates[0].LinkedSiteId) ||
 		(staleAccessToken != nil && deref(account.AccessToken) != *staleAccessToken) {
 		return false
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE GoogleAccounts SET IsEnabled=0, DisabledByUpstream=1 WHERE Id=?`, account.Id); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE GoogleAccounts SET IsEnabled=0, DisabledByUpstream=1 WHERE Id=? COLLATE NOCASE`, account.Id); err != nil {
 		r.warn("Unable to auto-disable Google account for linked site", "siteId", linkedSiteID, "error", err)
 		return false
 	}
 	if site, _ := loadSite(ctx, tx, account.LinkedSiteId); site != nil && site.IsEnabled {
-		if _, err := tx.ExecContext(ctx, `UPDATE Sites SET IsEnabled=0 WHERE Id=?`, site.Id); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE Sites SET IsEnabled=0 WHERE Id=? COLLATE NOCASE`, site.Id); err != nil {
 			r.warn("Unable to auto-disable Google account for linked site", "siteId", linkedSiteID, "error", err)
 			return false
 		}

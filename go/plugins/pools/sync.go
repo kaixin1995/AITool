@@ -168,10 +168,10 @@ func (s *SyncService) UpdateModels(ctx context.Context, poolID string, exposedMo
 		if err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE AccountPools SET ExposedModelsJson=? WHERE Id=?`, exposedModelsJSON, pool.Id); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE AccountPools SET ExposedModelsJson=? WHERE Id=? COLLATE NOCASE`, exposedModelsJSON, pool.Id); err != nil {
 			return err
 		}
-		res, err = s.syncPoolCore(ctx, tx, poolID)
+		res, err = s.syncPoolCore(ctx, tx, pool.Id)
 		return err
 	})
 	return res, err
@@ -180,11 +180,12 @@ func (s *SyncService) UpdateModels(ctx context.Context, poolID string, exposedMo
 // ClaimLegacyEntry 管理员确认后认领旧入口及其同模型直连规则。
 func (s *SyncService) ClaimLegacyEntry(ctx context.Context, poolID, entryID string, observedRuleIDs, claimRuleIDs []string) error {
 	return s.mutate(ctx, poolID, func(tx *sql.Tx) error {
-		if _, err := findPool(ctx, tx, poolID); err != nil {
+		pool, err := findPool(ctx, tx, poolID)
+		if err != nil {
 			return err
 		}
 		var entry domain.ProxyRouteEntry
-		found, err := storage.QueryFirst(ctx, tx, &entry, `Id = ?`, entryID)
+		found, err := storage.QueryFirst(ctx, tx, &entry, `Id = ? COLLATE NOCASE`, entryID)
 		if err != nil {
 			return err
 		}
@@ -228,14 +229,14 @@ func (s *SyncService) ClaimLegacyEntry(ctx context.Context, poolID, entryID stri
 				return RejectedError{"入口下有其他托管规则，不能认领"}
 			}
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE ProxyRouteEntries SET ManagedByPoolId=? WHERE Id=?`, poolID, entry.Id); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE ProxyRouteEntries SET ManagedByPoolId=? WHERE Id=? COLLATE NOCASE`, pool.Id, entry.Id); err != nil {
 			return err
 		}
 		for k := range selSet {
 			r := ruleSet[k]
 			if _, err := tx.ExecContext(ctx,
-				`UPDATE ProxyRouteRules SET ManagedByPoolId=?, ManagedPoolMemberSiteId=? WHERE Id=?`,
-				poolID, r.SiteId, r.Id,
+				`UPDATE ProxyRouteRules SET ManagedByPoolId=?, ManagedPoolMemberSiteId=? WHERE Id=? COLLATE NOCASE`,
+				pool.Id, r.SiteId, r.Id,
 			); err != nil {
 				return err
 			}
@@ -273,20 +274,21 @@ func (s *SyncService) SyncAll(ctx context.Context) ([]SyncResult, error) {
 // DeletePool 删除号池及该池生成的托管规则；仍含其余规则的入口释放回手工入口。
 func (s *SyncService) DeletePool(ctx context.Context, poolID string) error {
 	return s.mutate(ctx, poolID, func(tx *sql.Tx) error {
-		if _, err := findPool(ctx, tx, poolID); err != nil {
+		pool, err := findPool(ctx, tx, poolID)
+		if err != nil {
 			return err
 		}
 		var ownedEntries []domain.ProxyRouteEntry
-		if err := storage.QueryAll(ctx, tx, &ownedEntries, `ManagedByPoolId = ?`, poolID); err != nil {
+		if err := storage.QueryAll(ctx, tx, &ownedEntries, `ManagedByPoolId = ? COLLATE NOCASE`, pool.Id); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM AccountPoolMembers WHERE PoolId=?`, poolID); err != nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM AccountPoolMembers WHERE PoolId=? COLLATE NOCASE`, pool.Id); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM AccountPools WHERE Id=?`, poolID); err != nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM AccountPools WHERE Id=? COLLATE NOCASE`, pool.Id); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM ProxyRouteRules WHERE ManagedByPoolId=?`, poolID); err != nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM ProxyRouteRules WHERE ManagedByPoolId=? COLLATE NOCASE`, pool.Id); err != nil {
 			return err
 		}
 		for _, entry := range ownedEntries {
@@ -295,11 +297,11 @@ func (s *SyncService) DeletePool(ctx context.Context, poolID string) error {
 				return err
 			}
 			if cnt > 0 {
-				if _, err := tx.ExecContext(ctx, `UPDATE ProxyRouteEntries SET ManagedByPoolId=NULL WHERE Id=?`, entry.Id); err != nil {
+				if _, err := tx.ExecContext(ctx, `UPDATE ProxyRouteEntries SET ManagedByPoolId=NULL WHERE Id=? COLLATE NOCASE`, entry.Id); err != nil {
 					return err
 				}
 			} else {
-				if _, err := tx.ExecContext(ctx, `DELETE FROM ProxyRouteEntries WHERE Id=?`, entry.Id); err != nil {
+				if _, err := tx.ExecContext(ctx, `DELETE FROM ProxyRouteEntries WHERE Id=? COLLATE NOCASE`, entry.Id); err != nil {
 					return err
 				}
 			}
@@ -342,22 +344,22 @@ func (s *SyncService) mutate(ctx context.Context, poolID string, fn func(tx *sql
 	}
 
 	var beforeEntries []domain.ProxyRouteEntry
-	_ = storage.QueryAll(ctx, tx, &beforeEntries, `ManagedByPoolId = ?`, poolID)
+	_ = storage.QueryAll(ctx, tx, &beforeEntries, `ManagedByPoolId = ? COLLATE NOCASE`, poolID)
 	var beforeRules []domain.ProxyRouteRule
-	_ = storage.QueryAll(ctx, tx, &beforeRules, `ManagedByPoolId = ?`, poolID)
+	_ = storage.QueryAll(ctx, tx, &beforeRules, `ManagedByPoolId = ? COLLATE NOCASE`, poolID)
 
 	if err := fn(tx); err != nil {
 		return classifyContention(err)
 	}
 
 	var remainingEntries []domain.ProxyRouteEntry
-	_ = storage.QueryAll(ctx, tx, &remainingEntries, `ManagedByPoolId = ?`, poolID)
+	_ = storage.QueryAll(ctx, tx, &remainingEntries, `ManagedByPoolId = ? COLLATE NOCASE`, poolID)
 	remEntrySet := map[string]bool{}
 	for _, e := range remainingEntries {
 		remEntrySet[strings.ToLower(e.Id)] = true
 	}
 	var remainingRules []domain.ProxyRouteRule
-	_ = storage.QueryAll(ctx, tx, &remainingRules, `ManagedByPoolId = ?`, poolID)
+	_ = storage.QueryAll(ctx, tx, &remainingRules, `ManagedByPoolId = ? COLLATE NOCASE`, poolID)
 	remRuleSet := map[string]bool{}
 	for _, r := range remainingRules {
 		remRuleSet[strings.ToLower(r.Id)] = true
@@ -399,7 +401,7 @@ func (s *SyncService) replaceMemberRows(ctx context.Context, tx *sql.Tx, pool *d
 	for _, c := range cands {
 		byID[strings.ToLower(c.AccountID)] = c
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM AccountPoolMembers WHERE PoolId=?`, pool.Id); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM AccountPoolMembers WHERE PoolId=? COLLATE NOCASE`, pool.Id); err != nil {
 		return err
 	}
 	now := domain.NewDbTime(s.now().UTC())
@@ -438,7 +440,7 @@ func (s *SyncService) syncPoolCore(ctx context.Context, tx *sql.Tx, poolID strin
 		return SyncResult{}, err
 	}
 	var allMembers []domain.AccountPoolMember
-	if err := storage.QueryAll(ctx, tx, &allMembers, `PoolId = ? AND Excluded = 0 ORDER BY Priority ASC, AddedAt ASC`, pool.Id); err != nil {
+	if err := storage.QueryAll(ctx, tx, &allMembers, `PoolId = ? COLLATE NOCASE AND Excluded = 0 ORDER BY Priority ASC, AddedAt ASC`, pool.Id); err != nil {
 		return SyncResult{}, err
 	}
 	members := allMembers
@@ -666,7 +668,7 @@ func (s *SyncService) syncPoolCore(ctx context.Context, tx *sql.Tx, poolID strin
 	}
 
 	for _, stale := range staleEntries {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM ProxyRouteRules WHERE ExternalModelName=? AND ManagedByPoolId=?`, stale.EntryName, pool.Id); err != nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM ProxyRouteRules WHERE ExternalModelName=? AND ManagedByPoolId=? COLLATE NOCASE`, stale.EntryName, pool.Id); err != nil {
 			return SyncResult{}, err
 		}
 		hasOther := false
@@ -677,18 +679,18 @@ func (s *SyncService) syncPoolCore(ctx context.Context, tx *sql.Tx, poolID strin
 			}
 		}
 		if hasOther {
-			if _, err := tx.ExecContext(ctx, `UPDATE ProxyRouteEntries SET ManagedByPoolId=NULL WHERE Id=?`, stale.Id); err != nil {
+			if _, err := tx.ExecContext(ctx, `UPDATE ProxyRouteEntries SET ManagedByPoolId=NULL WHERE Id=? COLLATE NOCASE`, stale.Id); err != nil {
 				return SyncResult{}, err
 			}
 		} else {
-			if _, err := tx.ExecContext(ctx, `DELETE FROM ProxyRouteEntries WHERE Id=?`, stale.Id); err != nil {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM ProxyRouteEntries WHERE Id=? COLLATE NOCASE`, stale.Id); err != nil {
 				return SyncResult{}, err
 			}
 		}
 	}
 
 	for _, rid := range obsoleteRuleIDs {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM ProxyRouteRules WHERE Id=?`, rid); err != nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM ProxyRouteRules WHERE Id=? COLLATE NOCASE`, rid); err != nil {
 			return SyncResult{}, err
 		}
 	}
@@ -713,7 +715,7 @@ func (s *SyncService) syncPoolCore(ctx context.Context, tx *sql.Tx, poolID strin
 			return SyncResult{}, err
 		}
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE AccountPools SET UpdatedAt=? WHERE Id=?`, domain.FormatDbTime(s.now().UTC()), pool.Id); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE AccountPools SET UpdatedAt=? WHERE Id=? COLLATE NOCASE`, domain.FormatDbTime(s.now().UTC()), pool.Id); err != nil {
 		return SyncResult{}, err
 	}
 	if skippedModels == nil {
@@ -740,7 +742,7 @@ func (s *SyncService) materializeMembers(ctx context.Context, tx *sql.Tx, pool *
 	}
 
 	var rows []domain.AccountPoolMember
-	if err := storage.QueryAll(ctx, tx, &rows, `PoolId = ?`, pool.Id); err != nil {
+	if err := storage.QueryAll(ctx, tx, &rows, `PoolId = ? COLLATE NOCASE`, pool.Id); err != nil {
 		return err
 	}
 	var alive []domain.AccountPoolMember
@@ -748,13 +750,13 @@ func (s *SyncService) materializeMembers(ctx context.Context, tx *sql.Tx, pool *
 		k := strings.ToLower(r.AccountRefId)
 		cand, exists := byAcc[k]
 		if !exists {
-			if _, err := tx.ExecContext(ctx, `DELETE FROM AccountPoolMembers WHERE Id=?`, r.Id); err != nil {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM AccountPoolMembers WHERE Id=? COLLATE NOCASE`, r.Id); err != nil {
 				return err
 			}
 			continue
 		}
 		if !strings.EqualFold(r.LinkedSiteId, cand.LinkedSiteID) {
-			if _, err := tx.ExecContext(ctx, `UPDATE AccountPoolMembers SET LinkedSiteId=? WHERE Id=?`, cand.LinkedSiteID, r.Id); err != nil {
+			if _, err := tx.ExecContext(ctx, `UPDATE AccountPoolMembers SET LinkedSiteId=? WHERE Id=? COLLATE NOCASE`, cand.LinkedSiteID, r.Id); err != nil {
 				return err
 			}
 			r.LinkedSiteId = cand.LinkedSiteID
@@ -871,7 +873,7 @@ func listVendorAccountsDB(ctx context.Context, q storage.DBTX, vendorKey string,
 
 func findPool(ctx context.Context, q storage.DBTX, poolID string) (*domain.AccountPool, error) {
 	var p domain.AccountPool
-	found, err := storage.QueryFirst(ctx, q, &p, `Id = ?`, poolID)
+	found, err := storage.QueryFirst(ctx, q, &p, `Id = ? COLLATE NOCASE`, poolID)
 	if err != nil {
 		return nil, err
 	}

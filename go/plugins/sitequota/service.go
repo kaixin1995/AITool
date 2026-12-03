@@ -91,7 +91,7 @@ func (s *Service) GetOverviewDTOs(ctx context.Context) ([]SiteDTO, error) {
 		if prov == nil {
 			continue
 		}
-		out = append(out, s.toSiteDTO(site, prov, keysBySite[site.Id]))
+		out = append(out, s.toSiteDTO(site, prov, keysBySite[strings.ToLower(site.Id)]))
 	}
 	return out, nil
 }
@@ -105,7 +105,7 @@ func (s *Service) RefreshSite(ctx context.Context, siteID string) (any, bool, er
 // RefreshSiteDTO 类型化单站额度刷新。
 func (s *Service) RefreshSiteDTO(ctx context.Context, siteID string) (*SiteDTO, bool, error) {
 	var site domain.Site
-	found, err := storage.QueryFirst(ctx, s.d.Reader, &site, "Id = ?", siteID)
+	found, err := storage.QueryFirst(ctx, s.d.Reader, &site, "LOWER(Id) = LOWER(?)", siteID)
 	if err != nil || !found {
 		return nil, false, err
 	}
@@ -122,7 +122,7 @@ func (s *Service) RefreshSiteDTO(ctx context.Context, siteID string) (*SiteDTO, 
 	defer release()
 
 	var keys []domain.SiteKey
-	if err := storage.QueryAll(ctx, s.d.Reader, &keys, "SiteId = ?", site.Id); err != nil {
+	if err := storage.QueryAll(ctx, s.d.Reader, &keys, "LOWER(SiteId) = LOWER(?)", site.Id); err != nil {
 		return nil, true, err
 	}
 	sortSiteKeys(keys)
@@ -196,7 +196,7 @@ func (s *Service) persistKeyResult(ctx context.Context, k *domain.SiteKey, res Q
 		errVal = *k.LastQuotaError
 	}
 	if _, err := s.d.Writer.ExecContext(ctx,
-		`UPDATE SiteKeys SET LastQuotaRawJson=?, LastQuotaCheckedAt=?, LastQuotaStatus=?, LastQuotaError=? WHERE Id=?`,
+		`UPDATE SiteKeys SET LastQuotaRawJson=?, LastQuotaCheckedAt=?, LastQuotaStatus=?, LastQuotaError=? WHERE Id=? COLLATE NOCASE`,
 		rawVal, domain.FormatDbTime(now), status, errVal, k.Id,
 	); err != nil && s.d.Logger != nil {
 		s.d.Logger.Warn("Persist site key quota failed", "keyId", k.Id, "error", err)
@@ -242,7 +242,8 @@ func (s *Service) loadKeysGrouped(ctx context.Context) (map[string][]domain.Site
 	}
 	out := map[string][]domain.SiteKey{}
 	for _, k := range all {
-		out[k.SiteId] = append(out[k.SiteId], k)
+		sid := strings.ToLower(k.SiteId)
+		out[sid] = append(out[sid], k)
 	}
 	for sid := range out {
 		sortSiteKeys(out[sid])

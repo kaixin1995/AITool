@@ -352,7 +352,7 @@ func (p *Provisioner) persistRotationValues(ctx context.Context, accountID strin
 	last := domain.NewDbTime(p.now())
 	account.LastRefreshAt = &last
 	// The irreversible rotated credential commits first. Site failure must never roll it back.
-	if _, err := p.Writer.ExecContext(safety, `UPDATE GoogleAccounts SET AccessToken=?, RefreshToken=?, TokenExpiresAt=?, LastRefreshAt=? WHERE Id=?`,
+	if _, err := p.Writer.ExecContext(safety, `UPDATE GoogleAccounts SET AccessToken=?, RefreshToken=?, TokenExpiresAt=?, LastRefreshAt=? WHERE Id=? COLLATE NOCASE`,
 		accessToken, textArg(account.RefreshToken), domain.FormatDbTime(expiresAt), domain.FormatDbTime(last.Time), accountID); err != nil {
 		return nil, err
 	}
@@ -363,7 +363,7 @@ func (p *Provisioner) persistRotationValues(ctx context.Context, accountID strin
 		return nil, err
 	}
 	if site != nil {
-		if _, err := p.Writer.ExecContext(safety, `UPDATE Sites SET ApiKey=? WHERE Id=?`, accessToken, site.Id); err != nil {
+		if _, err := p.Writer.ExecContext(safety, `UPDATE Sites SET ApiKey=? WHERE Id=? COLLATE NOCASE`, accessToken, site.Id); err != nil {
 			p.invalidate(true, false, false)
 			return nil, err
 		}
@@ -460,13 +460,13 @@ func (p *Provisioner) provisionCore(ctx context.Context, input ProvisionInput, o
 			account.DisplayName = *input.DisplayName
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE GoogleAccounts SET AccessToken=?, RefreshToken=?, TokenExpiresAt=?, LastRefreshAt=?, Email=?, ProjectId=?,
-			SubscriptionTier=?, CreditAmount=?, DisplayName=?, RequiresReauth=?, IsEnabled=?, DisabledByFeatureToggle=? WHERE Id=?`,
+			SubscriptionTier=?, CreditAmount=?, DisplayName=?, RequiresReauth=?, IsEnabled=?, DisabledByFeatureToggle=? WHERE Id=? COLLATE NOCASE`,
 			textArg(account.AccessToken), textArg(account.RefreshToken), timeArg(account.TokenExpiresAt), timeArg(account.LastRefreshAt), textArg(account.Email),
 			textArg(account.ProjectId), textArg(account.SubscriptionTier), intArg(account.CreditAmount), account.DisplayName,
 			boolToInt(account.RequiresReauth), boolToInt(account.IsEnabled), boolToInt(account.DisabledByFeatureToggle), account.Id); err != nil {
 			return nil, err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE Sites SET ApiKey=?, Name=?, IsEnabled=? WHERE Id=?`,
+		if _, err := tx.ExecContext(ctx, `UPDATE Sites SET ApiKey=?, Name=?, IsEnabled=? WHERE Id=? COLLATE NOCASE`,
 			site.ApiKey, site.Name, boolToInt(site.IsEnabled), site.Id); err != nil {
 			return nil, err
 		}
@@ -561,7 +561,7 @@ func (p *Provisioner) Deprovision(ctx context.Context, accountID string) error {
 				return false, err
 			}
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM GoogleAccounts WHERE Id=?`, accountID); err != nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM GoogleAccounts WHERE Id=? COLLATE NOCASE`, accountID); err != nil {
 			return false, err
 		}
 		return true, nil
@@ -589,12 +589,12 @@ func (p *Provisioner) Update(ctx context.Context, accountID string, displayName 
 			return err
 		}
 		if site != nil {
-			if _, err := p.Writer.ExecContext(ctx, `UPDATE Sites SET Name=? WHERE Id=?`, *displayName, site.Id); err != nil {
+			if _, err := p.Writer.ExecContext(ctx, `UPDATE Sites SET Name=? WHERE Id=? COLLATE NOCASE`, *displayName, site.Id); err != nil {
 				return err
 			}
 		}
 	}
-	if _, err := p.Writer.ExecContext(ctx, `UPDATE GoogleAccounts SET DisplayName=? WHERE Id=?`, account.DisplayName, account.Id); err != nil {
+	if _, err := p.Writer.ExecContext(ctx, `UPDATE GoogleAccounts SET DisplayName=? WHERE Id=? COLLATE NOCASE`, account.DisplayName, account.Id); err != nil {
 		return err
 	}
 	p.invalidate(true, false, true)
@@ -655,7 +655,7 @@ func (p *Provisioner) upsertModelMappings(ctx context.Context, siteID string, mo
 		if item, ok := items[m.Slug]; ok {
 			// 已有条目：展示名为空或等于 slug（忽略大小写）且与新展示名不同 → 更新展示名。
 			if !isBlank(m.DisplayName) && (isBlank(item.displayName) || strings.EqualFold(item.displayName, m.Slug)) && item.displayName != m.DisplayName {
-				if _, err := tx.ExecContext(ctx, `UPDATE ModelLibraryItems SET DisplayName=? WHERE Id=?`, m.DisplayName, item.id); err != nil {
+				if _, err := tx.ExecContext(ctx, `UPDATE ModelLibraryItems SET DisplayName=? WHERE Id=? COLLATE NOCASE`, m.DisplayName, item.id); err != nil {
 					return err
 				}
 				item.displayName = m.DisplayName
@@ -741,7 +741,7 @@ func (p *Provisioner) syncModelMappings(ctx context.Context, siteID string, mode
 			mapping.isEnabled = false
 			mapping.lastStatus = "disabled"
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE SiteModelMappings SET IsEnabled=?, LastStatus=? WHERE Id=?`,
+		if _, err := tx.ExecContext(ctx, `UPDATE SiteModelMappings SET IsEnabled=?, LastStatus=? WHERE Id=? COLLATE NOCASE`,
 			boolToInt(mapping.isEnabled), mapping.lastStatus, mapping.id); err != nil {
 			return err
 		}
@@ -752,7 +752,7 @@ func (p *Provisioner) syncModelMappings(ctx context.Context, siteID string, mode
 		}
 		if item, ok := items[strings.ToLower(m.Slug)]; ok && !isBlank(m.DisplayName) &&
 			(isBlank(item.displayName) || strings.EqualFold(item.displayName, m.Slug)) && item.displayName != m.DisplayName {
-			if _, err := tx.ExecContext(ctx, `UPDATE ModelLibraryItems SET DisplayName=? WHERE Id=?`, m.DisplayName, item.id); err != nil {
+			if _, err := tx.ExecContext(ctx, `UPDATE ModelLibraryItems SET DisplayName=? WHERE Id=? COLLATE NOCASE`, m.DisplayName, item.id); err != nil {
 				return err
 			}
 			item.displayName = m.DisplayName

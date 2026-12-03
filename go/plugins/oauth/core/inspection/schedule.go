@@ -119,7 +119,7 @@ func (s *RecheckScheduleStore) ValidateLeaseOn(ctx context.Context, q interface 
 	nowTicks := toUtcTicks(s.nowUTC())
 	var count int
 	err := q.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM QuotaRecheckSchedules WHERE ProviderKey=? AND AccountId=? AND LeaseToken=? AND LeaseExpiresAtUtcTicks>?`,
+		`SELECT COUNT(*) FROM QuotaRecheckSchedules WHERE ProviderKey=? AND AccountId=? COLLATE NOCASE AND LeaseToken=? AND LeaseExpiresAtUtcTicks>?`,
 		providerKey, accountID, leaseToken, nowTicks,
 	).Scan(&count)
 	return count > 0, err
@@ -219,7 +219,7 @@ func (s *RecheckScheduleStore) Reconcile(ctx context.Context, providerKey string
 	for _, rm := range removals {
 		nowTicks := toUtcTicks(s.nowUTC())
 		if _, err := tx.ExecContext(ctx,
-			`DELETE FROM QuotaRecheckSchedules WHERE ProviderKey=? AND AccountId=? AND Generation=? AND (LeaseToken IS NULL OR LeaseExpiresAtUtcTicks<=?)`,
+			`DELETE FROM QuotaRecheckSchedules WHERE ProviderKey=? AND AccountId=? COLLATE NOCASE AND Generation=? AND (LeaseToken IS NULL OR LeaseExpiresAtUtcTicks<=?)`,
 			providerKey, rm.accountID, rm.generation, nowTicks,
 		); err != nil {
 			return nil, err
@@ -255,7 +255,7 @@ func (s *RecheckScheduleStore) ScheduleReset(ctx context.Context, providerKey, a
 	res, err := s.Writer.ExecContext(ctx,
 		`UPDATE QuotaRecheckSchedules
 		 SET NextCheckAtUtcTicks=?, LastResetCheckAtUtcTicks=?, Generation=?, UpdatedAtUtcTicks=?
-		 WHERE ProviderKey=? AND AccountId=? AND Generation=?
+		 WHERE ProviderKey=? AND AccountId=? COLLATE NOCASE AND Generation=?
 		   AND (LeaseToken IS NULL OR LeaseExpiresAtUtcTicks<=?)
 		   AND NextCheckAtUtcTicks>?
 		   AND (LastResetCheckAtUtcTicks IS NULL OR LastResetCheckAtUtcTicks<?)`,
@@ -284,7 +284,7 @@ func (s *RecheckScheduleStore) TryAcquire(ctx context.Context, providerKey, acco
 	res, err := s.Writer.ExecContext(ctx,
 		`UPDATE QuotaRecheckSchedules
 		 SET Generation=?, LeaseToken=?, LeaseExpiresAtUtcTicks=?, NextCheckAtUtcTicks=?, UpdatedAtUtcTicks=?
-		 WHERE ProviderKey=? AND AccountId=?
+		 WHERE ProviderKey=? AND AccountId=? COLLATE NOCASE
 		   AND (?=1 OR NextCheckAtUtcTicks<=?)
 		   AND (LeaseToken IS NULL OR LeaseExpiresAtUtcTicks<=?)`,
 		token, token, deadline, deadline, nowTicks,
@@ -310,7 +310,7 @@ func (s *RecheckScheduleStore) Complete(ctx context.Context, lease *RecheckLease
 
 	var lastReset sql.NullInt64
 	_ = s.Reader.QueryRowContext(ctx,
-		`SELECT LastResetCheckAtUtcTicks FROM QuotaRecheckSchedules WHERE ProviderKey=? AND AccountId=? AND LeaseToken=?`,
+		`SELECT LastResetCheckAtUtcTicks FROM QuotaRecheckSchedules WHERE ProviderKey=? AND AccountId=? COLLATE NOCASE AND LeaseToken=?`,
 		lease.ProviderKey, lease.AccountID, lease.Token,
 	).Scan(&lastReset)
 	if lastReset.Valid && lastReset.Int64 > nowTicks && lastReset.Int64 < next {
@@ -319,14 +319,14 @@ func (s *RecheckScheduleStore) Complete(ctx context.Context, lease *RecheckLease
 
 	if !keepScheduled {
 		if _, err := s.Writer.ExecContext(ctx,
-			`DELETE FROM QuotaRecheckSchedules WHERE ProviderKey=? AND AccountId=? AND LeaseToken=? AND LeaseExpiresAtUtcTicks>? AND Generation=?`,
+			`DELETE FROM QuotaRecheckSchedules WHERE ProviderKey=? AND AccountId=? COLLATE NOCASE AND LeaseToken=? AND LeaseExpiresAtUtcTicks>? AND Generation=?`,
 			lease.ProviderKey, lease.AccountID, lease.Token, nowTicks, lease.Token,
 		); err != nil {
 			return err
 		}
 		_, err := s.Writer.ExecContext(ctx,
 			`UPDATE QuotaRecheckSchedules SET Generation=?, NextCheckAtUtcTicks=?, UpdatedAtUtcTicks=?, LeaseToken=NULL, LeaseExpiresAtUtcTicks=NULL
-			 WHERE ProviderKey=? AND AccountId=? AND LeaseToken=? AND LeaseExpiresAtUtcTicks>? AND Generation<>?`,
+			 WHERE ProviderKey=? AND AccountId=? COLLATE NOCASE AND LeaseToken=? AND LeaseExpiresAtUtcTicks>? AND Generation<>?`,
 			gen, next, nowTicks, lease.ProviderKey, lease.AccountID, lease.Token, nowTicks, lease.Token,
 		)
 		return err
@@ -334,7 +334,7 @@ func (s *RecheckScheduleStore) Complete(ctx context.Context, lease *RecheckLease
 
 	_, err := s.Writer.ExecContext(ctx,
 		`UPDATE QuotaRecheckSchedules SET Generation=?, NextCheckAtUtcTicks=?, UpdatedAtUtcTicks=?, LeaseToken=NULL, LeaseExpiresAtUtcTicks=NULL
-		 WHERE ProviderKey=? AND AccountId=? AND LeaseToken=? AND LeaseExpiresAtUtcTicks>?`,
+		 WHERE ProviderKey=? AND AccountId=? COLLATE NOCASE AND LeaseToken=? AND LeaseExpiresAtUtcTicks>?`,
 		gen, next, nowTicks, lease.ProviderKey, lease.AccountID, lease.Token, nowTicks,
 	)
 	return err
@@ -351,17 +351,46 @@ func (s *RecheckScheduleStore) insertMissing(ctx context.Context, execer interfa
 			nextTime = due
 		}
 	}
+	gen := newScheduleGUID()
+	nowTicks := toUtcTicks(now)
+	nextTicks := toUtcTicks(nextTime)
+	if isNewDisable {
+		res, err := execer.ExecContext(ctx,
+			`UPDATE QuotaRecheckSchedules SET Generation=? WHERE ProviderKey=? AND AccountId=? COLLATE NOCASE`,
+			gen, providerKey, accountID,
+		)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			return nil
+		}
+	}
 	conflictClause := "DO NOTHING"
 	if isNewDisable {
 		conflictClause = "DO UPDATE SET Generation = excluded.Generation"
 	}
 	query := fmt.Sprintf(`INSERT INTO QuotaRecheckSchedules
 		(ProviderKey, AccountId, Generation, NextCheckAtUtcTicks, CreatedAtUtcTicks, UpdatedAtUtcTicks)
-		VALUES (?, ?, ?, ?, ?, ?)
+		SELECT ?, ?, ?, ?, ?, ?
+		WHERE NOT EXISTS (
+			SELECT 1 FROM QuotaRecheckSchedules WHERE ProviderKey=? AND AccountId=? COLLATE NOCASE
+		)
 		ON CONFLICT (ProviderKey, AccountId) %s`, conflictClause)
-	nowTicks := toUtcTicks(now)
-	_, err := execer.ExecContext(ctx, query, providerKey, accountID, newScheduleGUID(), toUtcTicks(nextTime), nowTicks, nowTicks)
-	return err
+	res, err := execer.ExecContext(ctx, query, providerKey, accountID, gen, nextTicks, nowTicks, nowTicks, providerKey, accountID)
+	if err != nil {
+		return err
+	}
+	if isNewDisable {
+		if n, _ := res.RowsAffected(); n == 0 {
+			_, err = execer.ExecContext(ctx,
+				`UPDATE QuotaRecheckSchedules SET Generation=? WHERE ProviderKey=? AND AccountId=? COLLATE NOCASE`,
+				gen, providerKey, accountID,
+			)
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *RecheckScheduleStore) listSchedules(ctx context.Context, q interface {

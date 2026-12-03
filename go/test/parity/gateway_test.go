@@ -307,7 +307,7 @@ func TestGatewayFallback(t *testing.T) {
 	if code != 200 {
 		t.Fatal("建好站")
 	}
-	site1 := h.firstSiteID(t)
+	site1 := h.siteIDByName(t, "US1")
 	site2 := h.siteIDByName(t, "GOOD")
 	h.setupProxyRoute(t, site1, "fb-model", "remote-f")
 	// 为好站加第二条规则（Priority 1）

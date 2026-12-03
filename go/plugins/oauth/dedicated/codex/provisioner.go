@@ -352,14 +352,14 @@ func (p *Provisioner) provisionCore(ctx context.Context, input ProvisionInput, o
 		// 只更新供给负责的列；凭证锁同时保护账号与站点凭证写入。
 		if _, err := tx.ExecContext(ctx, `UPDATE CodexAccounts SET AccessToken=?, RefreshToken=?, IdToken=?, TokenExpiresAt=?, LastRefreshAt=?,
 			RequiresReauth=?, IsEnabled=?, DisabledByFeatureToggle=?, AccountId=?, Email=?, PlanType=?, DisplayName=?, IsDisplayNameCustom=?
-			WHERE Id=?`,
+			WHERE Id=? COLLATE NOCASE`,
 			strArg(account.AccessToken), strArg(account.RefreshToken), strArg(account.IdToken), timeArgPtrDb(account.TokenExpiresAt), timeArgPtrDb(account.LastRefreshAt),
 			boolToInt(account.RequiresReauth), boolToInt(account.IsEnabled), boolToInt(account.DisabledByFeatureToggle),
 			strArg(account.AccountId), strArg(account.Email), strArg(account.PlanType), account.DisplayName,
 			boolToInt(account.IsDisplayNameCustom), account.Id); err != nil {
 			return nil, err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE Sites SET ApiKey=?, Name=?, ExtraHeadersJson=?, IsEnabled=? WHERE Id=?`,
+		if _, err := tx.ExecContext(ctx, `UPDATE Sites SET ApiKey=?, Name=?, ExtraHeadersJson=?, IsEnabled=? WHERE Id=? COLLATE NOCASE`,
 			site.ApiKey, site.Name, strArg(site.ExtraHeadersJson), boolToInt(site.IsEnabled), site.Id); err != nil {
 			return nil, err
 		}
@@ -466,10 +466,10 @@ func (p *Provisioner) Deprovision(ctx context.Context, accountID string) error {
 				return false, err
 			}
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM CodexQuotaPeriods WHERE AccountId=?`, accountID); err != nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM CodexQuotaPeriods WHERE AccountId=? COLLATE NOCASE`, account.Id); err != nil {
 			return false, err
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM CodexAccounts WHERE Id=?`, accountID); err != nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM CodexAccounts WHERE Id=? COLLATE NOCASE`, account.Id); err != nil {
 			return false, err
 		}
 		return true, nil
@@ -514,11 +514,11 @@ func (p *Provisioner) Update(ctx context.Context, accountID string, displayName 
 		if site != nil {
 			site.Name = *displayName
 			// 列限定写回（同供给）：防把后台刷新刚写入的 token 整行回滚。
-			if _, err := p.Writer.ExecContext(ctx, `UPDATE Sites SET Name=? WHERE Id=?`, site.Name, site.Id); err != nil {
+			if _, err := p.Writer.ExecContext(ctx, `UPDATE Sites SET Name=? WHERE Id=? COLLATE NOCASE`, site.Name, site.Id); err != nil {
 				return err
 			}
 		}
-		if _, err := p.Writer.ExecContext(ctx, `UPDATE CodexAccounts SET DisplayName=?, IsDisplayNameCustom=1 WHERE Id=?`,
+		if _, err := p.Writer.ExecContext(ctx, `UPDATE CodexAccounts SET DisplayName=?, IsDisplayNameCustom=1 WHERE Id=? COLLATE NOCASE`,
 			account.DisplayName, account.Id); err != nil {
 			return err
 		}
@@ -559,7 +559,7 @@ func (p *Provisioner) BatchUpsertRemoteModels(ctx context.Context, sourceAccount
 	}
 	var source *domain.CodexAccount
 	for _, a := range allAccounts {
-		if a.Id == sourceAccountID {
+		if strings.EqualFold(a.Id, sourceAccountID) {
 			source = a
 			break
 		}
@@ -576,7 +576,7 @@ func (p *Provisioner) BatchUpsertRemoteModels(ctx context.Context, sourceAccount
 	}
 	results := make([]BatchApplyResult, 0, len(groupMembers))
 	for _, member := range groupMembers {
-		if member.Id != source.Id {
+		if !strings.EqualFold(member.Id, source.Id) {
 			results = append(results, BatchApplyResult{AccountID: member.Id, DisplayName: member.DisplayName,
 				Error: strPtr("无法验证该账号的模型权限，已跳过；请逐账号拉取并同步模型")})
 			continue

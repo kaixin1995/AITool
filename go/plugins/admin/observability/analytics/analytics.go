@@ -250,7 +250,7 @@ func (s *Service) buildDashboard(ctx context.Context, q queryParams) (map[string
 	if strings.EqualFold(q.RangeType, "all") {
 		var earliest sql.NullString
 		if qerr := s.Reader.QueryRowContext(ctx, `SELECT RequestedAt FROM ProxyUsageLogs ORDER BY RequestedAt ASC LIMIT 1`).Scan(&earliest); qerr == nil && earliest.Valid {
-			if dt, perr := domain.ParseDbTime(earliest.String); perr == nil {
+			if dt, perr := domain.ParseDbStoredText(earliest.String); perr == nil {
 				startTime = dt.Time
 			}
 		}
@@ -271,12 +271,12 @@ func (s *Service) buildDashboard(ctx context.Context, q queryParams) (map[string
 	}
 
 	rows, err := s.Reader.QueryContext(ctx, `
-		SELECT RequestId, AccessKeyId, ProtocolType, AttemptedModel, TargetSiteId,
-		       Status, Source, AttemptIndex, IsFinalResult, FallbackTriggered,
+		SELECT COALESCE(RequestId, ''), COALESCE(AccessKeyId, ''), COALESCE(ProtocolType, ''), COALESCE(AttemptedModel, ''), COALESCE(TargetSiteId, ''),
+		       COALESCE(Status, ''), COALESCE(Source, ''), COALESCE(AttemptIndex, 0), COALESCE(IsFinalResult, 0), COALESCE(FallbackTriggered, 0),
 		       HttpStatusCode, ErrorCategory,
-		       CASE WHEN LOWER(Status) = 'success' THEN '' ELSE ErrorMessage END,
-		       InputTokens, CachedTokens, OutputTokens, TotalTokens,
-		       IsStreamInterrupted, FirstTokenLatencyMs, TotalDurationMs, RequestedAt
+		       CASE WHEN LOWER(COALESCE(Status, '')) = 'success' THEN '' ELSE COALESCE(ErrorMessage, '') END,
+		       COALESCE(InputTokens, 0), COALESCE(CachedTokens, 0), COALESCE(OutputTokens, 0), COALESCE(TotalTokens, 0),
+		       COALESCE(IsStreamInterrupted, 0), COALESCE(FirstTokenLatencyMs, 0), COALESCE(TotalDurationMs, 0), RequestedAt
 		FROM ProxyUsageLogs
 		WHERE RequestedAt >= ? AND RequestedAt < ?
 		ORDER BY RequestedAt ASC, Id ASC`,

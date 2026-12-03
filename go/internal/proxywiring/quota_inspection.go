@@ -273,7 +273,7 @@ func (a *codexQuotaAdapter) GetAccounts(ctx context.Context) ([]inspection.Accou
 
 func (a *codexQuotaAdapter) GetAccount(ctx context.Context, accountID string) (*inspection.AccountTarget, error) {
 	var row domain.CodexAccount
-	found, err := storage.QueryFirst(ctx, a.reader, &row, "Id = ? AND DisabledByFeatureToggle = 0", accountID)
+	found, err := storage.QueryFirst(ctx, a.reader, &row, "LOWER(Id) = LOWER(?) AND DisabledByFeatureToggle = 0", accountID)
 	if err != nil || !found {
 		return nil, err
 	}
@@ -300,7 +300,7 @@ func (a *codexQuotaAdapter) ParseCachedQuota(rawJSON string, checkedAt *time.Tim
 
 func (a *codexQuotaAdapter) Query(ctx context.Context, acc inspection.AccountTarget, forceRefresh bool) (inspection.QuotaSnapshot, error) {
 	var row domain.CodexAccount
-	found, err := storage.QueryFirst(ctx, a.reader, &row, "Id = ?", acc.AccountID)
+	found, err := storage.QueryFirst(ctx, a.reader, &row, "LOWER(Id) = LOWER(?)", acc.AccountID)
 	if err != nil {
 		return inspection.QuotaSnapshot{}, err
 	}
@@ -326,7 +326,7 @@ func (a *codexQuotaAdapter) SetEnabled(ctx context.Context, acc inspection.Accou
 		}
 	}
 	var row domain.CodexAccount
-	found, err := storage.QueryFirst(ctx, a.reader, &row, "Id = ?", acc.AccountID)
+	found, err := storage.QueryFirst(ctx, a.reader, &row, "LOWER(Id) = LOWER(?)", acc.AccountID)
 	if err != nil || !found {
 		return err
 	}
@@ -402,7 +402,7 @@ func (a *googleQuotaAdapter) GetAccounts(ctx context.Context) ([]inspection.Acco
 
 func (a *googleQuotaAdapter) GetAccount(ctx context.Context, accountID string) (*inspection.AccountTarget, error) {
 	var row domain.GoogleAccount
-	found, err := storage.QueryFirst(ctx, a.reader, &row, "Id = ? AND DisabledByFeatureToggle = 0", accountID)
+	found, err := storage.QueryFirst(ctx, a.reader, &row, "LOWER(Id) = LOWER(?) AND DisabledByFeatureToggle = 0", accountID)
 	if err != nil || !found {
 		return nil, err
 	}
@@ -429,7 +429,7 @@ func (a *googleQuotaAdapter) ParseCachedQuota(rawJSON string, _ *time.Time) *ins
 
 func (a *googleQuotaAdapter) Query(ctx context.Context, acc inspection.AccountTarget, forceRefresh bool) (inspection.QuotaSnapshot, error) {
 	var row domain.GoogleAccount
-	found, err := storage.QueryFirst(ctx, a.reader, &row, "Id = ?", acc.AccountID)
+	found, err := storage.QueryFirst(ctx, a.reader, &row, "LOWER(Id) = LOWER(?)", acc.AccountID)
 	if err != nil {
 		return inspection.QuotaSnapshot{}, err
 	}
@@ -470,7 +470,7 @@ func (a *googleQuotaAdapter) SetEnabled(ctx context.Context, acc inspection.Acco
 		}
 	}
 	var row domain.GoogleAccount
-	found, err := storage.QueryFirst(ctx, a.reader, &row, "Id = ?", acc.AccountID)
+	found, err := storage.QueryFirst(ctx, a.reader, &row, "LOWER(Id) = LOWER(?)", acc.AccountID)
 	if err != nil || !found {
 		return err
 	}
@@ -547,7 +547,7 @@ func (a *kimiQuotaAdapter) GetAccounts(ctx context.Context) ([]inspection.Accoun
 
 func (a *kimiQuotaAdapter) GetAccount(ctx context.Context, accountID string) (*inspection.AccountTarget, error) {
 	var row domain.KimiAccount
-	found, err := storage.QueryFirst(ctx, a.reader, &row, "Id = ? AND IsDeleted = 0 AND DisabledByFeatureToggle = 0", accountID)
+	found, err := storage.QueryFirst(ctx, a.reader, &row, "LOWER(Id) = LOWER(?) AND IsDeleted = 0 AND DisabledByFeatureToggle = 0", accountID)
 	if err != nil || !found {
 		return nil, err
 	}
@@ -574,7 +574,7 @@ func (a *kimiQuotaAdapter) ParseCachedQuota(rawJSON string, _ *time.Time) *inspe
 
 func (a *kimiQuotaAdapter) Query(ctx context.Context, acc inspection.AccountTarget, forceRefresh bool) (inspection.QuotaSnapshot, error) {
 	var row domain.KimiAccount
-	found, err := storage.QueryFirst(ctx, a.reader, &row, "Id = ? AND IsDeleted = 0", acc.AccountID)
+	found, err := storage.QueryFirst(ctx, a.reader, &row, "LOWER(Id) = LOWER(?) AND IsDeleted = 0", acc.AccountID)
 	if err != nil {
 		return inspection.QuotaSnapshot{}, err
 	}
@@ -600,7 +600,7 @@ func (a *kimiQuotaAdapter) SetEnabled(ctx context.Context, acc inspection.Accoun
 		}
 	}
 	var row domain.KimiAccount
-	found, err := storage.QueryFirst(ctx, a.reader, &row, "Id = ? AND IsDeleted = 0", acc.AccountID)
+	found, err := storage.QueryFirst(ctx, a.reader, &row, "LOWER(Id) = LOWER(?) AND IsDeleted = 0", acc.AccountID)
 	if err != nil || !found {
 		return err
 	}
@@ -675,7 +675,7 @@ func (a *xaiQuotaAdapter) GetAccounts(ctx context.Context) ([]inspection.Account
 
 func (a *xaiQuotaAdapter) GetAccount(ctx context.Context, accountID string) (*inspection.AccountTarget, error) {
 	var row domain.XaiAccount
-	found, err := storage.QueryFirst(ctx, a.reader, &row, "Id = ? AND IsDeleted = 0 AND DisabledByFeatureToggle = 0", accountID)
+	found, err := storage.QueryFirst(ctx, a.reader, &row, "LOWER(Id) = LOWER(?) AND IsDeleted = 0 AND DisabledByFeatureToggle = 0", accountID)
 	if err != nil || !found {
 		return nil, err
 	}
@@ -702,7 +702,7 @@ func (a *xaiQuotaAdapter) ParseCachedQuota(rawJSON string, _ *time.Time) *inspec
 
 func (a *xaiQuotaAdapter) Query(ctx context.Context, acc inspection.AccountTarget, forceRefresh bool) (inspection.QuotaSnapshot, error) {
 	var row domain.XaiAccount
-	found, err := storage.QueryFirst(ctx, a.reader, &row, "Id = ? AND IsDeleted = 0", acc.AccountID)
+	found, err := storage.QueryFirst(ctx, a.reader, &row, "LOWER(Id) = LOWER(?) AND IsDeleted = 0", acc.AccountID)
 	if err != nil {
 		return inspection.QuotaSnapshot{}, err
 	}
@@ -728,7 +728,7 @@ func (a *xaiQuotaAdapter) SetEnabled(ctx context.Context, acc inspection.Account
 		}
 	}
 	var row domain.XaiAccount
-	found, err := storage.QueryFirst(ctx, a.reader, &row, "Id = ? AND IsDeleted = 0", acc.AccountID)
+	found, err := storage.QueryFirst(ctx, a.reader, &row, "LOWER(Id) = LOWER(?) AND IsDeleted = 0", acc.AccountID)
 	if err != nil || !found {
 		return err
 	}
