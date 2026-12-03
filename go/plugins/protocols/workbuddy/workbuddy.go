@@ -48,7 +48,7 @@ var (
 
 	// 400 拒绝检测
 	reRefusedChannel    = regexp.MustCompile(`(?i)unapproved channel|illegal api invocation|"code"\s*:\s*"?11128(?:\D|$)`)
-	reAfterToolsRefused = regexp.MustCompile(`(?i)function response turn|tool.*must be followed|expected.*assistant.*after.*tool|invalid.*role.*sequence|user.*after.*tool`)
+	reAfterToolsRefused = regexp.MustCompile(`(?i)"code"\s*:\s*"?11153(?:\D|$)|function response turn|tool.*must be followed|expected.*assistant.*after.*tool|invalid.*role.*sequence|user.*after.*tool`)
 )
 
 // RequestOptions 控制 WorkBuddy 渠道请求适配行为。

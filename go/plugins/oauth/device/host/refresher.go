@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/kaixin1995/AITool/go/internal/clientversion"
 	"github.com/kaixin1995/AITool/go/internal/domain"
 	"github.com/kaixin1995/AITool/go/internal/netpolicy"
 	"github.com/kaixin1995/AITool/go/internal/storage"
@@ -507,11 +508,15 @@ func (b *BackgroundRefresher) SyncManagedSiteHeaders(ctx context.Context) error 
 			}
 		}
 
+		isWorkBuddy := strings.EqualFold(acc.VendorKey, "workbuddy-cn") || strings.EqualFold(acc.VendorKey, "workbuddy-global")
 		var managed map[string]string
 		if err := json.Unmarshal([]byte(expected), &managed); err == nil {
 			for k, val := range managed {
 				lk := strings.ToLower(k)
 				actK, ok := keyCase[lk]
+				if isWorkBuddy && ok && shouldPreserveNewerWorkBuddyHeader(acc.VendorKey, lk, headers[actK], val) {
+					continue
+				}
 				if !ok || headers[actK] != val {
 					if ok && actK != k {
 						delete(headers, actK)
@@ -539,6 +544,28 @@ func (b *BackgroundRefresher) SyncManagedSiteHeaders(ctx context.Context) error 
 		b.Cache.InvalidateModelMetadata()
 	}
 	return nil
+}
+
+// shouldPreserveNewerWorkBuddyHeader 防止重启同步时把用户通过版本升级/自定义头调高的 WorkBuddy 版本回退到内置默认值。
+func shouldPreserveNewerWorkBuddyHeader(vendorKey, lowerHeaderKey, existingVal, managedVal string) bool {
+	switch lowerHeaderKey {
+	case "x-ide-version":
+		ev := strings.TrimSpace(existingVal)
+		mv := strings.TrimSpace(managedVal)
+		return ev != "" && mv != "" && clientversion.CompareVersions(ev, mv) > 0
+	case "user-agent":
+		if strings.EqualFold(vendorKey, "workbuddy-global") && !strings.Contains(existingVal, "workbuddy-ai/") {
+			return false
+		}
+		if strings.EqualFold(vendorKey, "workbuddy-cn") && !strings.Contains(existingVal, "WorkBuddy/") {
+			return false
+		}
+		ev := clientversion.ExtractVersion(existingVal)
+		mv := clientversion.ExtractVersion(managedVal)
+		return ev != "" && mv != "" && clientversion.CompareVersions(ev, mv) > 0
+	default:
+		return false
+	}
 }
 
 // NormalizeLegacyDefaultNames 将历史默认名精确更新为精简后的当前默认名（保留用户自定义名）。

@@ -128,3 +128,107 @@ func TestWorkBuddyStartSignInAndRefreshHeaders(t *testing.T) {
 		t.Fatalf("unexpected chatUserAgent: %s", gl.chatUserAgent())
 	}
 }
+
+func TestWorkBuddyFetchModelsV3ConfigPriorityCustomAndDisambiguation(t *testing.T) {
+	var seenIntent, seenPurpose, seenIDE string
+	var consoleCalled bool
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v3/config":
+			seenIntent = r.Header.Get("X-Agent-Intent")
+			seenPurpose = r.Header.Get("X-Agent-Purpose")
+			seenIDE = r.Header.Get("X-IDE-Type")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0,
+				"data": map[string]any{
+					"agents": []any{
+						map[string]any{
+							"name":   "cli",
+							"models": []any{"deepseek-v4.1-flash-sg", "deepseek-v4.1-flash", "glm-5.3"},
+						},
+					},
+					"models": []any{
+						map[string]any{"id": "deepseek-v4.1", "name": "Legacy Non-CLI"},
+						map[string]any{"id": "deepseek-v4.1-flash-sg", "name": "Deepseek-V4.1-Flash"},
+						map[string]any{"id": "deepseek-v4.1-flash", "name": "Deepseek-V4.1-Flash"},
+						map[string]any{"id": "glm-5.3", "name": "GLM-5.3"},
+						map[string]any{"id": "custom:corp|corp", "name": "Corp Model"},
+					},
+				},
+			})
+		case "/console/enterprises/personal/models":
+			consoleCalled = true
+			w.WriteHeader(http.StatusNotFound)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	cn := NewWorkBuddyVendor(srv.Client(), false, time.Now)
+	cn.site.chatBase = srv.URL
+
+	models, err := cn.FetchModels(context.Background(), TokenSet{AccessToken: "at-1"}, nil)
+	if err != nil {
+		t.Fatalf("FetchModels failed: %v", err)
+	}
+	if seenIntent != "craft" || seenPurpose != "conversation" || seenIDE != "WorkBuddy" {
+		t.Fatalf("unexpected accountAPIHeaders: intent=%q purpose=%q ide=%q", seenIntent, seenPurpose, seenIDE)
+	}
+	if consoleCalled {
+		t.Fatalf("expected /v3/config success to avoid fallback to /console/enterprises/personal/models")
+	}
+	if len(models) != 4 {
+		t.Fatalf("expected 4 models (3 cli + 1 custom, excluding legacy deepseek-v4.1), got %+v", models)
+	}
+	if models[0].Slug != "deepseek-v4.1-flash-sg" || models[0].DisplayName != "Deepseek-V4.1-Flash (SG)" {
+		t.Fatalf("expected -sg variant disambiguated to (SG), got %+v", models[0])
+	}
+	if models[1].Slug != "deepseek-v4.1-flash" || models[1].DisplayName != "Deepseek-V4.1-Flash" {
+		t.Fatalf("expected plain base model to keep bare name, got %+v", models[1])
+	}
+	if models[3].Slug != "custom:corp|corp" || models[3].DisplayName != "Corp Model" {
+		t.Fatalf("expected enterprise custom: model appended, got %+v", models[3])
+	}
+}
+
+func TestWorkBuddyFetchModelsFallbackConfigInfoList(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v3/config":
+			w.WriteHeader(http.StatusNotFound)
+		case "/console/enterprises/personal/models":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0,
+				"data": map[string]any{
+					"config_info_list": []any{
+						map[string]any{
+							"config_name":    "deepseek-v4.1-flash",
+							"usage":          "chat_completion",
+							"display_config": map[string]any{"display_name": "DeepSeek V4.1 Flash"},
+						},
+						map[string]any{
+							"config_name": "nes-fast-complete",
+							"usage":       "completion",
+						},
+					},
+				},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	cn := NewWorkBuddyVendor(srv.Client(), false, time.Now)
+	cn.site.chatBase = srv.URL
+
+	models, err := cn.FetchModels(context.Background(), TokenSet{AccessToken: "at-2"}, nil)
+	if err != nil {
+		t.Fatalf("FetchModels fallback failed: %v", err)
+	}
+	if len(models) != 1 || models[0].Slug != "deepseek-v4.1-flash" || models[0].DisplayName != "DeepSeek V4.1 Flash" {
+		t.Fatalf("unexpected fallback models: %+v", models)
+	}
+}

@@ -429,10 +429,10 @@ func (a *AdminAPI) aiLatestVersion(w http.ResponseWriter, r *http.Request) {
 
 	var prompt string
 	if feed.Success {
-		prompt = fmt.Sprintf("下面是从客户端「%s」（标识：%s）官方更新页提取的文本摘要（来自 %s）。\n%s\n\n当前 User-Agent：%s\n当前使用的版本：%s\n\n请只根据上面的摘要归纳：\n1. version 填该客户端最新「正式版」的版本号（去掉 v / rust-v 等 tag 前缀，只留版本号本身；没有比当前版本更新的正式版时，填当前版本号）。\n2. 没有比当前版本更新的正式版（只有预发布或无更新）时，视为已是最新，known 填 true。\n3. note 用一句话说明依据（来源与版本发布日期）。摘要中找不到可判断的内容时 known 填 false。\n4. 只输出一个 JSON 对象：{\"version\":\"x.y.z\",\"known\":true,\"note\":\"一句话说明\"}。不要输出其他任何文字或代码块围栏。",
+		prompt = fmt.Sprintf("下面是从客户端「%s」（标识：%s）官方更新页提取的文本摘要（来自 %s）。\n%s\n\n当前 User-Agent：%s\n当前使用的版本：%s\n\n请只根据上面的摘要归纳：\n1. version 填该客户端已发布的最新版本（允许灰度版 [灰度中]、测试版、beta、alpha、rc、preview 等预发布版本；去掉 v / rust-v 等 tag 前缀，只留版本号本身，如 5.12.2 或 0.149.0-alpha.4；没有比当前版本更新的版本时，填当前版本号）。\n2. 只要摘要中存在比当前版本更新的版本（包括灰度版/测试版/预发布版），就应返回该最新版本并将 known 填 true；确实没有更新时 known 填 true 并填当前版本号。\n3. note 用一句话说明依据（来源、版本号与发布日期，若为灰度/测试版可注明）。摘要中完全找不到版本号时 known 填 false。\n4. 只输出一个 JSON 对象：{\"version\":\"x.y.z\",\"known\":true,\"note\":\"一句话说明\"}。不要输出其他任何文字或代码块围栏。",
 			prof.Name, prof.Key, feed.SourceLabels, feed.Facts, userAgent, curVer)
 	} else {
-		prompt = fmt.Sprintf("请告诉我以下软件客户端当前官方最新发布的稳定版本号。\n\n客户端名称：%s（标识：%s）\n当前 User-Agent：%s\n当前使用的版本：%s\n\n要求：\n1. version 只填版本号本身（例如 1.2.3，不要 v 前缀，不要整段 User-Agent）。\n2. 如果你确定该客户端的最新稳定版本，known 填 true；不确定或不知道该客户端时 known 填 false，此时 version 可留空。\n3. 只输出一个 JSON 对象，格式：{\"version\":\"x.y.z\",\"known\":true,\"note\":\"一句话说明\"}。不要输出其他任何文字或代码块围栏。",
+		prompt = fmt.Sprintf("请告诉我以下软件客户端当前官方最新发布的版本号（允许灰度版、测试版、beta、alpha、rc、preview 等已公开发布的版本）。\n\n客户端名称：%s（标识：%s）\n当前 User-Agent：%s\n当前使用的版本：%s\n\n要求：\n1. version 只填版本号本身（例如 1.2.3 或 1.2.3-beta.1，不要 v 前缀，不要整段 User-Agent）。\n2. 如果你确定该客户端的最新版本，known 填 true；不确定或不知道该客户端时 known 填 false，此时 version 可留空。\n3. 只输出一个 JSON 对象，格式：{\"version\":\"x.y.z\",\"known\":true,\"note\":\"一句话说明\"}。不要输出其他任何文字或代码块围栏。",
 			prof.Name, prof.Key, userAgent, curVer)
 	}
 	aiText, aerr := a.d.AiComplete(r.Context(), prompt)
@@ -459,11 +459,11 @@ func (a *AdminAPI) aiLatestVersion(w http.ResponseWriter, r *http.Request) {
 	case float64:
 		rawVer = fmt.Sprintf("%g", v)
 	}
-	latest := strings.TrimLeft(strings.TrimSpace(rawVer), "vV")
+	latest := normalizeVersionTag(rawVer)
 	useVer := false
 	if latest != "" {
 		if feed.Success {
-			useVer = strings.EqualFold(latest, curVer) || strings.Contains(feed.Facts, latest)
+			useVer = strings.EqualFold(latest, curVer) || strings.Contains(strings.ToLower(feed.Facts), strings.ToLower(latest))
 		} else {
 			useVer = known
 		}
@@ -574,11 +574,71 @@ func ptrStr(p *string) string {
 	return *p
 }
 
+func normalizeVersionTag(raw string) string {
+	s := strings.TrimSpace(raw)
+	for _, prefix := range []string{"rust-v", "rust-V", "v", "V"} {
+		if strings.HasPrefix(s, prefix) {
+			s = strings.TrimSpace(s[len(prefix):])
+			break
+		}
+	}
+	return s
+}
+
 func extractJSONBlock(raw string) string {
-	start := strings.IndexByte(raw, '{')
-	end := strings.LastIndexByte(raw, '}')
-	if start >= 0 && end > start {
-		return raw[start : end+1]
+	// 扫描所有成对平衡的 JSON 对象，优先返回合法 JSON 且包含 "version" 的块，避免 AI 附带思考/注释中的额外花括号干扰解析。
+	var fallback string
+	inStr := false
+	escaped := false
+	depth := 0
+	start := -1
+	for i := 0; i < len(raw); i++ {
+		ch := raw[i]
+		if inStr {
+			if escaped {
+				escaped = false
+				continue
+			}
+			if ch == '\\' {
+				escaped = true
+			} else if ch == '"' {
+				inStr = false
+			}
+			continue
+		}
+		if ch == '"' {
+			inStr = true
+			continue
+		}
+		if ch == '{' {
+			if depth == 0 {
+				start = i
+			}
+			depth++
+		} else if ch == '}' && depth > 0 {
+			depth--
+			if depth == 0 && start >= 0 {
+				cand := raw[start : i+1]
+				var obj map[string]any
+				if json.Unmarshal([]byte(cand), &obj) == nil {
+					if _, hasVer := obj["version"]; hasVer {
+						return cand
+					}
+					if fallback == "" {
+						fallback = cand
+					}
+				}
+				start = -1
+			}
+		}
+	}
+	if fallback != "" {
+		return fallback
+	}
+	s := strings.IndexByte(raw, '{')
+	e := strings.LastIndexByte(raw, '}')
+	if s >= 0 && e > s {
+		return raw[s : e+1]
 	}
 	return raw
 }

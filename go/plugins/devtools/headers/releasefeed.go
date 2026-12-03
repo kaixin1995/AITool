@@ -62,7 +62,10 @@ var knownSources = map[string][]releaseSource{
 		{kind: "antigravity-app", label: "Antigravity App/Desktop 官方更新日志", url: "https://antigravity.google/docs/changelog"},
 	},
 	"workbuddy": {
-		{kind: "changelog", label: "官方更新页: workbuddy.cn/docs/workbuddy/Changelog", url: "https://www.workbuddy.cn/docs/workbuddy/Changelog"},
+		{kind: "workbuddy-changelog", label: "官方更新页: workbuddy.cn/docs/workbuddy/Changelog", url: "https://www.workbuddy.cn/docs/workbuddy/Changelog"},
+	},
+	"workbuddyglobal": {
+		{kind: "workbuddy-changelog", label: "官方更新页: workbuddy.ai/docs/workbuddy/Changelog", url: "https://www.workbuddy.ai/docs/workbuddy/Changelog"},
 	},
 }
 
@@ -213,6 +216,9 @@ var (
 	reAntigravityCli   = regexp.MustCompile(`(?is)<article\b[^>]*\sid=["']rel-cli-(\d+\.\d+\.\d+)["'][^>]*>(.*?)</article>`)
 	reHTMLTimeTag      = regexp.MustCompile(`(?i)<time\b[^>]*>([^<]+)</time>`)
 	reScriptStyleBlock = regexp.MustCompile(`(?is)<(script|style|noscript|svg)\b[^>]*>.*?</(script|style|noscript|svg)>`)
+	reMainOrArticle    = regexp.MustCompile(`(?is)<(main|article)\b[^>]*>(.*?)</(main|article)>`)
+	reNavAsideBlock    = regexp.MustCompile(`(?is)<(nav|aside|header|footer)\b[^>]*>.*?</(nav|aside|header|footer)>`)
+	reBlockEndTag      = regexp.MustCompile(`(?i)</(?:h[1-6]|p|li|div|section|article|tr)>|<br\s*/?>`)
 	reSemverStrict     = regexp.MustCompile(`^\d+\.\d+\.\d+$`)
 	reHTMLTags         = regexp.MustCompile(`<[^>]+>`)
 	reWhitespace       = regexp.MustCompile(`\s+`)
@@ -263,6 +269,57 @@ func extractAntigravityChangelogDigest(html string, desktop bool) string {
 	return "- " + productName + " 官方正式版：" + m[1] + "（" + dateText + "）"
 }
 
+func extractWorkBuddyChangelogDigest(html string) string {
+	src := reScriptStyleBlock.ReplaceAllString(html, " ")
+	if m := reMainOrArticle.FindStringSubmatch(src); len(m) >= 3 && strings.TrimSpace(m[2]) != "" {
+		src = m[2]
+	} else {
+		src = reNavAsideBlock.ReplaceAllString(src, " ")
+	}
+	src = reBlockEndTag.ReplaceAllString(src, "\n")
+	src = reHTMLTags.ReplaceAllString(src, " ")
+	src = strings.NewReplacer(
+		"&nbsp;", " ",
+		"&amp;", "&",
+		"&lt;", "<",
+		"&gt;", ">",
+		"&#x200B;", "",
+		"&#8203;", "",
+		"\u200b", "",
+	).Replace(src)
+	lines := strings.Split(src, "\n")
+	var cleaned []string
+	for _, ln := range lines {
+		ln = reWhitespace.ReplaceAllString(strings.TrimSpace(ln), " ")
+		if ln != "" {
+			cleaned = append(cleaned, ln)
+		}
+	}
+	text := strings.Join(cleaned, "\n")
+	// 若仍残留顶部导航，定位到“WorkBuddy 更新日志”或“Changelog”标题开始截取。
+	for _, anchor := range []string{"WorkBuddy 更新日志", "Changelog"} {
+		if idx := strings.Index(text, anchor); idx > 0 && idx < 2000 {
+			text = text[idx:]
+			break
+		}
+	}
+	return truncateRunes(strings.TrimSpace(text), 2500)
+}
+
+func truncateRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 || len(s) <= maxRunes {
+		return s
+	}
+	count := 0
+	for i := range s {
+		if count == maxRunes {
+			return s[:i]
+		}
+		count++
+	}
+	return s
+}
+
 func parseFeedLines(kind, body string) []string {
 	switch kind {
 	case "npm":
@@ -277,6 +334,11 @@ func parseFeedLines(kind, body string) []string {
 		return nil
 	case "antigravity-cli":
 		if d := extractAntigravityChangelogDigest(body, false); d != "" {
+			return []string{d}
+		}
+		return nil
+	case "workbuddy-changelog":
+		if d := extractWorkBuddyChangelogDigest(body); d != "" {
 			return []string{d}
 		}
 		return nil
@@ -299,9 +361,7 @@ func parseFeedLines(kind, body string) []string {
 		text := reScriptStyleBlock.ReplaceAllString(body, " ")
 		text = reHTMLTags.ReplaceAllString(text, " ")
 		text = reWhitespace.ReplaceAllString(strings.TrimSpace(text), " ")
-		if len(text) > 3000 {
-			text = text[:3000]
-		}
+		text = truncateRunes(text, 3000)
 		if text == "" {
 			return nil
 		}

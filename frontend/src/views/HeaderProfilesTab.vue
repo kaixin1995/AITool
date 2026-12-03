@@ -349,7 +349,7 @@ onMounted(() => {
         </div>
 
         <div class="card-body">
-          <p class="profile-desc">{{ p.description || '暂无说明' }}</p>
+          <p v-if="p.description && p.description.trim()" class="profile-desc">{{ p.description }}</p>
 
           <div class="headers-summary">
             <span class="summary-label">包含特征头：</span>

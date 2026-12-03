@@ -389,29 +389,27 @@ func (v *WorkBuddyVendor) FetchModels(ctx context.Context, token TokenSet, extra
 	}
 	effBase := wbResolveAccountEndpoint(v.site.chatBase, extraJSON)
 	headers := v.accountAPIHeaders(strings.TrimSpace(token.AccessToken), extraJSON)
+	isCN := v.site.key == workBuddyCN.key
+
+	// 优先调用 /v3/config（对齐 magpie-plugins liveModels）：
+	// 仅取 agents[name==="cli"].models + 企业 custom: 模型，避免把控制台停用/非 CLI 旧模型（如 deepseek-v4.1）混入。
+	v3Data, v3Err := v.probeModelEndpoint(ctx, effBase, []string{"/v3/config"}, headers)
+	if errors.Is(v3Err, ErrModelUnauthorized) {
+		return nil, ErrModelUnauthorized
+	}
+	if v3Data != nil {
+		if models := wbParseModelPayload(v3Data, true, isCN); len(models) > 0 {
+			return wbDisambiguateDisplayNames(models), nil
+		}
+	}
+
+	// /v3/config 不可用或未返回模型时，回退至企业个人目录接口。
 	entPaths := []string{"/console/enterprises/personal/models"}
 	if v.site.key == workBuddyGlobal.key {
 		entPaths = []string{"/v2/enterprises/personal/models", "/console/enterprises/personal/models"}
 	}
-
-	var entData, v3Data any
-	var entErr, v3Err error
-	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		entData, entErr = v.probeModelEndpoint(ctx, effBase, entPaths, headers)
-	}()
-	go func() {
-		defer wg.Done()
-		v3Data, v3Err = v.probeModelEndpoint(ctx, effBase, []string{"/v3/config"}, headers)
-	}()
-	wg.Wait()
-
+	entData, entErr := v.probeModelEndpoint(ctx, effBase, entPaths, headers)
 	if errors.Is(entErr, ErrModelUnauthorized) {
-		return nil, ErrModelUnauthorized
-	}
-	if errors.Is(v3Err, ErrModelUnauthorized) {
 		return nil, ErrModelUnauthorized
 	}
 	if entData == nil && v3Data == nil {
@@ -422,71 +420,14 @@ func (v *WorkBuddyVendor) FetchModels(ctx context.Context, token TokenSet, extra
 		if v3Err != nil {
 			ve = v3Err.Error()
 		}
-		return nil, fmt.Errorf("模型接口全部失败：企业目录 %s；/v3/config %s", ee, ve)
+		return nil, fmt.Errorf("模型接口全部失败：/v3/config %s；企业目录 %s", ve, ee)
 	}
-
-	var merged []RemoteModel
-	seen := map[string]bool{}
-	var cliLists []map[string]bool
-	nonChatIDs := map[string]bool{}
-	isCN := v.site.key == workBuddyCN.key
-	if isCN {
-		for _, payload := range []any{entData, v3Data} {
-			if payload == nil {
-				continue
-			}
-			if dm, ok := payload.(map[string]any); ok {
-				if cliIDs := wbCliModelIDs(dm); len(cliIDs) > 0 {
-					cliLists = append(cliLists, cliIDs)
-				}
-			}
-			chatSet := map[string]bool{}
-			for _, m := range wbParseModelPayload(payload, false, true) {
-				chatSet[strings.ToLower(m.Slug)] = true
-			}
-			for _, m := range wbParseModelPayload(payload, false, false) {
-				if !chatSet[strings.ToLower(m.Slug)] {
-					nonChatIDs[strings.ToLower(m.Slug)] = true
-				}
-			}
+	if entData != nil {
+		if models := wbParseModelPayload(entData, true, isCN); len(models) > 0 {
+			return wbDisambiguateDisplayNames(models), nil
 		}
 	}
-	for _, payload := range []any{v3Data, entData} {
-		if payload == nil {
-			continue
-		}
-		for _, m := range wbParseModelPayload(payload, false, isCN) {
-			k := strings.ToLower(m.Slug)
-			if !seen[k] {
-				seen[k] = true
-				merged = append(merged, m)
-			}
-		}
-	}
-	if isCN {
-		filtered := merged[:0]
-		for _, m := range merged {
-			k := strings.ToLower(m.Slug)
-			if nonChatIDs[k] {
-				continue
-			}
-			inAllCli := true
-			for _, cl := range cliLists {
-				if !cl[k] {
-					inAllCli = false
-					break
-				}
-			}
-			if inAllCli {
-				filtered = append(filtered, m)
-			}
-		}
-		merged = filtered
-	}
-	if len(merged) == 0 {
-		return nil, errors.New("模型接口未返回任何可用模型")
-	}
-	return merged, nil
+	return nil, errors.New("模型接口未返回任何可用模型")
 }
 
 func (v *WorkBuddyVendor) probeModelEndpoint(ctx context.Context, baseURL string, paths []string, headers map[string]string) (any, error) {
@@ -525,29 +466,6 @@ func (v *WorkBuddyVendor) probeModelEndpoint(ctx context.Context, baseURL string
 	return nil, errors.New(lastErr)
 }
 
-func wbCliModelIDs(data map[string]any) map[string]bool {
-	out := map[string]bool{}
-	agents, ok := data["agents"].([]any)
-	if !ok {
-		return out
-	}
-	for _, raw := range agents {
-		a, ok := raw.(map[string]any)
-		if !ok || !strings.EqualFold(jsonGetString(a, "name"), "cli") {
-			continue
-		}
-		if arr, ok := a["models"].([]any); ok {
-			for _, idRaw := range arr {
-				if s, ok := idRaw.(string); ok && strings.TrimSpace(s) != "" {
-					out[strings.ToLower(strings.TrimSpace(s))] = true
-				}
-			}
-		}
-		break
-	}
-	return out
-}
-
 func wbHasNonChatPrefix(id string) bool {
 	low := strings.ToLower(id)
 	return strings.HasPrefix(low, "nes-") || strings.HasPrefix(low, "completion-") || strings.HasPrefix(low, "codewise-")
@@ -574,16 +492,56 @@ func wbParseModelPayload(data any, applyCliFilter, applyNonChatFilter bool) []Re
 	if !ok {
 		return nil
 	}
-	modelsArr, ok := dm["models"].([]any)
-	if !ok {
-		return nil
+	// 兼容企业目录的 config_info_list 响应格式（仅取 usage == "chat_completion"）。
+	if cfgList, hasCfg := dm["config_info_list"].([]any); hasCfg {
+		var out []RemoteModel
+		seen := map[string]bool{}
+		for _, raw := range cfgList {
+			item, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			usage := jsonGetString(item, "usage")
+			if usage != "" && !strings.EqualFold(usage, "chat_completion") {
+				continue
+			}
+			mid := jsonGetString(item, "config_name")
+			if mid == "" {
+				mid = jsonGetString(item, "id")
+			}
+			if mid == "" || (applyNonChatFilter && wbHasNonChatPrefix(mid)) {
+				continue
+			}
+			k := strings.ToLower(mid)
+			if seen[k] {
+				continue
+			}
+			seen[k] = true
+			name := ""
+			if disp := jsonGetMap(item, "display_config"); disp != nil {
+				name = jsonGetString(disp, "display_name")
+			}
+			if name == "" {
+				name = jsonGetString(item, "name")
+			}
+			if name == "" {
+				name = mid
+			}
+			out = append(out, RemoteModel{Slug: mid, DisplayName: name})
+		}
+		if len(out) > 0 {
+			return out
+		}
 	}
+	modelsArr, _ := dm["models"].([]any)
 	var cliIDs []string
+	hasCliAgent := false
 	if applyCliFilter {
 		if agents, ok := dm["agents"].([]any); ok {
 			for _, raw := range agents {
 				a, ok := raw.(map[string]any)
 				if ok && strings.EqualFold(jsonGetString(a, "name"), "cli") {
+					hasCliAgent = true
 					if ids, ok := a["models"].([]any); ok {
 						for _, idRaw := range ids {
 							if s, ok := idRaw.(string); ok && strings.TrimSpace(s) != "" {
@@ -595,6 +553,9 @@ func wbParseModelPayload(data any, applyCliFilter, applyNonChatFilter bool) []Re
 				}
 			}
 		}
+	}
+	if len(modelsArr) == 0 && len(cliIDs) == 0 {
+		return nil
 	}
 	type infoEntry struct {
 		name      string
@@ -634,33 +595,101 @@ func wbParseModelPayload(data any, applyCliFilter, applyNonChatFilter bool) []Re
 		info[k] = infoEntry{name: name, disabled: dis, maxOutput: maxOut, tags: tags}
 	}
 	idsToEmit := order
-	if len(cliIDs) > 0 {
-		idsToEmit = cliIDs
+	if hasCliAgent {
+		// 对齐 magpie-plugins liveModels (plugins#1015)：以 agents[name="cli"].models 为主，并追加企业 custom: 模型。
+		idsToEmit = make([]string, 0, len(cliIDs)+4)
+		idsToEmit = append(idsToEmit, cliIDs...)
+		for _, mid := range order {
+			if strings.HasPrefix(mid, "custom:") {
+				idsToEmit = append(idsToEmit, mid)
+			}
+		}
 	}
 	var out []RemoteModel
 	emitted := map[string]bool{}
 	for _, id := range idsToEmit {
 		k := strings.ToLower(id)
+		if emitted[k] {
+			continue
+		}
 		entry, ok := info[k]
-		if !ok || entry.disabled || emitted[k] {
+		if ok && entry.disabled {
+			continue
+		}
+		if !ok && !hasCliAgent {
 			continue
 		}
 		if applyNonChatFilter {
 			isImg := false
-			for _, tag := range entry.tags {
-				if strings.EqualFold(tag, "text-to-image") {
-					isImg = true
-					break
+			if ok {
+				for _, tag := range entry.tags {
+					if strings.EqualFold(tag, "text-to-image") {
+						isImg = true
+						break
+					}
 				}
 			}
-			if wbHasNonChatPrefix(id) || (entry.maxOutput > 0 && entry.maxOutput <= 256) || isImg {
+			if wbHasNonChatPrefix(id) || (ok && entry.maxOutput > 0 && entry.maxOutput <= 256) || isImg {
 				continue
 			}
 		}
+		name := id
+		if ok && entry.name != "" {
+			name = entry.name
+		}
 		emitted[k] = true
-		out = append(out, RemoteModel{Slug: id, DisplayName: entry.name})
+		out = append(out, RemoteModel{Slug: id, DisplayName: name})
 	}
 	return out
+}
+
+// wbDisambiguateDisplayNames 对齐 magpie-plugins#1881：
+// 同名模型（如 deepseek-v4.1-flash 与 deepseek-v4.1-flash-sg 均为 Deepseek-V4.1-Flash）中，
+// 其余所有 ID 均以 base.Slug + "-" 开头的基准模型保留裸名，变体附加 " (SUFFIX)"；
+// 若无基准前缀，首位保留裸名，其余附加 " (slug)"。
+func wbDisambiguateDisplayNames(models []RemoteModel) []RemoteModel {
+	groups := map[string][]int{}
+	for i, m := range models {
+		groups[m.DisplayName] = append(groups[m.DisplayName], i)
+	}
+	for name, idxs := range groups {
+		if len(idxs) < 2 {
+			continue
+		}
+		baseIdx := idxs[0]
+		for _, cand := range idxs {
+			prefix := models[cand].Slug + "-"
+			allMatch := true
+			for _, other := range idxs {
+				if other == cand {
+					continue
+				}
+				if !strings.HasPrefix(models[other].Slug, prefix) {
+					allMatch = false
+					break
+				}
+			}
+			if allMatch {
+				baseIdx = cand
+				break
+			}
+		}
+		basePrefix := models[baseIdx].Slug + "-"
+		for _, idx := range idxs {
+			if idx == baseIdx {
+				continue
+			}
+			if strings.HasPrefix(models[idx].Slug, basePrefix) {
+				rest := models[idx].Slug[len(basePrefix):]
+				if rest != "" {
+					models[idx].DisplayName = fmt.Sprintf("%s (%s)", name, strings.ToUpper(rest))
+					continue
+				}
+			}
+			models[idx].DisplayName = fmt.Sprintf("%s (%s)", name, models[idx].Slug)
+		}
+	}
+	return models
 }
 
 func (v *WorkBuddyVendor) QueryQuota(ctx context.Context, token TokenSet, extraJSON *string) (QuotaResult, error) {
@@ -861,6 +890,8 @@ func (v *WorkBuddyVendor) accountAPIHeaders(accessToken string, extraJSON *strin
 	h["X-IDE-Type"] = "WorkBuddy"
 	h["X-IDE-Name"] = "WorkBuddy"
 	h["X-IDE-Version"] = domain.WorkBuddyClientVersion
+	h["X-Agent-Intent"] = "craft"
+	h["X-Agent-Purpose"] = "conversation"
 	if uid := tryGetExtraString(extraJSON, "uid"); uid != "" {
 		h["X-Machine-ID"] = DeriveWorkBuddyFingerprint("machine", uid)
 		h["X-Session-ID"] = DeriveWorkBuddyFingerprint("session", uid)

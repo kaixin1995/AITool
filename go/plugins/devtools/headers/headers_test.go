@@ -111,3 +111,81 @@ func TestAntigravityReleaseFeedDigest(t *testing.T) {
 		t.Fatalf("antigravity-cli digest mismatch: %+v", cliLines)
 	}
 }
+
+func TestWorkBuddyChangelogDigestAndGlobalSource(t *testing.T) {
+	glSrcs, ok := knownSources["workbuddyglobal"]
+	if !ok || len(glSrcs) == 0 || glSrcs[0].url != "https://www.workbuddy.ai/docs/workbuddy/Changelog" {
+		t.Fatalf("missing or wrong workbuddyglobal source: %+v", glSrcs)
+	}
+	cnHTML := `<html><body><nav><div>侧边栏链接1</div><div>侧边栏链接2</div></nav><main><h1>WorkBuddy 更新日志&#x200B;</h1><h2>5.12.2 版本发布 🚀（2026-11-30）[灰度中]</h2><ul><li>修复 Windows 升级白屏</li></ul></main></body></html>`
+	cnLines := parseFeedLines("workbuddy-changelog", cnHTML)
+	if len(cnLines) != 1 || !strings.Contains(cnLines[0], "5.12.2") || strings.Contains(cnLines[0], "侧边栏链接1") {
+		t.Fatalf("CN changelog digest mismatch: %+v", cnLines)
+	}
+
+	glHTML := `<html><body><aside>Sidebar Nav</aside><article><h1>Changelog</h1><h2>5.11.4</h2><p>2026-11-28</p></article></body></html>`
+	glLines := parseFeedLines("workbuddy-changelog", glHTML)
+	if len(glLines) != 1 || !strings.Contains(glLines[0], "5.11.4") || strings.Contains(glLines[0], "Sidebar Nav") {
+		t.Fatalf("Global changelog digest mismatch: %+v", glLines)
+	}
+}
+
+func TestExtractJSONBlockAndPrereleaseUpgrade(t *testing.T) {
+	noisy := "<think>check {foo: bar} first</think>\n```json\n{\"version\":\"rust-v0.154.0-alpha.1\",\"known\":true,\"note\":\"测试版发布\"}\n```\nextra {ignored}"
+	got := extractJSONBlock(noisy)
+	if !strings.Contains(got, `"version":"rust-v0.154.0-alpha.1"`) {
+		t.Fatalf("extractJSONBlock failed on noisy output: %q", got)
+	}
+	if v := normalizeVersionTag("rust-v0.154.0-alpha.1"); v != "0.154.0-alpha.1" {
+		t.Fatalf("normalizeVersionTag failed: %q", v)
+	}
+
+	dir := t.TempDir()
+	cat := headerprofile.NewCatalog(filepath.Join(dir, "profiles.json"), "")
+	wbGlobal, err := cat.GetByKey(headerprofile.KeyWorkBuddyGlobal)
+	if err != nil || wbGlobal == nil {
+		t.Fatalf("missing WorkBuddyGlobal built-in: %v", err)
+	}
+
+	// 通过 mock RoundTripper 拦截 workbuddy.ai/docs/workbuddy/Changelog
+	mockClient := &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if req.URL.String() == "https://www.workbuddy.ai/docs/workbuddy/Changelog" {
+				rec := httptest.NewRecorder()
+				_, _ = rec.WriteString(`<main><h1>Changelog</h1><h2>5.11.4 (2026-11-28) [Preview]</h2></main>`)
+				return rec.Result(), nil
+			}
+			rec := httptest.NewRecorder()
+			rec.WriteHeader(http.StatusNotFound)
+			return rec.Result(), nil
+		}),
+	}
+	var seenPrompt string
+	p := NewPlugin(Deps{
+		Catalog:     cat,
+		ReleaseFeed: NewReleaseFeedService(mockClient),
+		AiComplete: func(_ context.Context, prompt string) (string, error) {
+			seenPrompt = prompt
+			return "```json\n{\"version\":\"v5.11.4\",\"known\":true,\"note\":\"workbuddy.ai 官方更新页 5.11.4 测试版\"}\n```", nil
+		},
+	})
+	r := chi.NewRouter()
+	r.Route(AdminPrefix, p.Admin().Mount)
+
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, AdminPrefix+"/"+wbGlobal.Id+"/ai-latest-version", nil))
+	if w.Code != 200 {
+		t.Fatalf("WorkBuddyGlobal ai-latest-version status=%d body=%s", w.Code, w.Body.String())
+	}
+	body := w.Body.String()
+	if !strings.Contains(body, `"latestVersion":"5.11.4"`) || !strings.Contains(body, `"changed":true`) || !strings.Contains(body, `workbuddy-ai/5.11.4`) {
+		t.Fatalf("WorkBuddyGlobal upgrade response mismatch: %s", body)
+	}
+	if !strings.Contains(seenPrompt, "workbuddy.ai/docs/workbuddy/Changelog") || !strings.Contains(seenPrompt, "允许灰度版") {
+		t.Fatalf("prompt should include global changelog source and allow prereleases: %s", seenPrompt)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
