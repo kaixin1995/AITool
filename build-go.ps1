@@ -34,11 +34,15 @@ if ([string]::IsNullOrWhiteSpace($GoBin)) {
 }
 
 if ([string]::IsNullOrWhiteSpace($Version)) {
-    try {
-        $gitDesc = (& git -C $RepoRoot rev-parse --short HEAD 2>$null).Trim()
-        $Version = if ($gitDesc) { "2.0.0-$gitDesc" } else { "2.0.0-dev" }
-    } catch {
-        $Version = "2.0.0-dev"
+    $verFile = Join-Path $GoDir "internal\config\version.go"
+    if (Test-Path $verFile) {
+        $m = Select-String -Path $verFile -Pattern 'Version\s*=\s*"([^"]+)"' | Select-Object -First 1
+        if ($m -and $m.Matches.Count -gt 0) {
+            $Version = $m.Matches[0].Groups[1].Value.Trim()
+        }
+    }
+    if ([string]::IsNullOrWhiteSpace($Version)) {
+        $Version = "2.0.0"
     }
 }
 $BuildTime = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")

@@ -123,8 +123,8 @@ func (p *Plugin) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"hasPassword":     hasPassword,
 		"isAuthenticated": isAuthenticated,
 		"captchaRequired": p.Captcha != nil,
-		"version":         config.Version,
-		"buildTime":       config.BuildTime,
+		"version":         config.EffectiveVersion(),
+		"buildTime":       config.EffectiveBuildTime(),
 		"features":        feats,
 	})
 }

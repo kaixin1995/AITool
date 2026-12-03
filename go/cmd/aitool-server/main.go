@@ -44,7 +44,7 @@ func main() {
 	flag.Parse()
 
 	if *showVersion {
-		fmt.Printf("aitool-server %s (%s built %s)\n", config.Version, buildFlavor, config.BuildTime)
+		fmt.Printf("aitool-server %s (%s built %s)\n", config.EffectiveVersion(), buildFlavor, config.EffectiveBuildTime())
 		return
 	}
 
@@ -210,7 +210,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	addr := cfg.ListenAddr()
-	logger.Info("宿主: 启动", "addr", addr, "flavor", buildFlavor, "wasm", wasmEng.Enabled(), "version", config.Version, "buildTime", config.BuildTime)
+	logger.Info("宿主: 启动", "addr", addr, "flavor", buildFlavor, "wasm", wasmEng.Enabled(), "version", config.EffectiveVersion(), "buildTime", config.EffectiveBuildTime())
 	if err := srv.ListenAndServe(ctx, addr); err != nil {
 		logger.Error("宿主: HTTP 服务异常退出", "error", err)
 		k.Shutdown(context.Background())
