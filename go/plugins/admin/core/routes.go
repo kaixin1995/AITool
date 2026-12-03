@@ -7,6 +7,7 @@ package core
 import (
 	"encoding/json"
 	"net/http"
+	"sort"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
@@ -43,42 +44,123 @@ func (p *Plugin) mountCompatibility(r chi.Router) {
 
 // ---- 路由入口 ----
 
-// routeEntries 入口列表（candidateCount=启用规则数；displayName=首个规则上游模型组）。
+// routeEntries 入口列表（对齐 .NET GetRouteEntriesAsync：合并 ProxyRouteEntries 与 ProxyRouteRules.ExternalModelName，
+// 避免历史纯规则入口如老库迁移入口缺失；统计全部规则数、回填模型库 DisplayName 并按入口名排序）。
 func (p *Plugin) routeEntries(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
 	var entries []domain.ProxyRouteEntry
-	if err := storage.QueryAll(r.Context(), p.d.Reader, &entries, `1=1`); err != nil {
+	if err := storage.QueryAll(ctx, p.d.Reader, &entries, `1=1`); err != nil {
 		fail(w, 500, err.Error(), domain.ErrInternal)
 		return
 	}
-	var rules []domain.ProxyRouteRule
-	if err := storage.QueryAll(r.Context(), p.d.Reader, &rules, `IsEnabled = 1`); err != nil {
+	var allRules []domain.ProxyRouteRule
+	if err := storage.QueryAll(ctx, p.d.Reader, &allRules, `1=1`); err != nil {
 		fail(w, 500, err.Error(), domain.ErrInternal)
 		return
+	}
+	var models []domain.ModelLibraryItem
+	if err := storage.QueryAll(ctx, p.d.Reader, &models, `1=1`); err != nil {
+		fail(w, 500, err.Error(), domain.ErrInternal)
+		return
+	}
+
+	entriesByName := make(map[string]domain.ProxyRouteEntry, len(entries))
+	nameSet := make(map[string]struct{}, len(entries)+len(allRules))
+	for _, e := range entries {
+		entriesByName[e.EntryName] = e
+		nameSet[e.EntryName] = struct{}{}
 	}
 	countByModel := map[string]int{}
-	firstUpstream := map[string]string{}
 	refsByModel := map[string]bool{}
-	for _, rule := range rules {
+	for _, rule := range allRules {
 		countByModel[rule.ExternalModelName]++
-		if _, ok := firstUpstream[rule.ExternalModelName]; !ok {
-			firstUpstream[rule.ExternalModelName] = rule.UpstreamModelName
-		}
-		if rule.TargetKind == "RouteEntry" {
+		nameSet[rule.ExternalModelName] = struct{}{}
+		if isRouteEntryRef(rule) {
 			refsByModel[rule.ExternalModelName] = true
 		}
 	}
-	items := make([]map[string]any, 0, len(entries))
-	for _, e := range entries {
-		displayName := firstUpstream[e.EntryName]
+	displayByModel := make(map[string]string, len(models))
+	for _, m := range models {
+		if m.DisplayName != "" {
+			displayByModel[m.ModelName] = m.DisplayName
+		}
+	}
+
+	entryNames := make([]string, 0, len(nameSet))
+	for name := range nameSet {
+		if strings.TrimSpace(name) == "" {
+			continue
+		}
+		entryNames = append(entryNames, name)
+	}
+	sort.Strings(entryNames)
+
+	items := make([]map[string]any, 0, len(entryNames))
+	for _, name := range entryNames {
+		var entryID any
+		var managedByPoolID any
+		isDisabled := false
+		if e, exists := entriesByName[name]; exists {
+			entryID = e.Id
+			managedByPoolID = e.ManagedByPoolId
+			isDisabled = e.IsDisabled
+		}
+		var displayName any
+		if dn, okDN := displayByModel[name]; okDN {
+			displayName = dn
+		}
 		items = append(items, map[string]any{
-			"entryId": e.Id, "managedByPoolId": e.ManagedByPoolId,
-			"hasRouteReferences": refsByModel[e.EntryName],
-			"isDisabled":         e.IsDisabled, "entryName": e.EntryName,
-			"displayName":    &displayName,
-			"candidateCount": countByModel[e.EntryName],
+			"entryId":            entryID,
+			"managedByPoolId":    managedByPoolID,
+			"hasRouteReferences": refsByModel[name],
+			"isDisabled":         isDisabled,
+			"entryName":          name,
+			"displayName":        displayName,
+			"candidateCount":     countByModel[name],
 		})
 	}
 	ok(w, items, "")
+}
+
+func isRouteEntryRef(r domain.ProxyRouteRule) bool {
+	return strings.EqualFold(strings.TrimSpace(r.TargetKind), "RouteEntry")
+}
+
+func normalizeRuleTargetKind(kind string) string {
+	trimmed := strings.TrimSpace(kind)
+	if trimmed == "" {
+		return "Site"
+	}
+	return trimmed
+}
+
+func computeReferenceStatus(rule domain.ProxyRouteRule, entryById map[string]domain.ProxyRouteEntry, allRules []domain.ProxyRouteRule) any {
+	if !isRouteEntryRef(rule) {
+		if normalizeRuleTargetKind(rule.TargetKind) == "Site" {
+			return nil
+		}
+		return "Invalid"
+	}
+	tid := strings.ToLower(strings.TrimSpace(deref(rule.TargetRouteEntryId)))
+	if tid == "" {
+		return "Missing"
+	}
+	src, exists := entryById[tid]
+	if !exists {
+		return "Missing"
+	}
+	if src.IsDisabled {
+		return "Disabled"
+	}
+	if src.EntryName == rule.ExternalModelName {
+		return "Invalid"
+	}
+	for _, other := range allRules {
+		if other.ExternalModelName == src.EntryName && normalizeRuleTargetKind(other.TargetKind) != "Site" {
+			return "Nested"
+		}
+	}
+	return "Valid"
 }
 
 func (p *Plugin) createRouteEntry(w http.ResponseWriter, r *http.Request) {
@@ -89,7 +171,18 @@ func (p *Plugin) createRouteEntry(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "entryName 必填", domain.ErrValidation)
 		return
 	}
-	e := domain.ProxyRouteEntry{Id: newGUID(), EntryName: strings.TrimSpace(in.EntryName), CreatedAt: domain.NowDbTime()}
+	name := strings.TrimSpace(in.EntryName)
+	var existingEntry domain.ProxyRouteEntry
+	if found, _ := storage.QueryFirst(r.Context(), p.d.Reader, &existingEntry, `EntryName = ?`, name); found {
+		fail(w, http.StatusConflict, "入口名已存在", "duplicate_entry_name")
+		return
+	}
+	var existingRule domain.ProxyRouteRule
+	if found, _ := storage.QueryFirst(r.Context(), p.d.Reader, &existingRule, `ExternalModelName = ?`, name); found {
+		fail(w, http.StatusConflict, "入口名已存在", "duplicate_entry_name")
+		return
+	}
+	e := domain.ProxyRouteEntry{Id: newGUID(), EntryName: name, CreatedAt: domain.NowDbTime()}
 	if err := storage.Insert(r.Context(), p.d.Writer, &e); err != nil {
 		fail(w, http.StatusConflict, "入口名已存在", "duplicate_entry_name")
 		return
@@ -106,22 +199,44 @@ func (p *Plugin) setRouteEntryEnabled(w http.ResponseWriter, r *http.Request) {
 	if !readBody(w, r, &in) {
 		return
 	}
+	name := strings.TrimSpace(in.EntryName)
+	if name == "" {
+		fail(w, 400, "entryName 必填", domain.ErrValidation)
+		return
+	}
 	var e domain.ProxyRouteEntry
-	found, _ := storage.QueryFirst(r.Context(), p.d.Reader, &e, `EntryName = ?`, in.EntryName)
+	found, _ := storage.QueryFirst(r.Context(), p.d.Reader, &e, `EntryName = ?`, name)
 	if !found {
-		fail(w, 404, "入口不存在", domain.ErrNotFound)
+		var rule domain.ProxyRouteRule
+		hasRules, _ := storage.QueryFirst(r.Context(), p.d.Reader, &rule, `ExternalModelName = ?`, name)
+		if !hasRules {
+			fail(w, 404, "入口不存在", domain.ErrNotFound)
+			return
+		}
+		e = domain.ProxyRouteEntry{
+			Id:         newGUID(),
+			EntryName:  name,
+			IsDisabled: !in.IsEnabled,
+			CreatedAt:  domain.NowDbTime(),
+		}
+		if err := storage.Insert(r.Context(), p.d.Writer, &e); err != nil {
+			fail(w, 500, err.Error(), domain.ErrInternal)
+			return
+		}
+		p.changed()
+		ok(w, map[string]any{"entryName": name, "isEnabled": in.IsEnabled}, "已更新")
 		return
 	}
 	e.IsDisabled = !in.IsEnabled
-	if err := storage.Update(r.Context(), p.d.Writer, &e, `Id = ?`, e.Id); err != nil {
+	if err := storage.Update(r.Context(), p.d.Writer, &e, `LOWER(Id) = LOWER(?)`, e.Id); err != nil {
 		fail(w, 500, err.Error(), domain.ErrInternal)
 		return
 	}
 	p.changed()
-	ok(w, nil, "已更新")
+	ok(w, map[string]any{"entryName": name, "isEnabled": in.IsEnabled}, "已更新")
 }
 
-// deleteRouteEntry 引用保护：被其他入口引用时需 confirmReferenced=true。
+// deleteRouteEntry 引用保护：兼容纯规则历史入口；号池托管入口拒绝删除；被其他入口引用时需 confirmReferenced=true。
 func (p *Plugin) deleteRouteEntry(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		EntryName         string `json:"entryName"`
@@ -130,25 +245,59 @@ func (p *Plugin) deleteRouteEntry(w http.ResponseWriter, r *http.Request) {
 	if !readBody(w, r, &in) {
 		return
 	}
-	// 引用检查：其他入口的 RouteEntry 规则指向本入口
-	var refs []domain.ProxyRouteRule
-	if err := storage.QueryAll(r.Context(), p.d.Reader, &refs, `TargetKind = 'RouteEntry' AND TargetRouteEntryName = ? AND ExternalModelName <> ?`,
-		in.EntryName, in.EntryName); err != nil {
+	name := strings.TrimSpace(in.EntryName)
+	if name == "" {
+		fail(w, 400, "entryName 必填", domain.ErrValidation)
+		return
+	}
+	ctx := r.Context()
+	var entry domain.ProxyRouteEntry
+	hasEntry, _ := storage.QueryFirst(ctx, p.d.Reader, &entry, `EntryName = ?`, name)
+	var ownRules []domain.ProxyRouteRule
+	if err := storage.QueryAll(ctx, p.d.Reader, &ownRules, `ExternalModelName = ?`, name); err != nil {
 		fail(w, 500, err.Error(), domain.ErrInternal)
 		return
+	}
+	if !hasEntry && len(ownRules) == 0 {
+		fail(w, 404, "入口不存在", domain.ErrNotFound)
+		return
+	}
+	if hasEntry && entry.ManagedByPoolId != nil {
+		fail(w, http.StatusConflict, "号池托管入口不能手工修改", "pool_managed_entry")
+		return
+	}
+	// 引用检查：其他入口的 RouteEntry 规则指向本入口（按 ID 或名称匹配）
+	var refs []domain.ProxyRouteRule
+	if hasEntry {
+		if err := storage.QueryAll(ctx, p.d.Reader, &refs,
+			`TargetKind = 'RouteEntry' AND (LOWER(TargetRouteEntryId) = LOWER(?) OR TargetRouteEntryName = ?) AND ExternalModelName <> ?`,
+			entry.Id, name, name); err != nil {
+			fail(w, 500, err.Error(), domain.ErrInternal)
+			return
+		}
+	} else {
+		if err := storage.QueryAll(ctx, p.d.Reader, &refs,
+			`TargetKind = 'RouteEntry' AND TargetRouteEntryName = ? AND ExternalModelName <> ?`,
+			name, name); err != nil {
+			fail(w, 500, err.Error(), domain.ErrInternal)
+			return
+		}
 	}
 	if len(refs) > 0 && !in.ConfirmReferenced {
 		fail(w, http.StatusConflict, "该入口被其他路由引用，需确认后删除", "entry_referenced")
 		return
 	}
-	n, err := storage.Delete(r.Context(), p.d.Writer, &domain.ProxyRouteEntry{}, `EntryName = ?`, in.EntryName)
-	if err != nil || n == 0 {
-		fail(w, 404, "入口不存在", domain.ErrNotFound)
-		return
+	if hasEntry {
+		if _, err := storage.Delete(ctx, p.d.Writer, &domain.ProxyRouteEntry{}, `EntryName = ?`, name); err != nil {
+			fail(w, 500, err.Error(), domain.ErrInternal)
+			return
+		}
 	}
-	if _, err := storage.Delete(r.Context(), p.d.Writer, &domain.ProxyRouteRule{}, `ExternalModelName = ?`, in.EntryName); err != nil {
-		fail(w, 500, err.Error(), domain.ErrInternal)
-		return
+	if len(ownRules) > 0 {
+		if _, err := storage.Delete(ctx, p.d.Writer, &domain.ProxyRouteRule{}, `ExternalModelName = ?`, name); err != nil {
+			fail(w, 500, err.Error(), domain.ErrInternal)
+			return
+		}
 	}
 	p.changed()
 	ok(w, nil, "已删除")
@@ -157,49 +306,82 @@ func (p *Plugin) deleteRouteEntry(w http.ResponseWriter, r *http.Request) {
 // ---- 辅助视图 ----
 
 func (p *Plugin) routeSiteInstances(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
 	var mappings []domain.SiteModelMapping
-	if err := storage.QueryAll(r.Context(), p.d.Reader, &mappings, `IsEnabled = 1`); err != nil {
+	if err := storage.QueryAll(ctx, p.d.Reader, &mappings, `IsEnabled = 1`); err != nil {
 		fail(w, 500, err.Error(), domain.ErrInternal)
 		return
 	}
 	var sites []domain.Site
-	if err := storage.QueryAll(r.Context(), p.d.Reader, &sites, `1=1`); err != nil {
+	if err := storage.QueryAll(ctx, p.d.Reader, &sites, `1=1`); err != nil {
 		fail(w, 500, err.Error(), domain.ErrInternal)
 		return
 	}
-	siteById := map[string]domain.Site{}
-	for _, s := range sites {
-		siteById[s.Id] = s
+	var models []domain.ModelLibraryItem
+	if err := storage.QueryAll(ctx, p.d.Reader, &models, `IsEnabled = 1`); err != nil {
+		fail(w, 500, err.Error(), domain.ErrInternal)
+		return
 	}
-	items := make([]map[string]any, 0, len(mappings))
+	siteById := make(map[string]domain.Site, len(sites))
+	for _, s := range sites {
+		siteById[strings.ToLower(s.Id)] = s
+	}
+	enabledModel := make(map[string]bool, len(models))
+	for _, m := range models {
+		enabledModel[strings.ToLower(m.Id)] = true
+	}
+	type instRow struct {
+		siteId, siteName, siteModelName, protocolType string
+		siteEnabled                                   bool
+	}
+	rows := make([]instRow, 0, len(mappings))
 	for _, m := range mappings {
-		s := siteById[m.SiteId]
+		s, okSite := siteById[strings.ToLower(m.SiteId)]
+		if !okSite || !s.IsEnabled || !enabledModel[strings.ToLower(m.ModelLibraryItemId)] {
+			continue
+		}
+		rows = append(rows, instRow{
+			siteId:        s.Id,
+			siteName:      s.Name,
+			siteModelName: m.RemoteModelName,
+			protocolType:  metadata.ResolveSiteProtocolType(s.SupportsOpenAi, s.SupportsAnthropic, s.SupportsResponses, s.ProtocolType),
+			siteEnabled:   s.IsEnabled,
+		})
+	}
+	sort.Slice(rows, func(i, j int) bool {
+		if rows[i].siteName != rows[j].siteName {
+			return rows[i].siteName < rows[j].siteName
+		}
+		return rows[i].siteModelName < rows[j].siteModelName
+	})
+	items := make([]map[string]any, 0, len(rows))
+	for _, row := range rows {
 		items = append(items, map[string]any{
-			"siteId": m.SiteId, "siteName": s.Name, "siteModelName": m.RemoteModelName,
-			"protocolType": metadata.ResolveSiteProtocolType(s.SupportsOpenAi, s.SupportsAnthropic, s.SupportsResponses, s.ProtocolType),
-			"siteEnabled":  s.IsEnabled,
+			"siteId": row.siteId, "siteName": row.siteName, "siteModelName": row.siteModelName,
+			"protocolType": row.protocolType, "siteEnabled": row.siteEnabled,
 		})
 	}
 	ok(w, items, "")
 }
 
 func (p *Plugin) routeModels(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
 	var models []domain.ModelLibraryItem
-	if err := storage.QueryAll(r.Context(), p.d.Reader, &models, `IsEnabled = 1`); err != nil {
+	if err := storage.QueryAll(ctx, p.d.Reader, &models, `IsEnabled = 1`); err != nil {
 		fail(w, 500, err.Error(), domain.ErrInternal)
 		return
 	}
 	var mappings []domain.SiteModelMapping
-	if err := storage.QueryAll(r.Context(), p.d.Reader, &mappings, `IsEnabled = 1`); err != nil {
+	if err := storage.QueryAll(ctx, p.d.Reader, &mappings, `IsEnabled = 1`); err != nil {
 		fail(w, 500, err.Error(), domain.ErrInternal)
 		return
 	}
 	countByModel := map[string]int{}
 	for _, m := range mappings {
-		countByModel[m.ModelLibraryItemId]++
+		countByModel[strings.ToLower(m.ModelLibraryItemId)]++
 	}
 	var rules []domain.ProxyRouteRule
-	if err := storage.QueryAll(r.Context(), p.d.Reader, &rules, `IsEnabled = 1`); err != nil {
+	if err := storage.QueryAll(ctx, p.d.Reader, &rules, `1=1`); err != nil {
 		fail(w, 500, err.Error(), domain.ErrInternal)
 		return
 	}
@@ -207,37 +389,69 @@ func (p *Plugin) routeModels(w http.ResponseWriter, r *http.Request) {
 	for _, rule := range rules {
 		hasRules[rule.ExternalModelName] = true
 	}
+	sort.Slice(models, func(i, j int) bool { return models[i].DisplayName < models[j].DisplayName })
 	items := make([]map[string]any, 0, len(models))
 	for _, m := range models {
+		cnt := countByModel[strings.ToLower(m.Id)]
+		if cnt == 0 {
+			continue
+		}
 		items = append(items, map[string]any{
 			"modelName": m.ModelName, "displayName": m.DisplayName,
-			"siteCount": countByModel[m.Id], "hasRouteRules": hasRules[m.ModelName],
+			"siteCount": cnt, "hasRouteRules": hasRules[m.ModelName],
 		})
 	}
 	ok(w, items, "")
 }
 
 func (p *Plugin) routeDiscoverSites(w http.ResponseWriter, r *http.Request) {
-	modelName := r.URL.Query().Get("modelName")
+	ctx := r.Context()
+	modelName := strings.TrimSpace(r.URL.Query().Get("modelName"))
+	if modelName == "" {
+		ok(w, []any{}, "")
+		return
+	}
 	var mappings []domain.SiteModelMapping
-	if err := storage.QueryAll(r.Context(), p.d.Reader, &mappings, `IsEnabled = 1 AND RemoteModelName = ?`, modelName); err != nil {
+	if err := storage.QueryAll(ctx, p.d.Reader, &mappings, `IsEnabled = 1`); err != nil {
 		fail(w, 500, err.Error(), domain.ErrInternal)
 		return
 	}
 	var sites []domain.Site
-	if err := storage.QueryAll(r.Context(), p.d.Reader, &sites, `1=1`); err != nil {
+	if err := storage.QueryAll(ctx, p.d.Reader, &sites, `IsEnabled = 1`); err != nil {
 		fail(w, 500, err.Error(), domain.ErrInternal)
 		return
 	}
-	siteById := map[string]domain.Site{}
-	for _, s := range sites {
-		siteById[s.Id] = s
+	var models []domain.ModelLibraryItem
+	if err := storage.QueryAll(ctx, p.d.Reader, &models, `IsEnabled = 1`); err != nil {
+		fail(w, 500, err.Error(), domain.ErrInternal)
+		return
 	}
-	items := make([]map[string]any, 0, len(mappings))
+	siteById := make(map[string]domain.Site, len(sites))
+	for _, s := range sites {
+		siteById[strings.ToLower(s.Id)] = s
+	}
+	modelNameById := make(map[string]string, len(models))
+	for _, m := range models {
+		modelNameById[strings.ToLower(m.Id)] = m.ModelName
+	}
+	seen := map[string]bool{}
+	items := make([]map[string]any, 0)
 	for _, m := range mappings {
-		s := siteById[m.SiteId]
+		s, okSite := siteById[strings.ToLower(m.SiteId)]
+		if !okSite {
+			continue
+		}
+		libName := modelNameById[strings.ToLower(m.ModelLibraryItemId)]
+		if m.RemoteModelName != modelName && libName != modelName {
+			continue
+		}
+		dedupKey := strings.ToLower(s.Id) + "|" + m.RemoteModelName
+		if seen[dedupKey] {
+			continue
+		}
+		seen[dedupKey] = true
 		items = append(items, map[string]any{
-			"siteId": m.SiteId, "siteName": s.Name, "remoteModelName": m.RemoteModelName,
+			"siteId": s.Id, "siteName": s.Name, "remoteModelName": m.RemoteModelName,
 			"siteEnabled": s.IsEnabled,
 		})
 	}
@@ -247,57 +461,83 @@ func (p *Plugin) routeDiscoverSites(w http.ResponseWriter, r *http.Request) {
 // ---- 规则列表/保存 ----
 
 func (p *Plugin) routeRulesList(w http.ResponseWriter, r *http.Request) {
-	modelName := r.URL.Query().Get("modelName")
-	var rules []domain.ProxyRouteRule
-	if err := storage.QueryAll(r.Context(), p.d.Reader, &rules, `ExternalModelName = ?`, modelName); err != nil {
+	ctx := r.Context()
+	modelName := strings.TrimSpace(r.URL.Query().Get("modelName"))
+	var allRules []domain.ProxyRouteRule
+	if err := storage.QueryAll(ctx, p.d.Reader, &allRules, `1=1 ORDER BY Priority ASC`); err != nil {
 		fail(w, 500, err.Error(), domain.ErrInternal)
 		return
+	}
+	var rules []domain.ProxyRouteRule
+	for _, rule := range allRules {
+		if rule.ExternalModelName == modelName {
+			rules = append(rules, rule)
+		}
 	}
 	var sites []domain.Site
-	if err := storage.QueryAll(r.Context(), p.d.Reader, &sites, `1=1`); err != nil {
+	if err := storage.QueryAll(ctx, p.d.Reader, &sites, `1=1`); err != nil {
 		fail(w, 500, err.Error(), domain.ErrInternal)
 		return
 	}
-	siteById := map[string]domain.Site{}
+	siteById := make(map[string]domain.Site, len(sites))
 	for _, s := range sites {
-		siteById[s.Id] = s
+		siteById[strings.ToLower(s.Id)] = s
 	}
 	var entries []domain.ProxyRouteEntry
-	if err := storage.QueryAll(r.Context(), p.d.Reader, &entries, `1=1`); err != nil {
+	if err := storage.QueryAll(ctx, p.d.Reader, &entries, `1=1`); err != nil {
 		fail(w, 500, err.Error(), domain.ErrInternal)
 		return
 	}
-	entryById := map[string]domain.ProxyRouteEntry{}
+	entryById := make(map[string]domain.ProxyRouteEntry, len(entries))
 	for _, e := range entries {
-		entryById[e.Id] = e
+		entryById[strings.ToLower(e.Id)] = e
+	}
+	var models []domain.ModelLibraryItem
+	if err := storage.QueryAll(ctx, p.d.Reader, &models, `1=1`); err != nil {
+		fail(w, 500, err.Error(), domain.ErrInternal)
+		return
+	}
+	modelNames := make(map[string]string, len(models))
+	for _, m := range models {
+		modelNames[m.ModelName] = m.ModelName
 	}
 	items := make([]map[string]any, 0, len(rules))
 	for _, rule := range rules {
-		s := siteById[rule.SiteId]
-		item := map[string]any{
-			"targetKind": rule.TargetKind, "ruleId": rule.Id,
-			"siteId": rule.SiteId, "siteName": s.Name, "siteEnabled": s.IsEnabled,
-			"upstreamModelName": rule.UpstreamModelName, "siteModelName": rule.SiteModelName,
-			"priority": rule.Priority, "modelPriority": rule.ModelPriority,
-			"instancePriority": rule.InstancePriority, "isEnabled": rule.IsEnabled,
-			"availabilityMode": rule.AvailabilityMode, "timeRangesJson": rule.TimeRangesJson,
+		s, hasSite := siteById[strings.ToLower(rule.SiteId)]
+		siteName := "(已删除站点)"
+		siteEnabled := false
+		if hasSite {
+			siteName = s.Name
+			siteEnabled = s.IsEnabled
 		}
-		if rule.TargetKind == "RouteEntry" {
+		kind := normalizeRuleTargetKind(rule.TargetKind)
+		item := map[string]any{
+			"targetKind": kind, "ruleId": rule.Id,
+			"siteId": rule.SiteId, "siteName": siteName, "siteEnabled": siteEnabled,
+			"upstreamModelName": rule.UpstreamModelName,
+			"modelDisplayName":  modelNames[rule.UpstreamModelName],
+			"siteModelName":     rule.SiteModelName,
+			"priority":          rule.Priority, "modelPriority": rule.ModelPriority,
+			"instancePriority": rule.InstancePriority, "isEnabled": rule.IsEnabled,
+			"availabilityMode": metadata.NormalizeAvailabilityMode(rule.AvailabilityMode),
+			"timeRangesJson":   metadata.NormalizeTimeRangesJson(rule.AvailabilityMode, rule.TimeRangesJson),
+		}
+		if kind == "RouteEntry" {
 			item["targetRouteEntryId"] = rule.TargetRouteEntryId
-			item["targetRouteEntryName"] = rule.TargetRouteEntryName
-			status := "Valid"
-			src, ok2 := entryById[deref(rule.TargetRouteEntryId)]
-			if !ok2 || src.IsDisabled {
-				status = "Invalid"
+			targetName := rule.TargetRouteEntryName
+			if src, okSrc := entryById[strings.ToLower(deref(rule.TargetRouteEntryId))]; okSrc {
+				n := src.EntryName
+				targetName = &n
 			}
-			item["referenceStatus"] = status
+			item["targetRouteEntryName"] = targetName
+			item["referenceStatus"] = computeReferenceStatus(rule, entryById, allRules)
 		}
 		items = append(items, item)
 	}
 	ok(w, items, "")
 }
 
-// saveRouteRules 事务整存：校验入口存在 → 删旧插新（Priority 按序 0..n）→ 更新入口名变更。
+// saveRouteRules 事务整存：兼容历史纯规则入口（缺失 ProxyRouteEntry 时自动补建）→ 校验引用图 → 删旧插新。
 func (p *Plugin) saveRouteRules(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		ExternalModelName       string           `json:"externalModelName"`
@@ -308,62 +548,154 @@ func (p *Plugin) saveRouteRules(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "externalModelName 必填", domain.ErrValidation)
 		return
 	}
+	entryName := strings.TrimSpace(in.ExternalModelName)
 	ctx := r.Context()
-	var entry domain.ProxyRouteEntry
-	found, _ := storage.QueryFirst(ctx, p.d.Reader, &entry, `EntryName = ?`, in.ExternalModelName)
-	if !found {
-		fail(w, 404, "路由入口不存在", domain.ErrNotFound)
+
+	var allEntries []domain.ProxyRouteEntry
+	if err := storage.QueryAll(ctx, p.d.Reader, &allEntries, `1=1`); err != nil {
+		fail(w, 500, err.Error(), domain.ErrInternal)
 		return
 	}
-	// 引用有效性预检
+	var allRules []domain.ProxyRouteRule
+	if err := storage.QueryAll(ctx, p.d.Reader, &allRules, `1=1`); err != nil {
+		fail(w, 500, err.Error(), domain.ErrInternal)
+		return
+	}
+	entryById := make(map[string]domain.ProxyRouteEntry, len(allEntries))
+	var existingEntry *domain.ProxyRouteEntry
+	for i := range allEntries {
+		entryById[strings.ToLower(allEntries[i].Id)] = allEntries[i]
+		if allEntries[i].EntryName == entryName {
+			cp := allEntries[i]
+			existingEntry = &cp
+		}
+	}
+	if existingEntry != nil && existingEntry.ManagedByPoolId != nil {
+		fail(w, http.StatusConflict, "号池托管入口不能手工修改", "pool_managed_entry")
+		return
+	}
+	oldRefByTarget := map[string]string{}
+	for _, old := range allRules {
+		if old.ExternalModelName == entryName && isRouteEntryRef(old) && old.TargetRouteEntryId != nil {
+			oldRefByTarget[strings.ToLower(*old.TargetRouteEntryId)] = deref(old.TargetRouteEntryName)
+		}
+	}
+
+	parentEntry := domain.ProxyRouteEntry{
+		Id:        newGUID(),
+		EntryName: entryName,
+		CreatedAt: domain.NowDbTime(),
+	}
+	if existingEntry != nil {
+		parentEntry = *existingEntry
+	}
+
+	// 引用有效性预检与嵌套环校验
+	parentIsReferenced := false
+	if existingEntry != nil {
+		for _, r0 := range allRules {
+			if isRouteEntryRef(r0) && strings.EqualFold(deref(r0.TargetRouteEntryId), existingEntry.Id) {
+				parentIsReferenced = true
+				break
+			}
+		}
+	}
 	for _, ri := range in.Rules {
-		if ri.TargetKind == "RouteEntry" {
-			if ri.TargetRouteEntryId == nil || *ri.TargetRouteEntryId == "" {
+		if normalizeRuleTargetKind(ri.TargetKind) == "RouteEntry" {
+			if ri.TargetRouteEntryId == nil || strings.TrimSpace(*ri.TargetRouteEntryId) == "" {
 				fail(w, 400, "引用规则缺少目标入口", domain.ErrValidation)
 				return
 			}
-			var src domain.ProxyRouteEntry
-			srcFound, _ := storage.QueryFirst(ctx, p.d.Reader, &src, `Id = ?`, *ri.TargetRouteEntryId)
-			if !srcFound || src.IsDisabled {
-				fail(w, http.StatusBadRequest, "引用目标入口无效或已禁用", "invalid_reference_target")
+			tidLower := strings.ToLower(strings.TrimSpace(*ri.TargetRouteEntryId))
+			src, srcFound := entryById[tidLower]
+			_, wasOldRef := oldRefByTarget[tidLower]
+			if !srcFound && !wasOldRef {
+				fail(w, http.StatusBadRequest, "引用目标入口不存在", "invalid_reference_target")
 				return
 			}
-			if src.Id == entry.Id {
-				fail(w, 400, "禁止自引用", domain.ErrValidation)
-				return
+			if srcFound {
+				if strings.EqualFold(src.Id, parentEntry.Id) || src.EntryName == entryName {
+					fail(w, 400, "入口不能引用自身", domain.ErrValidation)
+					return
+				}
+				if parentIsReferenced {
+					fail(w, 400, "被引用入口不能再引用其他入口（不允许嵌套引用）", domain.ErrValidation)
+					return
+				}
+				for _, r0 := range allRules {
+					if r0.ExternalModelName == src.EntryName && isRouteEntryRef(r0) {
+						fail(w, 400, "不能引用包含入口引用的入口（不允许嵌套引用）", domain.ErrValidation)
+						return
+					}
+				}
 			}
-		} else if ri.SiteId == "" || ri.SiteModelName == "" {
+		} else if strings.TrimSpace(ri.SiteId) == "" || strings.TrimSpace(ri.SiteModelName) == "" {
 			fail(w, 400, "站点规则缺少 siteId/siteModelName", domain.ErrValidation)
 			return
 		}
 	}
+
 	tx, err := p.d.Writer.Begin()
 	if err != nil {
 		fail(w, 500, err.Error(), domain.ErrInternal)
 		return
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, `DELETE FROM ProxyRouteRules WHERE ExternalModelName = ?`, in.ExternalModelName); err != nil {
+
+	if existingEntry == nil {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO ProxyRouteEntries (Id, EntryName, IsDisabled, CreatedAt) VALUES (?, ?, 0, ?)`,
+			parentEntry.Id, parentEntry.EntryName, parentEntry.CreatedAt); err != nil {
+			fail(w, 500, err.Error(), domain.ErrInternal)
+			return
+		}
+	}
+
+	if _, err := tx.ExecContext(ctx, `DELETE FROM ProxyRouteRules WHERE ExternalModelName = ?`, entryName); err != nil {
 		fail(w, 500, err.Error(), domain.ErrInternal)
 		return
 	}
+	modelOrder := map[string]int{}
+	modelCount := map[string]int{}
 	for i, ri := range in.Rules {
+		kind := normalizeRuleTargetKind(ri.TargetKind)
+		var model string
+		if kind == "RouteEntry" {
+			tidLower := strings.ToLower(strings.TrimSpace(*ri.TargetRouteEntryId))
+			if src, okSrc := entryById[tidLower]; okSrc {
+				model = src.EntryName
+			} else if ri.TargetRouteEntryName != nil && strings.TrimSpace(*ri.TargetRouteEntryName) != "" {
+				model = strings.TrimSpace(*ri.TargetRouteEntryName)
+			} else {
+				model = oldRefByTarget[tidLower]
+			}
+		} else {
+			model = strings.TrimSpace(ri.UpstreamModelName)
+			if model == "" {
+				model = strings.TrimSpace(ri.SiteModelName)
+			}
+		}
+		mPri, seenM := modelOrder[model]
+		if !seenM {
+			mPri = len(modelOrder)
+			modelOrder[model] = mPri
+		}
+		instPri := modelCount[model]
+		modelCount[model] = instPri + 1
+
 		row := domain.ProxyRouteRule{
-			Id: newGUID(), ExternalModelName: in.ExternalModelName,
-			UpstreamModelName: orDefault(ri.UpstreamModelName, in.ExternalModelName),
-			TargetKind:        orDefault(ri.TargetKind, "Site"),
+			Id: newGUID(), ExternalModelName: entryName,
+			UpstreamModelName: model,
+			TargetKind:        kind,
 			SiteId:            ri.SiteId, SiteModelName: ri.SiteModelName,
-			Priority: i, ModelPriority: 0, InstancePriority: 0,
+			Priority: i, ModelPriority: mPri, InstancePriority: instPri,
 			IsEnabled:        ri.IsEnabled,
 			AvailabilityMode: metadata.NormalizeAvailabilityMode(orDefault(ri.AvailabilityMode, "AllDay")),
-			TimeRangesJson:   ri.TimeRangesJson,
+			TimeRangesJson:   metadata.NormalizeTimeRangesJson(orDefault(ri.AvailabilityMode, "AllDay"), ri.TimeRangesJson),
 		}
-		if row.TargetKind == "RouteEntry" {
-			tid := *ri.TargetRouteEntryId
-			tname := ""
-			if ri.TargetRouteEntryName != nil {
-				tname = *ri.TargetRouteEntryName
-			}
+		if kind == "RouteEntry" {
+			tid := strings.TrimSpace(*ri.TargetRouteEntryId)
+			tname := model
 			row.TargetRouteEntryId = &tid
 			row.TargetRouteEntryName = &tname
 			row.SiteId = "00000000-0000-0000-0000-000000000000" // 引用规则无物理站点（NOT NULL 占位）
@@ -404,13 +736,13 @@ type routeRuleInput struct {
 func (p *Plugin) toggleRouteRule(w http.ResponseWriter, r *http.Request) {
 	ruleID := chi.URLParam(r, "ruleId")
 	var rule domain.ProxyRouteRule
-	found, _ := storage.QueryFirst(r.Context(), p.d.Reader, &rule, `Id = ?`, ruleID)
+	found, _ := storage.QueryFirst(r.Context(), p.d.Reader, &rule, `LOWER(Id) = LOWER(?)`, ruleID)
 	if !found {
 		fail(w, 404, "规则不存在", domain.ErrNotFound)
 		return
 	}
 	rule.IsEnabled = !rule.IsEnabled
-	if err := storage.Update(r.Context(), p.d.Writer, &rule, `Id = ?`, ruleID); err != nil {
+	if err := storage.Update(r.Context(), p.d.Writer, &rule, `LOWER(Id) = LOWER(?)`, rule.Id); err != nil {
 		fail(w, 500, err.Error(), domain.ErrInternal)
 		return
 	}
@@ -420,7 +752,7 @@ func (p *Plugin) toggleRouteRule(w http.ResponseWriter, r *http.Request) {
 
 func (p *Plugin) deleteRouteRule(w http.ResponseWriter, r *http.Request) {
 	ruleID := chi.URLParam(r, "ruleId")
-	n, err := storage.Delete(r.Context(), p.d.Writer, &domain.ProxyRouteRule{}, `Id = ?`, ruleID)
+	n, err := storage.Delete(r.Context(), p.d.Writer, &domain.ProxyRouteRule{}, `LOWER(Id) = LOWER(?)`, ruleID)
 	if err != nil {
 		fail(w, 500, err.Error(), domain.ErrInternal)
 		return
@@ -454,23 +786,36 @@ func (p *Plugin) savePoolQueue(w http.ResponseWriter, r *http.Request) {
 		RuleId string
 	}
 	var staleList []stale
+	loaded := make([]domain.ProxyRouteRule, 0, len(in.Rules))
 	for _, q := range in.Rules {
 		var rule domain.ProxyRouteRule
-		found, _ := storage.QueryFirst(ctx, p.d.Reader, &rule, `Id = ?`, q.RuleId)
+		found, _ := storage.QueryFirst(ctx, p.d.Reader, &rule, `LOWER(Id) = LOWER(?)`, q.RuleId)
 		if !found || rule.Priority != q.ExpectedPriority || rule.ModelPriority != q.ExpectedModelPriority ||
 			rule.InstancePriority != q.ExpectedInstancePriority || rule.IsEnabled != q.ExpectedIsEnabled {
 			staleList = append(staleList, stale{RuleId: q.RuleId})
 			continue
 		}
+		loaded = append(loaded, rule)
 	}
 	if len(staleList) > 0 {
 		fail(w, http.StatusConflict, "队列已被其他操作修改，请刷新后重试", "queue_conflict")
 		return
 	}
-	// 重排队：按提交顺序写 Priority
+	modelOrder := map[string]int{}
+	instanceCounts := map[string]int{}
+	// 重排队：按提交顺序写 Priority / ModelPriority / InstancePriority / IsEnabled
 	for i, q := range in.Rules {
+		um := loaded[i].UpstreamModelName
+		mp, okM := modelOrder[um]
+		if !okM {
+			mp = len(modelOrder)
+			modelOrder[um] = mp
+		}
+		ip := instanceCounts[um]
+		instanceCounts[um] = ip + 1
 		if _, err := p.d.Writer.ExecContext(ctx,
-			`UPDATE ProxyRouteRules SET Priority = ?, IsEnabled = ? WHERE Id = ?`, i, q.IsEnabled, q.RuleId); err != nil {
+			`UPDATE ProxyRouteRules SET Priority = ?, ModelPriority = ?, InstancePriority = ?, IsEnabled = ? WHERE LOWER(Id) = LOWER(?)`,
+			i, mp, ip, q.IsEnabled, loaded[i].Id); err != nil {
 			fail(w, 500, err.Error(), domain.ErrInternal)
 			return
 		}
@@ -479,40 +824,62 @@ func (p *Plugin) savePoolQueue(w http.ResponseWriter, r *http.Request) {
 	ok(w, map[string]any{"message": "已保存"}, "已保存")
 }
 
-// routeReferenceTargets 引用目标候选（排除自身与池托管入口；candidateCount 供前端展示）。
+// routeReferenceTargets 引用目标候选（对齐 .NET GetReferenceTargets：允许引用号池入口，拦截禁用/自引用/父为号池/嵌套引用）。
 func (p *Plugin) routeReferenceTargets(w http.ResponseWriter, r *http.Request) {
-	parent := r.URL.Query().Get("parentEntryName")
+	ctx := r.Context()
+	parentName := strings.TrimSpace(r.URL.Query().Get("parentEntryName"))
 	var entries []domain.ProxyRouteEntry
-	if err := storage.QueryAll(r.Context(), p.d.Reader, &entries, `1=1`); err != nil {
+	if err := storage.QueryAll(ctx, p.d.Reader, &entries, `1=1`); err != nil {
 		fail(w, 500, err.Error(), domain.ErrInternal)
 		return
 	}
-	var rules []domain.ProxyRouteRule
-	if err := storage.QueryAll(r.Context(), p.d.Reader, &rules, `IsEnabled = 1`); err != nil {
+	var allRules []domain.ProxyRouteRule
+	if err := storage.QueryAll(ctx, p.d.Reader, &allRules, `1=1`); err != nil {
 		fail(w, 500, err.Error(), domain.ErrInternal)
 		return
 	}
 	countByName := map[string]int{}
-	for _, rule := range rules {
-		countByName[rule.ExternalModelName]++
+	hasOutgoingRef := map[string]bool{}
+	var parentEntry *domain.ProxyRouteEntry
+	for i := range entries {
+		if entries[i].EntryName == parentName {
+			cp := entries[i]
+			parentEntry = &cp
+		}
 	}
+	parentIsReferenced := false
+	for _, rule := range allRules {
+		countByName[rule.ExternalModelName]++
+		if isRouteEntryRef(rule) {
+			hasOutgoingRef[rule.ExternalModelName] = true
+			if parentEntry != nil && strings.EqualFold(deref(rule.TargetRouteEntryId), parentEntry.Id) {
+				parentIsReferenced = true
+			}
+		}
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].EntryName < entries[j].EntryName })
 	items := make([]map[string]any, 0, len(entries))
 	for _, e := range entries {
-		if e.EntryName == parent {
-			continue
-		}
-		canSelect := e.ManagedByPoolId == nil && !e.IsDisabled
-		reason := ""
-		if e.ManagedByPoolId != nil {
-			reason = "号池托管入口不可手动引用"
-		} else if e.IsDisabled {
-			reason = "入口已禁用"
+		var reason any
+		switch {
+		case e.IsDisabled:
+			reason = "目标入口已禁用"
+		case parentEntry != nil && parentEntry.ManagedByPoolId != nil:
+			reason = "号池托管入口不能手工修改"
+		case e.EntryName == parentName || (parentEntry != nil && strings.EqualFold(e.Id, parentEntry.Id)):
+			reason = "入口不能引用自身"
+		case parentIsReferenced:
+			reason = "被引用入口不能再引用其他入口（不允许嵌套引用）"
+		case hasOutgoingRef[e.EntryName]:
+			reason = "不能引用包含入口引用的入口（不允许嵌套引用）"
 		}
 		items = append(items, map[string]any{
-			"entryId": e.Id, "entryName": e.EntryName,
+			"entryId":         e.Id,
+			"entryName":       e.EntryName,
 			"managedByPoolId": e.ManagedByPoolId,
 			"candidateCount":  countByName[e.EntryName],
-			"canSelect":       canSelect, "reason": &reason,
+			"canSelect":       reason == nil,
+			"reason":          reason,
 		})
 	}
 	ok(w, items, "")
