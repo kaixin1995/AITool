@@ -51,7 +51,7 @@ func (p *Plugin) Manifest() pluginsdk.PluginManifest {
 			pluginsdk.CapBackgroundJobs,
 		},
 		DefaultEnabled: true,
-		Description:    "40 条 20 分钟滑动调用追踪（磁盘缓存+4MB 放宽+敏感头脱敏+自动清理）、并发占有及熔断管理。",
+		Description:    "本地磁盘缓存保留最近 200 条/2 小时调用追踪（页面最多展示前 100 条、4MB 正文+256MB 自动清理+敏感头脱敏）、并发占有及熔断管理。",
 	}
 }
 

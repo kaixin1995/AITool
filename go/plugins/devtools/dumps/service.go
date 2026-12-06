@@ -29,7 +29,8 @@ const (
 	AdminPrefix         = "/api/admin/developer/invocations"
 	PluginID            = "aitool.devtools.dumps"
 	maxSamplesPerDayDir = 20
-	maxIndexItemsOnDisk = 200
+	maxIndexItemsOnDisk = 300
+	maxDisplayDumpItems = 100
 	maxSamplingMinutes  = 10
 	hookDumpsCtxKey     = "devtools.dumps.ctx"
 	configFileName      = "config.json"
@@ -1315,8 +1316,8 @@ func (a *AdminAPI) listDumps(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	if limit <= 0 {
-		limit = 50
+	if limit <= 0 || limit > maxDisplayDumpItems {
+		limit = maxDisplayDumpItems
 	}
 	writeJSON(w, http.StatusOK, domain.OK[any](a.svc.ListRecentDumps(limit)))
 }

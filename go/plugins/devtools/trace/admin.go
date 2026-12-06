@@ -124,6 +124,9 @@ func (a *AdminAPI) getInit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	entries := a.d.Store.ListMeta()
+	if len(entries) > MaxDisplayCount {
+		entries = entries[:MaxDisplayCount]
+	}
 	failed, pending := countSummary(entries)
 
 	var models []metadata.DeveloperDebugModel
@@ -184,6 +187,9 @@ func (a *AdminAPI) getList(w http.ResponseWriter, r *http.Request) {
 	}
 
 	entries := a.d.Store.ListMeta()
+	if len(entries) > MaxDisplayCount {
+		entries = entries[:MaxDisplayCount]
+	}
 	failedCount, pendingCount := countSummary(entries)
 	totalPages := 0
 	if len(entries) > 0 {

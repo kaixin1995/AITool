@@ -23,10 +23,11 @@ import (
 )
 
 const (
-	MaxEntryCount      = 40
-	EntryRetention     = 20 * time.Minute
+	MaxEntryCount      = 200               // 本地磁盘缓存放宽至保留最近 200 条
+	MaxDisplayCount    = 100               // 管理后台列表最多展示最新前 100 条
+	EntryRetention     = 2 * time.Hour     // 磁盘缓存放宽至保留 2 小时
 	MaxStoredBodyChars = 4 * 1024 * 1024   // 放宽至 4 MiB（落盘 gzip 存储，不再常驻内存）
-	MaxCacheDiskBytes  = 128 * 1024 * 1024 // traces 磁盘缓存硬上限 128 MiB，防爆盘
+	MaxCacheDiskBytes  = 256 * 1024 * 1024 // traces 磁盘缓存硬上限 256 MiB，防爆盘
 	bodyCompressMinLen = 2048
 )
 
@@ -68,7 +69,7 @@ type TraceAttempt struct {
 	respBodyGz []byte
 }
 
-// TraceEntry 单次请求完整跟踪条目（默认保留 20 分钟 / 最多 40 条 / 128 MiB 磁盘上限）。
+// TraceEntry 单次请求完整跟踪条目（本地缓存默认保留 2 小时 / 最多 200 条 / 256 MiB 磁盘上限，界面最多展示前 100 条）。
 type TraceEntry struct {
 	TraceID                string            `json:"traceId"`
 	RequestID              string            `json:"requestId"`

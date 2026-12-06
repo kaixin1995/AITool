@@ -192,7 +192,7 @@
 | 方法 | 端点 | 说明 |
 |------|------|------|
 | GET | `/init` | 计数 + 默认参数（defaultBaseUrl/defaultAccessKey）+ 可调试模型 |
-| GET | `/list?page=&pageSize=` | 追踪记录列表（内存环形 40 条） |
+| GET | `/list?page=&pageSize=` | 追踪记录列表（本地磁盘缓存 `cache/traces/` 保留最近 200 条/2 小时/256MB 配额，列表最多展示前 100 条） |
 | GET | `/{traceId}?summarize=` | 单次调用全链路详情（summarize 精简长文本） |
 | GET | `/concurrency` | 当前模型并发快照（近 6h） |
 | GET | `/circuit-breaker` | 熔断状态全量（站点+模型维度） |

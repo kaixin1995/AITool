@@ -412,7 +412,7 @@ onUnmounted(() => {
         </NRadioGroup>
 
         <span class="text-xs text-slate-400">
-          已加载最近 {{ filteredDumps.length }} 条抓包转储记录
+          已加载最近 {{ filteredDumps.length }} 条抓包转储记录（最多展示前 100 条，完整文件保存在本地 cache/diagnostic-dumps/）
         </span>
       </div>
 

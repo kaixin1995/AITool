@@ -46,9 +46,9 @@ func TestTraceStoreCapRedactSummarizeAndAPI(t *testing.T) {
 	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	store.Now = func() time.Time { return now }
 
-	// 1. Add 42 entries -> bounded to 40
+	// 1. Add MaxEntryCount+5 entries -> bounded to MaxEntryCount on store, and /list caps display to MaxDisplayCount (100)
 	var lastID string
-	for i := 0; i < 42; i++ {
+	for i := 0; i < MaxEntryCount+5; i++ {
 		longStr := strings.Repeat("a", 300)
 		reqBody, _ := json.Marshal(map[string]any{"msg": longStr})
 		lastID = store.AddRequest(TraceRequest{
@@ -95,7 +95,7 @@ func TestTraceStoreCapRedactSummarizeAndAPI(t *testing.T) {
 
 	for _, path := range []string{
 		AdminPrefix + "/init",
-		AdminPrefix + "/list?page=1&pageSize=10",
+		AdminPrefix + "/list?page=1&pageSize=100",
 		AdminPrefix + "/" + lastID + "?summarize=true",
 		AdminPrefix + "/concurrency",
 		AdminPrefix + "/circuit-breaker",
@@ -104,6 +104,9 @@ func TestTraceStoreCapRedactSummarizeAndAPI(t *testing.T) {
 		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
 		if w.Code != 200 {
 			t.Fatalf("%s status=%d body=%s", path, w.Code, w.Body.String())
+		}
+		if strings.Contains(path, "/list") && !strings.Contains(w.Body.String(), `"totalCount":100`) {
+			t.Fatalf("expected /list capped at MaxDisplayCount=100, got %s", w.Body.String())
 		}
 		if strings.Contains(path, lastID) {
 			if !strings.Contains(w.Body.String(), "[REDACTED]") ||

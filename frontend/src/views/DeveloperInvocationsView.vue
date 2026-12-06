@@ -136,7 +136,7 @@ const totalCount = ref(0)
 const failedCount = ref(0)
 const pendingCount = ref(0)
 const page = ref(1)
-const pageSize = 40
+const pageSize = 100
 const totalPages = ref(1)
 const expandedTraceIds = ref<Set<string>>(new Set())
 const details = ref<Record<string, DeveloperInvocationDetail>>({})
@@ -538,7 +538,7 @@ const paginationSummary = computed(() => {
   if (totalCount.value === 0) return '共 0 条记录'
   const start = (page.value - 1) * pageSize + 1
   const end = Math.min(page.value * pageSize, totalCount.value)
-  return `显示第 ${formatNumber(start)}-${formatNumber(end)} 条，共 ${formatNumber(totalCount.value)} 条，一页最多 40 条`
+  return `显示第 ${formatNumber(start)}-${formatNumber(end)} 条，共 ${formatNumber(totalCount.value)} 条（最多显示前 100 条）`
 })
 
 watch(activeTab, (tab) => {
@@ -584,7 +584,7 @@ onUnmounted(() => {
           <div class="trace-page-header">
             <div>
               <h2 class="pane-title">调用调试</h2>
-              <p class="pane-subtitle">内存中最多保留最近 40 条记录，且仅保留 20 分钟；一页全部展示，不分页</p>
+              <p class="pane-subtitle">本地磁盘缓存（cache/traces/）最多保留最近 200 条记录（保留 2 小时 / 256MB 上限自动清理），单条正文上限 4MB；页面最多展示前 100 条</p>
             </div>
             <div class="trace-toolbar">
               <label class="trace-refresh-switch">
