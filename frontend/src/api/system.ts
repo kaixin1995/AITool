@@ -56,13 +56,12 @@ export async function clearUsageLogs(clearAll: boolean, payload: ClearUsageLogsP
   return httpPost<{ deletedCount: number }>(`/api/admin/system/clear-usage-logs?clearAll=${clearAll}`, payload)
 }
 
-export type TlsMode = 'http' | 'http_and_https' | 'force_https'
+export type TlsMode = 'http' | 'https'
 
 export interface TlsSettings {
   mode: TlsMode
   domains: string
   strictDomain: boolean
-  httpsPort: number
   certFile: string
   keyFile: string
 }
@@ -82,7 +81,11 @@ export interface TlsCertInfo {
 export interface TlsStatus {
   settings: TlsSettings
   httpsListening: boolean
-  httpsAddr?: string
+  listenAddr?: string
+  listenPort?: number
+  activeScheme: TlsMode
+  primaryDomain?: string
+  entryUrl?: string
   cert: TlsCertInfo
 }
 

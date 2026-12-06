@@ -1,4 +1,5 @@
-// Package web 宿主 HTTP/HTTPS 层：安全响应头、域名绑定、强制 HTTPS、动态证书热重载、body 上限、gzip、静态 SPA 托管、动态内核路由代理。
+// Package web 宿主单端口 HTTP/HTTPS 层：安全响应头、域名绑定、同端口 HTTP/HTTPS 二选一热切换、
+// 动态证书热重载、body 上限、gzip、静态 SPA 托管、动态内核路由代理。
 package web
 
 import (
@@ -28,19 +29,17 @@ const (
 	shutdownWait   = 15 * time.Second
 )
 
-// Server 宿主 HTTP/HTTPS 服务器。
+// Server 宿主单端口 HTTP/HTTPS 服务器（端口启动时固定，HTTP 与 HTTPS 二选一不并存）。
 type Server struct {
 	Kernel   *kernel.Kernel
 	WWWRoot  string
 	InFlight *metrics.Gauge
 	TLS      *tlsconfig.Manager
 
-	tlsMu        sync.Mutex
-	handler      http.Handler
-	httpsSrv     *http.Server
-	httpsPort    int
-	httpsAddr    string
-	httpsRunning bool
+	tlsMu       sync.Mutex
+	listenAddr  string
+	listenPort  int
+	httpsActive atomic.Bool
 }
 
 // Handler 构建最终根路由。
@@ -49,7 +48,7 @@ type Server struct {
 func (s *Server) Handler() http.Handler {
 	root := chi.NewRouter()
 	root.Use(s.securityHeaders)
-	root.Use(s.domainAndHTTPSGuard)
+	root.Use(s.domainAndProtocolGuard)
 	root.Use(limitBody(maxRequestBody))
 	root.Use(gzipAPI)
 
@@ -82,7 +81,7 @@ func (s *Server) Handler() http.Handler {
 	return root
 }
 
-// ---- 安全头、域名绑定与强制 HTTPS 中间件 ----
+// ---- 安全头、域名绑定与单端口协议守卫中间件 ----
 
 func (s *Server) securityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -93,7 +92,7 @@ func (s *Server) securityHeaders(next http.Handler) http.Handler {
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			h.Set("Cache-Control", "no-store")
 		}
-		if s.TLS != nil && s.TLS.CurrentSettings().Mode == tlsconfig.ModeForceHTTPS {
+		if s.TLS != nil && s.TLS.CurrentSettings().Mode == tlsconfig.ModeHTTPS {
 			if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
 				h.Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
 			}
@@ -102,7 +101,7 @@ func (s *Server) securityHeaders(next http.Handler) http.Handler {
 	})
 }
 
-func (s *Server) domainAndHTTPSGuard(next http.Handler) http.Handler {
+func (s *Server) domainAndProtocolGuard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.TLS == nil {
 			next.ServeHTTP(w, r)
@@ -111,7 +110,7 @@ func (s *Server) domainAndHTTPSGuard(next http.Handler) http.Handler {
 		st := s.TLS.CurrentSettings()
 		isLocalHealth := r.URL.Path == "/health" && isLoopbackRemote(r.RemoteAddr)
 
-		// 1) 严格域名绑定：拒绝直接扫 IP 或未绑定的 Host
+		// 1) 严格域名绑定：拒绝直接扫 IP 或未绑定的 Host（本机 /health 探测豁免）
 		if st.StrictDomain && !isLocalHealth && !s.TLS.IsHostAllowed(r.Host) {
 			w.Header().Set("Content-Type", "application/json; charset=utf-8")
 			w.WriteHeader(http.StatusMisdirectedRequest)
@@ -119,35 +118,47 @@ func (s *Server) domainAndHTTPSGuard(next http.Handler) http.Handler {
 			return
 		}
 
-		// 2) 强制 HTTPS：HTTP 访问自动跳转到 HTTPS（本机 /health 探测豁免）
-		if st.Mode == tlsconfig.ModeForceHTTPS && !isLocalHealth &&
-			r.TLS == nil && !strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
-			targetHost := s.TLS.PrimaryDomain()
-			if targetHost == "" {
-				targetHost = tlsconfig.StripHostPort(r.Host)
-			}
-			if targetHost != "" {
-				if st.HTTPSPort > 0 && st.HTTPSPort != 443 {
-					if strings.Contains(targetHost, ":") {
-						targetHost = fmt.Sprintf("[%s]:%d", targetHost, st.HTTPSPort)
-					} else {
-						targetHost = fmt.Sprintf("%s:%d", targetHost, st.HTTPSPort)
-					}
-				} else if strings.Contains(targetHost, ":") {
-					targetHost = fmt.Sprintf("[%s]", targetHost)
-				}
-				targetURL := "https://" + targetHost + r.URL.RequestURI()
-				code := http.StatusMovedPermanently
-				if r.Method != http.MethodGet && r.Method != http.MethodHead {
-					code = http.StatusPermanentRedirect
-				}
-				http.Redirect(w, r, targetURL, code)
-				return
-			}
+		// 2) 单端口 HTTP/HTTPS 二选一防串线守卫：
+		//    当协议刚切换时，已有 keep-alive 旧连接若复用到新模式，立即强制关闭连接并 301/308 引导至当前生效协议。
+		//    （反向代理终止 TLS 且通过回环传入 X-Forwarded-Proto: https 时按 HTTPS 识别）
+		isHTTPSReq := r.TLS != nil || (isLoopbackRemote(r.RemoteAddr) && strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https"))
+		if st.Mode == tlsconfig.ModeHTTPS && !isHTTPSReq && !isLocalHealth {
+			s.redirectToActiveScheme(w, r, tlsconfig.ModeHTTPS)
+			return
+		}
+		if st.Mode == tlsconfig.ModeHTTP && r.TLS != nil {
+			s.redirectToActiveScheme(w, r, tlsconfig.ModeHTTP)
+			return
 		}
 
 		next.ServeHTTP(w, r)
 	})
+}
+
+func (s *Server) redirectToActiveScheme(w http.ResponseWriter, r *http.Request, targetScheme string) {
+	_, _, port := s.ListenerState()
+	targetHost := ""
+	if s.TLS != nil {
+		targetHost = s.TLS.PrimaryDomain()
+	}
+	if targetHost == "" {
+		targetHost = tlsconfig.StripHostPort(r.Host)
+	}
+	if port <= 0 {
+		port = tlsconfig.ParseListenPort(r.Host)
+	}
+	w.Header().Set("Connection", "close")
+	if base := tlsconfig.BuildEntryURL(targetScheme, targetHost, port); base != "" {
+		code := http.StatusMovedPermanently
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			code = http.StatusPermanentRedirect
+		}
+		http.Redirect(w, r, base+r.URL.RequestURI(), code)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(http.StatusUpgradeRequired)
+	_, _ = io.WriteString(w, `{"success":false,"data":null,"message":"协议模式已切换，请使用最新入口地址重新访问","errorCode":"protocol_mismatch"}`)
 }
 
 func isLoopbackRemote(remoteAddr string) bool {
@@ -183,8 +194,6 @@ type gzipResponseWriter struct {
 
 type syncOnce struct{ done atomic.Bool }
 
-// maybeCompress 首次 WriteHeader/Write 时判定：Content-Type 已定 → 立即决定是否压缩
-// （必须在 WriteHeader 透传前置好 Content-Encoding，否则头已固化）。
 func (g *gzipResponseWriter) maybeCompress() {
 	if !g.headerOnce.done.CompareAndSwap(false, true) {
 		return
@@ -223,7 +232,6 @@ func (g *gzipResponseWriter) Flush() {
 	}
 }
 
-// gzipAPI 中间件：请求进入时包装 writer；按首个写出的 Content-Type 决定是否压缩。
 func gzipAPI(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasPrefix(r.URL.Path, "/api/") {
@@ -245,15 +253,12 @@ func gzipAPI(next http.Handler) http.Handler {
 // ---- 静态与 SPA ----
 
 func (s *Server) serveStaticOrSPA(w http.ResponseWriter, r *http.Request) {
-	// /api 未匹配 → 401（对齐 .NET：认证守卫先于路由匹配，未认证一律 401 不泄露端点存在性；
-	// Phase 1 认证插件接管后，已认证的未知路径再回 JSON 404）。
 	if strings.HasPrefix(r.URL.Path, "/api/") {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(http.StatusUnauthorized)
 		_, _ = io.WriteString(w, `{"success":false,"data":null,"message":"未认证","errorCode":"unauthenticated"}`)
 		return
 	}
-	// /v1 与 /mcp 未匹配路由：JSON 404（代理端点自带 AccessKey 认证，不走 /api 守卫）。
 	if strings.HasPrefix(r.URL.Path, "/v1/") || strings.HasPrefix(r.URL.Path, "/mcp/") {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(http.StatusNotFound)
@@ -262,7 +267,6 @@ func (s *Server) serveStaticOrSPA(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if s.WWWRoot != "" {
-		// /assets/* 强缓存 1 年 immutable（对齐 .NET UseStaticFiles 策略，附加目录越界校验）。
 		if strings.HasPrefix(r.URL.Path, "/assets/") {
 			rootAbs, rerr := filepath.Abs(s.WWWRoot)
 			cand := filepath.Join(s.WWWRoot, filepath.Clean("/"+r.URL.Path))
@@ -280,7 +284,6 @@ func (s *Server) serveStaticOrSPA(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		// 其他 GET → index.html（SPA history fallback，no-cache）。
 		if r.Method == http.MethodGet || r.Method == http.MethodHead {
 			p := filepath.Join(s.WWWRoot, "index.html")
 			if data, err := os.ReadFile(p); err == nil {
@@ -311,130 +314,107 @@ func WWWRootExists(dir string) bool {
 	return err == nil && !fi.IsDir()
 }
 
-// HTTPSState 返回当前 HTTPS 监听状态（供 tlsconfig.Manager 展示）。
-func (s *Server) HTTPSState() (bool, string) {
+// ListenerState 返回当前单端口是否处于 HTTPS 态、固定监听地址与端口号（供 tlsconfig.Manager 展示）。
+func (s *Server) ListenerState() (bool, string, int) {
 	s.tlsMu.Lock()
-	defer s.tlsMu.Unlock()
-	return s.httpsRunning, s.httpsAddr
+	addr, port := s.listenAddr, s.listenPort
+	s.tlsMu.Unlock()
+	return s.httpsActive.Load(), addr, port
 }
 
-// ApplyTLS 动态启停或重绑原生 HTTPS 监听器（无需重启进程；证书内容变更时零断连热切换）。
+// ApplyTLS 原子切换同一固定端口上的 HTTP / HTTPS 协议模式（二选一，不重绑端口、不重启进程；
+// 处于 HTTPS 时证书文件更新由 tls.Config.GetCertificate 零断连热生效）。
 func (s *Server) ApplyTLS(st tlsconfig.Settings) error {
-	s.tlsMu.Lock()
-	defer s.tlsMu.Unlock()
-
 	if st.Mode == tlsconfig.ModeHTTP {
-		s.stopHTTPSLocked()
+		s.httpsActive.Store(false)
 		return nil
 	}
 	if s.TLS == nil || !s.TLS.HasLoadedCertificate() {
 		return fmt.Errorf("尚未加载有效 HTTPS 证书")
 	}
-	// 同端口已在运行：GetCertificate 自动取最新内存证书，无需重绑端口，零断连！
-	if s.httpsRunning && s.httpsPort == st.HTTPSPort {
-		return nil
+	s.httpsActive.Store(true)
+	return nil
+}
+
+// singlePortTLSListener 在单个固定 TCP 监听端口上按原子标志二选一提供 HTTP 或 TLS（HTTPS/HTTP2）。
+// Accept 本身无任何阻塞读，免疫慢连接攻击；切换协议无需重绑端口。
+type singlePortTLSListener struct {
+	net.Listener
+	server *Server
+	tlsCfg *tls.Config
+}
+
+func (l *singlePortTLSListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
 	}
-	h := s.handler
-	if h == nil {
-		h = s.Handler()
-		s.handler = h
+	if l.server.httpsActive.Load() && l.tlsCfg != nil {
+		return tls.Server(conn, l.tlsCfg), nil
 	}
-	addr := fmt.Sprintf(":%d", st.HTTPSPort)
+	return conn, nil
+}
+
+// ListenAndServe 在固定地址上启动单端口 HTTP/HTTPS 二选一服务（带优雅停机）。
+func (s *Server) ListenAndServe(baseCtx context.Context, addr string) error {
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
-		return fmt.Errorf("HTTPS 端口 %d 监听失败（%v）；如使用 443 端口请确认权限或执行 setcap 'cap_net_bind_service=+ep' aitool-server，或改用 8443 等非特权端口", st.HTTPSPort, err)
+		return err
 	}
-	tlsCfg := &tls.Config{
-		MinVersion:     tls.VersionTLS12,
-		GetCertificate: s.TLS.GetCertificate,
-		NextProtos:     []string{"h2", "http/1.1"},
+	s.tlsMu.Lock()
+	s.listenAddr = addr
+	s.listenPort = tlsconfig.ParseListenPort(addr)
+	s.tlsMu.Unlock()
+	return s.ServeListener(baseCtx, ln)
+}
+
+// ServeListener 使用既有 TCP 监听器提供单端口 HTTP/HTTPS 二选一服务（便于测试注入随机空闲端口）。
+func (s *Server) ServeListener(baseCtx context.Context, ln net.Listener) error {
+	s.tlsMu.Lock()
+	if s.listenAddr == "" {
+		s.listenAddr = ln.Addr().String()
 	}
-	tlsLn := tls.NewListener(ln, tlsCfg)
+	if tcpAddr, ok := ln.Addr().(*net.TCPAddr); ok && tcpAddr.Port > 0 {
+		s.listenPort = tcpAddr.Port
+	} else if s.listenPort == 0 {
+		s.listenPort = tlsconfig.ParseListenPort(ln.Addr().String())
+	}
+	s.tlsMu.Unlock()
+
+	var tlsCfg *tls.Config
+	if s.TLS != nil {
+		tlsCfg = &tls.Config{
+			MinVersion:     tls.VersionTLS12,
+			GetCertificate: s.TLS.GetCertificate,
+			NextProtos:     []string{"h2", "http/1.1"},
+		}
+		s.TLS.SetHooks(s.ApplyTLS, s.ListenerState)
+		if cur := s.TLS.CurrentSettings(); cur.Mode == tlsconfig.ModeHTTPS && s.TLS.HasLoadedCertificate() {
+			s.httpsActive.Store(true)
+		} else {
+			s.httpsActive.Store(false)
+		}
+		s.TLS.StartWatcher(baseCtx)
+	}
+
+	h := s.Handler()
 	srv := &http.Server{
-		Addr:              addr,
+		Addr:              s.listenAddr,
 		Handler:           h,
 		TLSConfig:         tlsCfg,
 		ReadHeaderTimeout: 20 * time.Second,
 		IdleTimeout:       120 * time.Second,
 		MaxHeaderBytes:    1 << 20,
 	}
-
-	// 新端口监听就绪后再平滑关闭旧 HTTPS 监听
-	oldSrv := s.httpsSrv
-	s.httpsSrv = srv
-	s.httpsPort = st.HTTPSPort
-	s.httpsAddr = addr
-	s.httpsRunning = true
-
-	go func(cur *http.Server, l net.Listener) {
-		_ = cur.Serve(l)
-		s.tlsMu.Lock()
-		if s.httpsSrv == cur {
-			s.httpsSrv = nil
-			s.httpsRunning = false
-			s.httpsAddr = ""
-			s.httpsPort = 0
-		}
-		s.tlsMu.Unlock()
-	}(srv, tlsLn)
-
-	if oldSrv != nil {
-		go func(o *http.Server) {
-			ctx, cancel := context.WithTimeout(context.Background(), shutdownWait)
-			defer cancel()
-			_ = o.Shutdown(ctx)
-		}(oldSrv)
-	}
-	return nil
-}
-
-func (s *Server) stopHTTPSLocked() {
-	if s.httpsSrv == nil {
-		s.httpsRunning = false
-		s.httpsAddr = ""
-		s.httpsPort = 0
-		return
-	}
-	old := s.httpsSrv
-	s.httpsSrv = nil
-	s.httpsRunning = false
-	s.httpsAddr = ""
-	s.httpsPort = 0
-	go func(o *http.Server) {
-		ctx, cancel := context.WithTimeout(context.Background(), shutdownWait)
-		defer cancel()
-		_ = o.Shutdown(ctx)
-	}(old)
-}
-
-// ListenAndServe 带优雅停机的 HTTP (+ 可选原生 HTTPS) 服务入口。
-func (s *Server) ListenAndServe(baseCtx context.Context, addr string) error {
-	h := s.Handler()
-	s.tlsMu.Lock()
-	s.handler = h
-	s.tlsMu.Unlock()
-
-	if s.TLS != nil {
-		s.TLS.SetHooks(s.ApplyTLS, s.HTTPSState)
-		if cur := s.TLS.CurrentSettings(); cur.Mode != tlsconfig.ModeHTTP && s.TLS.HasLoadedCertificate() {
-			if err := s.ApplyTLS(cur); err != nil {
-				// HTTPS 端口绑定失败不阻断 HTTP 管理入口，管理员可登录 HTTP 修正配置
-				fmt.Fprintf(os.Stderr, "[warn] 启动原生 HTTPS 监听失败: %v\n", err)
-			}
-		}
-		s.TLS.StartWatcher(baseCtx)
+	dynLn := &singlePortTLSListener{
+		Listener: ln,
+		server:   s,
+		tlsCfg:   tlsCfg,
 	}
 
-	srv := &http.Server{
-		Addr:              addr,
-		Handler:           h,
-		ReadHeaderTimeout: 20 * time.Second,
-		IdleTimeout:       120 * time.Second,
-		MaxHeaderBytes:    1 << 20,
-	}
 	errCh := make(chan error, 1)
 	go func() {
-		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		if err := srv.Serve(dynLn); err != nil && err != http.ErrServerClosed {
 			errCh <- err
 			return
 		}
@@ -442,21 +422,10 @@ func (s *Server) ListenAndServe(baseCtx context.Context, addr string) error {
 	}()
 	select {
 	case err := <-errCh:
-		s.tlsMu.Lock()
-		s.stopHTTPSLocked()
-		s.tlsMu.Unlock()
 		return err
 	case <-baseCtx.Done():
 		ctx, cancel := context.WithTimeout(context.Background(), shutdownWait)
 		defer cancel()
-		s.tlsMu.Lock()
-		httpsSrv := s.httpsSrv
-		s.httpsSrv = nil
-		s.httpsRunning = false
-		s.tlsMu.Unlock()
-		if httpsSrv != nil {
-			_ = httpsSrv.Shutdown(ctx)
-		}
 		_ = srv.Shutdown(ctx)
 		return nil
 	}

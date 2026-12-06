@@ -61,23 +61,30 @@ func TestManagerHotReloadAndRollback(t *testing.T) {
 		t.Fatalf("default mode want %q got %q", ModeHTTP, got)
 	}
 
-	// 1. 正常启用 force_https + 域名绑定
+	mgr.SetHooks(nil, func() (bool, string, int) {
+		return mgr.CurrentSettings().Mode == ModeHTTPS, ":5029", 5029
+	})
+
+	// 1. 启用单端口 HTTPS + 域名绑定（含通配符）
 	st, err := mgr.Update(Settings{
-		Mode:         ModeForceHTTPS,
-		Domains:      "https://V1.Example.com:443, api.example.com",
+		Mode:         ModeHTTPS,
+		Domains:      "https://V1.Example.com:5029, *.sub.example.com",
 		StrictDomain: true,
-		HTTPSPort:    8443,
 		CertFile:     certPath,
 		KeyFile:      keyPath,
 	})
 	if err != nil {
-		t.Fatalf("Update force_https failed: %v", err)
+		t.Fatalf("Update https failed: %v", err)
 	}
-	if !st.Cert.Loaded || st.Cert.Subject != "v1.example.com" || st.Settings.Domains != "v1.example.com, api.example.com" {
+	if !st.Cert.Loaded || st.Cert.Subject != "v1.example.com" || st.Settings.Domains != "v1.example.com, *.sub.example.com" {
 		t.Fatalf("unexpected TLS status: %+v", st)
 	}
-	if !mgr.IsHostAllowed("v1.example.com:8443") || !mgr.IsHostAllowed("api.example.com") || mgr.IsHostAllowed("1.2.3.4:8443") {
-		t.Fatalf("StrictDomain check failed")
+	if st.ActiveScheme != ModeHTTPS || st.EntryURL != "https://v1.example.com:5029" || st.ListenPort != 5029 {
+		t.Fatalf("unexpected entry URL metadata: %+v", st)
+	}
+	if !mgr.IsHostAllowed("v1.example.com:5029") || !mgr.IsHostAllowed("api.sub.example.com:5029") ||
+		mgr.IsHostAllowed("a.b.sub.example.com") || mgr.IsHostAllowed("1.2.3.4:5029") {
+		t.Fatalf("StrictDomain / wildcard check failed")
 	}
 
 	// 2. 模拟定时任务续期替换证书 -> 热重载切换为新证书
@@ -96,23 +103,27 @@ func TestManagerHotReloadAndRollback(t *testing.T) {
 		t.Fatalf("expected old v2 cert preserved on broken reload, got err=%v", err)
 	}
 
-	// 4. 恢复私钥后模拟监听端口绑定失败 -> 自动回滚配置
+	// 4. 模拟宿主 apply 失败 -> 自动回滚配置
 	writeSelfSignedPair(t, certPath, keyPath, "v2.example.com", 90)
 	mgr.SetHooks(func(next Settings) error {
-		if next.HTTPSPort == 443 {
-			return errors.New("bind :443 permission denied")
+		if next.Mode == ModeHTTP {
+			return errors.New("apply rejected")
 		}
 		return nil
-	}, nil)
-	if _, err := mgr.Update(Settings{
-		Mode:      ModeForceHTTPS,
-		HTTPSPort: 443,
-		CertFile:  certPath,
-		KeyFile:   keyPath,
-	}); err == nil {
-		t.Fatalf("expected bind failure error")
+	}, func() (bool, string, int) {
+		return mgr.CurrentSettings().Mode == ModeHTTPS, ":443", 443
+	})
+	if _, err := mgr.Update(Settings{Mode: ModeHTTP}); err == nil {
+		t.Fatalf("expected apply failure error")
 	}
-	if got := mgr.CurrentSettings().HTTPSPort; got != 8443 {
-		t.Fatalf("expected rollback to port 8443, got %d", got)
+	if got := mgr.CurrentSettings().Mode; got != ModeHTTPS {
+		t.Fatalf("expected rollback to https, got %q", got)
+	}
+	// 443 端口自动省略端口号
+	if got := BuildEntryURL(ModeHTTPS, "v2.example.com", 443); got != "https://v2.example.com" {
+		t.Fatalf("unexpected 443 entry URL: %q", got)
+	}
+	if got := BuildEntryURL(ModeHTTP, "v2.example.com", 80); got != "http://v2.example.com" {
+		t.Fatalf("unexpected 80 entry URL: %q", got)
 	}
 }

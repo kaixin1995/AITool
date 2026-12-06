@@ -1,13 +1,18 @@
 package web
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"fmt"
+	"io"
 	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -80,9 +85,10 @@ func writeSelfSignedCertPair(t *testing.T, dir, cn string) (string, string) {
 		t.Fatalf("generate key: %v", err)
 	}
 	tmpl := &x509.Certificate{
-		SerialNumber: big.NewInt(1),
+		SerialNumber: big.NewInt(time.Now().UnixNano()),
 		Subject:      pkix.Name{CommonName: cn},
-		DNSNames:     []string{cn},
+		DNSNames:     []string{cn, "localhost"},
+		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
 		NotBefore:    time.Now().Add(-time.Hour),
 		NotAfter:     time.Now().Add(24 * time.Hour),
 		KeyUsage:     x509.KeyUsageDigitalSignature,
@@ -103,7 +109,7 @@ func writeSelfSignedCertPair(t *testing.T, dir, cn string) (string, string) {
 	return certPath, keyPath
 }
 
-func TestServerStrictDomainAndForceHTTPS(t *testing.T) {
+func TestServerStrictDomainAndProtocolGuard(t *testing.T) {
 	k := kernel.New(kernel.Options{})
 	defer k.Shutdown(t.Context())
 
@@ -114,17 +120,16 @@ func TestServerStrictDomainAndForceHTTPS(t *testing.T) {
 		t.Fatalf("new tls manager: %v", err)
 	}
 	if _, err := mgr.Update(tlsconfig.Settings{
-		Mode:         tlsconfig.ModeForceHTTPS,
+		Mode:         tlsconfig.ModeHTTPS,
 		Domains:      "ai.example.com",
 		StrictDomain: true,
-		HTTPSPort:    8443,
 		CertFile:     certPath,
 		KeyFile:      keyPath,
 	}); err != nil {
 		t.Fatalf("update tls settings: %v", err)
 	}
 
-	srv := &Server{Kernel: k, TLS: mgr}
+	srv := &Server{Kernel: k, TLS: mgr, listenAddr: ":5029", listenPort: 5029}
 	h := srv.Handler()
 
 	// 1. Direct IP access blocked with 421 Misdirected Request
@@ -136,7 +141,7 @@ func TestServerStrictDomainAndForceHTTPS(t *testing.T) {
 		t.Fatalf("expected 421 for unbound IP host, got %d", rec.Code)
 	}
 
-	// 2. Localhost /health probe is exempted from strict domain & force HTTPS
+	// 2. Localhost /health probe is exempted from strict domain
 	req = httptest.NewRequest(http.MethodGet, "http://127.0.0.1:5029/health", nil)
 	req.RemoteAddr = "127.0.0.1:43210"
 	rec = httptest.NewRecorder()
@@ -145,7 +150,7 @@ func TestServerStrictDomainAndForceHTTPS(t *testing.T) {
 		t.Fatalf("expected 200 for loopback /health, got %d", rec.Code)
 	}
 
-	// 3. Bound domain over HTTP GET -> 301 redirect to https://ai.example.com:8443/dashboard?a=1
+	// 3. Stale HTTP keep-alive request after switching to HTTPS -> 301 redirect to https on same fixed port + Connection: close
 	req = httptest.NewRequest(http.MethodGet, "http://ai.example.com:5029/dashboard?a=1", nil)
 	req.RemoteAddr = "203.0.113.10:55555"
 	rec = httptest.NewRecorder()
@@ -153,12 +158,15 @@ func TestServerStrictDomainAndForceHTTPS(t *testing.T) {
 	if rec.Code != http.StatusMovedPermanently {
 		t.Fatalf("expected 301 redirect on GET, got %d", rec.Code)
 	}
-	if loc := rec.Header().Get("Location"); loc != "https://ai.example.com:8443/dashboard?a=1" {
+	if loc := rec.Header().Get("Location"); loc != "https://ai.example.com:5029/dashboard?a=1" {
 		t.Fatalf("unexpected redirect location: %q", loc)
 	}
+	if rec.Header().Get("Connection") != "close" {
+		t.Fatalf("expected Connection: close on protocol mismatch")
+	}
 
-	// 4. Bound domain over HTTP POST -> 308 Permanent Redirect (preserves method/body)
-	req = httptest.NewRequest(http.MethodPost, "http://ai.example.com/v1/chat/completions", nil)
+	// 4. Stale HTTP POST -> 308 Permanent Redirect
+	req = httptest.NewRequest(http.MethodPost, "http://ai.example.com:5029/v1/chat/completions", nil)
 	req.RemoteAddr = "203.0.113.10:55555"
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -166,16 +174,131 @@ func TestServerStrictDomainAndForceHTTPS(t *testing.T) {
 		t.Fatalf("expected 308 redirect on POST, got %d", rec.Code)
 	}
 
-	// 5. HTTPS request (via loopback reverse proxy X-Forwarded-Proto: https) gets HSTS and passes through
-	req = httptest.NewRequest(http.MethodGet, "http://ai.example.com/health", nil)
-	req.RemoteAddr = "127.0.0.1:43211"
-	req.Header.Set("X-Forwarded-Proto", "https")
+	// 5. HTTPS request gets HSTS and passes through
+	req = httptest.NewRequest(http.MethodGet, "https://ai.example.com:5029/health", nil)
+	req.TLS = &tls.ConnectionState{}
+	req.RemoteAddr = "203.0.113.10:55556"
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200 for proxied HTTPS request, got %d", rec.Code)
+		t.Fatalf("expected 200 for HTTPS request, got %d", rec.Code)
 	}
 	if hsts := rec.Header().Get("Strict-Transport-Security"); !strings.Contains(hsts, "max-age=") {
-		t.Fatalf("expected HSTS header on force_https HTTPS response, got %q", hsts)
+		t.Fatalf("expected HSTS header on HTTPS response, got %q", hsts)
+	}
+}
+
+// TestServerSinglePortLiveProtocolSwitchAndCertReload 端到端实测同一固定端口 HTTP ↔ HTTPS 二选一切换与证书热重载。
+func TestServerSinglePortLiveProtocolSwitchAndCertReload(t *testing.T) {
+	k := kernel.New(kernel.Options{})
+	defer k.Shutdown(t.Context())
+
+	dir := t.TempDir()
+	certPath, keyPath := writeSelfSignedCertPair(t, dir, "v1.local")
+	mgr, err := tlsconfig.NewManager(filepath.Join(dir, "server-tls.json"), nil)
+	if err != nil {
+		t.Fatalf("new tls manager: %v", err)
+	}
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+
+	ctx, cancel := context.WithCancel(context.Background())
+	srv := &Server{Kernel: k, TLS: mgr}
+	done := make(chan error, 1)
+	go func() {
+		done <- srv.ServeListener(ctx, ln)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	httpClient := &http.Client{
+		Transport: &http.Transport{DisableKeepAlives: true},
+		Timeout:   5 * time.Second,
+	}
+	httpsClient := &http.Client{
+		Transport: &http.Transport{
+			DisableKeepAlives: true,
+			TLSClientConfig:   &tls.Config{InsecureSkipVerify: true},
+		},
+		Timeout: 5 * time.Second,
+	}
+
+	// 1. 初始纯 HTTP 模式：同一端口 HTTP 正常 200
+	resp, err := httpClient.Get(fmt.Sprintf("http://127.0.0.1:%d/health", port))
+	if err != nil {
+		t.Fatalf("initial HTTP /health failed: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || !strings.Contains(string(body), `"ok"`) {
+		t.Fatalf("unexpected HTTP /health: %d %s", resp.StatusCode, string(body))
+	}
+
+	// 2. 切换同一端口为 HTTPS 模式（不重启、不换端口、不并存 HTTP）
+	st, err := mgr.Update(tlsconfig.Settings{
+		Mode:     tlsconfig.ModeHTTPS,
+		CertFile: certPath,
+		KeyFile:  keyPath,
+	})
+	if err != nil {
+		t.Fatalf("switch to HTTPS failed: %v", err)
+	}
+	if !st.HTTPSListening || st.ActiveScheme != tlsconfig.ModeHTTPS || st.ListenPort != port {
+		t.Fatalf("unexpected status after HTTPS switch: %+v", st)
+	}
+
+	// 2a. 原 HTTP 在同一端口不再提供业务服务（返回 400 TLS mismatch）
+	plainResp, err := httpClient.Get(fmt.Sprintf("http://127.0.0.1:%d/health", port))
+	if err == nil {
+		plainResp.Body.Close()
+		if plainResp.StatusCode == 200 {
+			t.Fatalf("expected HTTP to be disabled when HTTPS is active on the same port, got 200")
+		}
+	}
+
+	// 2b. 同一端口 HTTPS 正常返回 200 + HSTS + v1 证书
+	tlsResp, err := httpsClient.Get(fmt.Sprintf("https://127.0.0.1:%d/health", port))
+	if err != nil {
+		t.Fatalf("HTTPS /health on same port failed: %v", err)
+	}
+	tlsResp.Body.Close()
+	if tlsResp.StatusCode != 200 || !strings.Contains(tlsResp.Header.Get("Strict-Transport-Security"), "max-age=") {
+		t.Fatalf("unexpected HTTPS response: status=%d hsts=%q", tlsResp.StatusCode, tlsResp.Header.Get("Strict-Transport-Security"))
+	}
+	if tlsResp.TLS == nil || len(tlsResp.TLS.PeerCertificates) == 0 || tlsResp.TLS.PeerCertificates[0].Subject.CommonName != "v1.local" {
+		t.Fatalf("expected v1.local cert, got %+v", tlsResp.TLS)
+	}
+
+	// 3. 证书续期热重载：替换磁盘文件并重载，同一端口下次握手立即拿到 v2.local 证书
+	writeSelfSignedCertPair(t, dir, "v2.local")
+	if _, err := mgr.ReloadCertificate(); err != nil {
+		t.Fatalf("ReloadCertificate failed: %v", err)
+	}
+	tlsResp2, err := httpsClient.Get(fmt.Sprintf("https://127.0.0.1:%d/health", port))
+	if err != nil {
+		t.Fatalf("HTTPS /health after cert reload failed: %v", err)
+	}
+	tlsResp2.Body.Close()
+	if tlsResp2.TLS == nil || len(tlsResp2.TLS.PeerCertificates) == 0 || tlsResp2.TLS.PeerCertificates[0].Subject.CommonName != "v2.local" {
+		t.Fatalf("expected v2.local cert after hot reload, got %+v", tlsResp2.TLS)
+	}
+
+	// 4. 切回 HTTP 模式：同一端口立即恢复纯 HTTP
+	if _, err := mgr.Update(tlsconfig.Settings{Mode: tlsconfig.ModeHTTP}); err != nil {
+		t.Fatalf("switch back to HTTP failed: %v", err)
+	}
+	respBack, err := httpClient.Get(fmt.Sprintf("http://127.0.0.1:%d/health", port))
+	if err != nil {
+		t.Fatalf("HTTP /health after switching back failed: %v", err)
+	}
+	respBack.Body.Close()
+	if respBack.StatusCode != 200 {
+		t.Fatalf("expected 200 after switching back to HTTP, got %d", respBack.StatusCode)
 	}
 }

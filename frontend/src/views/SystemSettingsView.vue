@@ -287,16 +287,57 @@ const tlsForm = reactive<TlsSettings>({
   mode: 'http',
   domains: '',
   strictDomain: false,
-  httpsPort: 443,
   certFile: '',
   keyFile: ''
 })
 const tlsModeOptions: SelectOption[] = [
-  { label: '仅 HTTP（本地默认）', value: 'http' },
-  { label: '同时启用 HTTP 与 HTTPS', value: 'http_and_https' },
-  { label: '强制 HTTPS（HTTP 自动跳转）', value: 'force_https' }
+  { label: '仅 HTTP（默认，固定端口明文）', value: 'http' },
+  { label: '仅 HTTPS（强制 HTTPS，同端口切换，不与 HTTP 并存）', value: 'https' }
 ]
-const tlsEnabledMode = computed(() => tlsForm.mode !== 'http')
+const tlsEnabledMode = computed(() => tlsForm.mode === 'https')
+
+function parsePrimaryDomainInput(raw: string): string {
+  const parts = raw.split(/[,;\s]+/).map(s => s.trim().toLowerCase()).filter(Boolean)
+  for (let p of parts) {
+    p = p.replace(/^https?:\/\//, '').split('/')[0] ?? ''
+    if (p.includes(':') && !p.startsWith('[')) {
+      p = p.split(':')[0] ?? ''
+    }
+    p = p.replace(/^\[|\]$/g, '').replace(/^\.+|\.+$/g, '')
+    if (p && !p.startsWith('*.')) return p
+  }
+  return ''
+}
+
+function buildEntryOrigin(scheme: TlsMode, host: string, port: number): string {
+  const cleanHost = host.trim().toLowerCase().replace(/^\[|\]$/g, '')
+  if (!cleanHost) return ''
+  const formattedHost = cleanHost.includes(':') ? `[${cleanHost}]` : cleanHost
+  if (!port || (scheme === 'http' && port === 80) || (scheme === 'https' && port === 443)) {
+    return `${scheme}://${formattedHost}`
+  }
+  return `${scheme}://${formattedHost}:${port}`
+}
+
+const tlsFixedPort = computed<number>(() => {
+  if (tlsStatus.value?.listenPort && tlsStatus.value.listenPort > 0) {
+    return tlsStatus.value.listenPort
+  }
+  const p = Number(window.location.port)
+  if (p > 0) return p
+  return window.location.protocol === 'https:' ? 443 : 80
+})
+
+const tlsPreviewEntryUrl = computed<string>(() => {
+  const primary = parsePrimaryDomainInput(tlsForm.domains)
+  const targetHost = primary || window.location.hostname
+  return buildEntryOrigin(tlsForm.mode, targetHost, tlsFixedPort.value)
+})
+
+const tlsEntryWillChange = computed<boolean>(() => {
+  if (!tlsPreviewEntryUrl.value) return false
+  return tlsPreviewEntryUrl.value !== window.location.origin
+})
 
 function formatTlsTime(iso?: string): string {
   if (!iso) return '-'
@@ -306,10 +347,9 @@ function formatTlsTime(iso?: string): string {
 
 function applyTlsStatus(status: TlsStatus): void {
   tlsStatus.value = status
-  tlsForm.mode = (status.settings.mode || 'http') as TlsMode
+  tlsForm.mode = status.settings.mode === 'https' ? 'https' : 'http'
   tlsForm.domains = status.settings.domains || ''
   tlsForm.strictDomain = !!status.settings.strictDomain
-  tlsForm.httpsPort = status.settings.httpsPort || 443
   tlsForm.certFile = status.settings.certFile || ''
   tlsForm.keyFile = status.settings.keyFile || ''
 }
@@ -326,13 +366,9 @@ async function loadTlsStatus(): Promise<void> {
 }
 
 async function handleSaveTls(): Promise<void> {
-  if (tlsForm.mode !== 'http') {
+  if (tlsForm.mode === 'https') {
     if (!tlsForm.certFile.trim() || !tlsForm.keyFile.trim()) {
       message.warning('启用 HTTPS 时必须填写证书文件路径和私钥文件路径')
-      return
-    }
-    if (!Number.isInteger(tlsForm.httpsPort) || tlsForm.httpsPort < 1 || tlsForm.httpsPort > 65535) {
-      message.warning('HTTPS 监听端口须为 1–65535 的整数')
       return
     }
   }
@@ -346,12 +382,19 @@ async function handleSaveTls(): Promise<void> {
       mode: tlsForm.mode,
       domains: tlsForm.domains.trim(),
       strictDomain: tlsForm.strictDomain,
-      httpsPort: tlsForm.httpsPort || 443,
       certFile: tlsForm.certFile.trim(),
       keyFile: tlsForm.keyFile.trim()
     })
     applyTlsStatus(updated)
-    message.success('域名与 HTTPS 配置已生效')
+    const nextOrigin = updated.entryUrl || tlsPreviewEntryUrl.value
+    if (nextOrigin && nextOrigin !== window.location.origin) {
+      message.success(`配置已生效，即将自动跳转至新入口地址：${nextOrigin}`)
+      window.setTimeout(() => {
+        window.location.replace(`${nextOrigin}${window.location.pathname}`)
+      }, 900)
+      return
+    }
+    message.success('协议与域名配置已生效')
   } catch (e) {
     message.error((e as Error).message || 'HTTPS 配置保存失败（已自动回滚原配置）')
   } finally {
@@ -620,14 +663,17 @@ onMounted(() => {
         </NCard>
 
         <NCard class="settings-card settings-body-card">
-          <h5 class="settings-card-title">域名与 HTTPS 证书（内置 TLS，无需 Nginx）</h5>
+          <h5 class="settings-card-title">域名与 HTTPS 证书（单端口内置 TLS，无需 Nginx）</h5>
           <NSpin :show="tlsLoading">
             <div v-if="tlsStatus" class="tls-status-bar">
               <NTag :type="tlsStatus.httpsListening ? 'success' : 'default'" size="small">
-                {{ tlsStatus.httpsListening ? `HTTPS 已监听 ${tlsStatus.httpsAddr || ''}` : 'HTTPS 未监听（当前仅 HTTP）' }}
+                {{ tlsStatus.httpsListening ? `当前协议：HTTPS（固定端口 :${tlsFixedPort}）` : `当前协议：HTTP（固定端口 :${tlsFixedPort}）` }}
+              </NTag>
+              <NTag v-if="tlsStatus.entryUrl" type="info" size="small">
+                当前入口：{{ tlsStatus.entryUrl }}
               </NTag>
               <template v-if="tlsStatus.cert.loaded">
-                <NTag :type="tlsStatus.cert.daysRemaining <= 14 ? 'warning' : 'info'" size="small">
+                <NTag :type="tlsStatus.cert.daysRemaining <= 14 ? 'warning' : 'success'" size="small">
                   证书剩余 {{ tlsStatus.cert.daysRemaining }} 天（至 {{ formatTlsTime(tlsStatus.cert.notAfter) }}）
                 </NTag>
                 <span class="settings-muted-text">
@@ -639,15 +685,21 @@ onMounted(() => {
             <NAlert v-if="tlsStatus?.cert.lastError" type="warning" class="stability-alert">
               上次证书加载异常：{{ tlsStatus.cert.lastError }}（若此前已加载有效证书，服务会自动继续使用旧证书不中断）
             </NAlert>
+            <NAlert v-if="tlsEntryWillChange" type="info" class="stability-alert">
+              <strong>保存后面板与 API 入口地址将同步变更为：<code>{{ tlsPreviewEntryUrl }}</code></strong>
+              <div style="margin-top: 4px">
+                由于服务端口（<code>:{{ tlsFixedPort }}</code>）在启动时固定，HTTP 与 HTTPS 二选一不并存。保存生效后原入口将立即停用，页面会自动跳转至新地址（需在新地址重新登录一次）；如切换至新域名或 HTTPS，请提前确认域名 DNS 已解析到本机。
+              </div>
+            </NAlert>
             <NForm label-placement="top" :disabled="tlsSaving || tlsReloading">
               <div class="settings-grid">
                 <NFormItem>
-                  <template #label><span class="form-label-tip">访问协议模式<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>本地部署保持「仅 HTTP」；公网直连部署可选「同时启用 HTTP 与 HTTPS」先验证证书，确认无误再切「强制 HTTPS」（HTTP 请求自动 301/308 跳转至 HTTPS 并下发 HSTS）。保存校验失败时会自动回滚，不会弄断当前 HTTP 管理口。</NTooltip></span></template>
-                  <NSelect v-model:value="tlsForm.mode" :options="tlsModeOptions" style="width: 260px" />
+                  <template #label><span class="form-label-tip">访问协议模式（二选一）<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>监听端口在启动时固定（当前 :{{ tlsFixedPort }}），HTTP 与 HTTPS 互斥不可并存。切换为 HTTPS 后原 HTTP 入口停用并自动下发 HSTS；证书校验失败时会自动回滚，不会弄断当前访问。</NTooltip></span></template>
+                  <NSelect v-model:value="tlsForm.mode" :options="tlsModeOptions" style="width: 340px" />
                 </NFormItem>
                 <NFormItem>
-                  <template #label><span class="form-label-tip">绑定域名<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>支持多个域名（逗号或换行分隔），例如 ai.example.com, *.example.com。留空表示不限制 Host；填好后可开启右侧「仅允许绑定域名访问」屏蔽直接扫 IP 请求。</NTooltip></span></template>
-                  <NInput v-model:value="tlsForm.domains" placeholder="例如：ai.example.com（多个用逗号分隔，留空不限）" style="width: 360px" />
+                  <template #label><span class="form-label-tip">绑定域名<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>支持多个域名（逗号或换行分隔），例如 ai.example.com, *.example.com。首个非通配域名会作为面板与 API 入口域名；填好后可开启右侧「仅允许绑定域名访问」屏蔽直接扫 IP 请求。</NTooltip></span></template>
+                  <NInput v-model:value="tlsForm.domains" placeholder="例如：ai.example.com（多个用逗号分隔，留空沿用当前主机）" style="width: 360px" />
                 </NFormItem>
                 <NFormItem label="域名访问限制">
                   <label class="settings-switch-inline">
@@ -657,23 +709,25 @@ onMounted(() => {
                 </NFormItem>
               </div>
               <div v-if="tlsEnabledMode" class="settings-grid compact-row">
-                <NFormItem>
-                  <template #label><span class="form-label-tip">HTTPS 监听端口<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>默认 443。Linux 非 root 用户监听 443 需提前执行一次：sudo setcap 'cap_net_bind_service=+ep' ./aitool-server；或改用 8443 等高位端口。</NTooltip></span></template>
-                  <NInputNumber v-model:value="tlsForm.httpsPort" :min="1" :max="65535" :precision="0" />
-                </NFormItem>
                 <NFormItem label="证书文件路径（PEM / fullchain.pem）">
-                  <NInput v-model:value="tlsForm.certFile" placeholder="/etc/letsencrypt/live/example.com/fullchain.pem" style="width: 360px" />
+                  <NInput v-model:value="tlsForm.certFile" placeholder="/etc/letsencrypt/live/example.com/fullchain.pem" style="width: 380px" />
                 </NFormItem>
                 <NFormItem label="私钥文件路径（PEM / privkey.pem）">
-                  <NInput v-model:value="tlsForm.keyFile" placeholder="/etc/letsencrypt/live/example.com/privkey.pem" style="width: 360px" />
+                  <NInput v-model:value="tlsForm.keyFile" placeholder="/etc/letsencrypt/live/example.com/privkey.pem" style="width: 380px" />
                 </NFormItem>
               </div>
             </NForm>
             <p class="tls-hint-text">
-              证书热重载：服务每 60 秒自动轮询证书与私钥文件内容（支持 certbot / acme.sh 软链接更新）并在内存中零停机切换；若需续期后秒级生效，可在续期 deploy-hook 中执行 <code>pkill -HUP aitool-server</code>，或点击下方「立即重载证书」。
+              证书热重载：服务每 60 秒自动轮询证书与私钥文件内容（支持 certbot / acme.sh 软链接更新）并在内存中零停机切换；若需续期后秒级生效，可在续期 deploy-hook 中执行 <code>pkill -HUP aitool-server</code>，或点击下方「立即重载证书」。若误配导致无法访问，可删除数据库同目录下的 <code>server-tls.json</code> 后重启恢复 HTTP。
             </p>
             <NSpace class="stability-actions">
-              <NButton type="primary" secondary :loading="tlsSaving" :disabled="tlsReloading" @click="handleSaveTls">保存并立即生效</NButton>
+              <NPopconfirm v-if="tlsEntryWillChange" @positive-click="handleSaveTls">
+                <template #trigger>
+                  <NButton type="primary" secondary :loading="tlsSaving" :disabled="tlsReloading">保存并切换入口地址</NButton>
+                </template>
+                确认切换至 {{ tlsPreviewEntryUrl }} 吗？原入口将立即停用，页面会自动跳转到新地址。
+              </NPopconfirm>
+              <NButton v-else type="primary" secondary :loading="tlsSaving" :disabled="tlsReloading" @click="handleSaveTls">保存并立即生效</NButton>
               <NButton v-if="tlsEnabledMode" :loading="tlsReloading" :disabled="tlsSaving" @click="handleReloadTlsCert">立即重载证书</NButton>
             </NSpace>
           </NSpin>

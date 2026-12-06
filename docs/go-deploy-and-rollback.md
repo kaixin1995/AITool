@@ -25,8 +25,8 @@
 
 ### 2.1 版本号与编译时间管理
 
-- 默认版本号定义于 [go/internal/config/version.go](../go/internal/config/version.go)（当前为纯语义版本号如 `2.0.4`，**不附加 `-<gitSHA>` 后缀**）。
-- 后续升版只需修改 `version.go` 中的 `Version`（或在调用 `.\build-go.ps1 -Version 2.0.5` 时传入），构建脚本会自动通过 `-ldflags` 注入 `Version` 与真实 UTC ISO-8601 `BuildTime`，供 `/api/auth/status` 返回并展示在管理后台左下角。
+- 默认版本号定义于 [go/internal/config/version.go](../go/internal/config/version.go)（当前为纯语义版本号如 `2.0.5`，**不附加 `-<gitSHA>` 后缀**）。
+- 后续升版只需修改 `version.go` 中的 `Version`（或在调用 `.\build-go.ps1 -Version 2.0.6` 时传入），构建脚本会自动通过 `-ldflags` 注入 `Version` 与真实 UTC ISO-8601 `BuildTime`，供 `/api/auth/status` 返回并展示在管理后台左下角。
 - 未注入 `BuildTime`（如直接 `go run`）时自动回退为可执行文件修改时间或当前 UTC 时间，避免页面显示 `Build dev`。
 
 ---
@@ -99,16 +99,17 @@
 
 ---
 
-## 6. 公网部署：内置原生 HTTPS / 域名绑定与证书自动热重载（无需 Nginx）
+## 6. 公网部署：单端口内置原生 HTTPS / 域名绑定与证书自动热重载（无需 Nginx）
 
-- 本地开发或内网部署默认保持 **仅 HTTP** 模式（配置文件为数据库同目录下的 `server-tls.json`，权限 `0600`）。
-- 公网直接部署时，可在管理后台 **系统设置 → 域名与 HTTPS 证书** 配置：
-  - **访问协议模式**：`仅 HTTP` / `同时启用 HTTP 与 HTTPS`（推荐先用此档验证证书）/ `强制 HTTPS`（HTTP 请求按 `GET→301`、`POST→308` 自动跳转 HTTPS 并下发 HSTS；本机 `127.0.0.1 /health` 豁免）。
-  - **绑定域名与严格域名校验**：填写允许访问的域名（逗号分隔）并勾选「仅允许绑定域名访问」后，直接扫公网 IP 或伪造 Host 的探测请求会直接返回 `421 Misdirected Request`。
-  - **HTTPS 监听端口**：默认 `443`。若以 Linux 非 `root` 用户监听 `443`，只需为二进制赋权一次即可：
+- 服务监听端口在启动时通过 `--listen` 固定（如 `:5029` 或 `:443`）；**HTTP 与 HTTPS 为同固定端口二选一模式，不允许并存**（配置文件为数据库同目录下的 `server-tls.json`，权限 `0600`）。
+- 本地开发或内网部署默认保持 **仅 HTTP** 模式；公网部署可在管理后台 **系统设置 → 域名与 HTTPS 证书** 切换：
+  - **访问协议模式（二选一）**：`仅 HTTP`（默认）或 `仅 HTTPS`（同端口无缝切换为纯 TLS 1.2/1.3 + HTTP/2，停用原 HTTP 入口并自动下发 HSTS；保存后后台自动引导并跳转至新入口地址）。
+  - **绑定域名与严格域名校验**：填写允许访问的域名（逗号分隔，支持 `*.example.com`，首个非通配域名作为主入口域名）并勾选「仅允许绑定域名访问」后，直接扫公网 IP 或伪造 Host 的探测请求会直接返回 `421 Misdirected Request`（本机 `127.0.0.1 /health` 豁免）。
+  - **Linux 非 root 绑定 443 端口**：若启动参数设为 `--listen :443` 且非 `root` 运行，只需为二进制赋权一次即可：
     ```bash
     sudo setcap 'cap_net_bind_service=+ep' /opt/aitool-go/aitool-server
     ```
+  - **误配恢复**：若误填未解析的域名或开启严格域名导致无法访问管理台，删除数据库同目录下的 `server-tls.json` 后重启服务即可立即恢复 HTTP。
   - **证书零停机热重载（三重机制）**：
     1. **自动轮询**：后台每 60 秒自动读取 `certFile` / `keyFile` 内容并计算 SHA-256（跟随 symlink，天然兼容 `certbot` / `acme.sh`），检测到证书更新后通过无锁 `tls.Config.GetCertificate` 原子切换，不中断存量连接；若续期瞬间文件半写入或损坏，自动保留内存旧证书不中断服务。
     2. **信号秒级重载**：可在续期脚本的 `--deploy-hook` / `--reloadcmd` 中执行 `pkill -HUP aitool-server`（Linux/Unix）即时触发热重载。

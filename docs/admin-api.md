@@ -183,8 +183,8 @@
 | GET | `/settings` | 读取运行时设置 |
 | PUT | `/settings` | 更新（边界钳制 + 缓存失效 + 熔断参数更新 + Codex 总开关联动） |
 | POST | `/clear-usage-logs?clearAll=` | 按来源/时间范围清空（或全部清空） |
-| GET | `/tls` | 读取内置原生 HTTPS / 域名绑定配置、HTTPS 监听状态与当前证书摘要（SAN 域名、到期天数、最近热加载时间） |
-| PUT | `/tls` | 更新并实时生效 HTTPS / 域名绑定配置（落盘 `server-tls.json` 权限 `0600`；校验证书与端口绑定失败自动回滚，不中断当前 HTTP 管理口） |
+| GET | `/tls` | 读取单端口 HTTP/HTTPS 二选一配置、固定监听端口、当前面板入口地址（`entryUrl`）与证书摘要（SAN 域名、到期天数、最近热加载时间） |
+| PUT | `/tls` | 在当前固定启动端口上切换 HTTP / HTTPS 模式或更新域名绑定（落盘 `server-tls.json` 权限 `0600`；HTTP/HTTPS 二选一不并存，证书校验失败自动回滚） |
 | POST | `/tls/reload-cert` | 立即触发一次证书文件热重载（不中断现有连接） |
 
 ## 16. 开发者工具 `api/admin/developer/invocations`（需 DeveloperFeaturesEnabled）

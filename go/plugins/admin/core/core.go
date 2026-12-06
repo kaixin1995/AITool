@@ -1058,12 +1058,27 @@ func (p *Plugin) mountSystem(r chi.Router) {
 	r.Post("/tls/reload-cert", p.reloadTLSCert)
 }
 
-func (p *Plugin) getTLSStatus(w http.ResponseWriter, _ *http.Request) {
+func enrichTLSStatusEntryURL(st tlsconfig.Status, r *http.Request) tlsconfig.Status {
+	if st.EntryURL == "" && r != nil {
+		port := st.ListenPort
+		if port <= 0 {
+			port = tlsconfig.ParseListenPort(r.Host)
+		}
+		st.EntryURL = tlsconfig.BuildEntryURL(st.ActiveScheme, r.Host, port)
+	}
+	return st
+}
+
+func (p *Plugin) getTLSStatus(w http.ResponseWriter, r *http.Request) {
 	if p.d.TLS == nil {
-		ok(w, tlsconfig.Status{Settings: tlsconfig.Settings{Mode: tlsconfig.ModeHTTP, HTTPSPort: tlsconfig.DefaultHTTPSPort}}, "")
+		st := tlsconfig.Status{
+			Settings:     tlsconfig.Settings{Mode: tlsconfig.ModeHTTP},
+			ActiveScheme: tlsconfig.ModeHTTP,
+		}
+		ok(w, enrichTLSStatusEntryURL(st, r), "")
 		return
 	}
-	ok(w, p.d.TLS.Status(), "")
+	ok(w, enrichTLSStatusEntryURL(p.d.TLS.Status(), r), "")
 }
 
 func (p *Plugin) putTLSSettings(w http.ResponseWriter, r *http.Request) {
@@ -1075,15 +1090,20 @@ func (p *Plugin) putTLSSettings(w http.ResponseWriter, r *http.Request) {
 	if !readBody(w, r, &in) {
 		return
 	}
+	prevMode := p.d.TLS.CurrentSettings().Mode
 	st, err := p.d.TLS.Update(in)
 	if err != nil {
 		fail(w, http.StatusBadRequest, err.Error(), "tls_update_failed")
 		return
 	}
-	ok(w, st, "HTTPS 与域名配置已生效")
+	// 单端口 HTTP ↔ HTTPS 切换完成后关闭当前旧协议 keep-alive 连接，便于客户端立即按新协议重连。
+	if prevMode != st.Settings.Mode {
+		w.Header().Set("Connection", "close")
+	}
+	ok(w, enrichTLSStatusEntryURL(st, r), "协议与域名配置已生效")
 }
 
-func (p *Plugin) reloadTLSCert(w http.ResponseWriter, _ *http.Request) {
+func (p *Plugin) reloadTLSCert(w http.ResponseWriter, r *http.Request) {
 	if p.d.TLS == nil {
 		fail(w, http.StatusNotImplemented, "当前运行环境未启用原生 HTTPS 管理模块", "tls_unavailable")
 		return
@@ -1092,7 +1112,7 @@ func (p *Plugin) reloadTLSCert(w http.ResponseWriter, _ *http.Request) {
 		fail(w, http.StatusBadRequest, "证书重载失败："+err.Error(), "tls_reload_failed")
 		return
 	}
-	ok(w, p.d.TLS.Status(), "证书已热重载生效")
+	ok(w, enrichTLSStatusEntryURL(p.d.TLS.Status(), r), "证书已热重载生效")
 }
 
 func (p *Plugin) ensureRuntimeSettings(ctx context.Context) (domain.SystemRuntimeSettings, error) {
