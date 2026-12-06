@@ -160,6 +160,7 @@ export interface DiagnosticConfig {
   maxRoundResponseMb: number
   retentionDays: number
   maxFailuresPerDay: number
+  maxTotalDiskMb: number
 }
 
 export async function getDiagnosticConfig(): Promise<DiagnosticConfig> {

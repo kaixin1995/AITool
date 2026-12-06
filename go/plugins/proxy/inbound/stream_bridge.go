@@ -17,7 +17,7 @@ import (
 	proxycore "github.com/kaixin1995/AITool/go/plugins/proxy/core"
 )
 
-const maxCapturedStreamBytes = 128 * 1024
+const maxCapturedStreamBytes = 2 * 1024 * 1024 // 放宽至 2 MiB，与磁盘缓存诊断抓包对齐
 
 type streamOutcome struct {
 	Result               proxycore.ForwardResult
@@ -44,7 +44,7 @@ func appendCapturedChunk(sb *strings.Builder, truncated *bool, chunk string) {
 		return
 	}
 	sb.WriteString(chunk[:rem])
-	sb.WriteString("\n... [流式响应捕获截断：仅保留前 128 KiB]")
+	sb.WriteString("\n... [流式响应捕获截断：仅保留前 2 MiB]")
 	*truncated = true
 }
 

@@ -88,6 +88,25 @@ func (e *BackgroundExecutor) InvalidateAll() {
 	e.mu.Unlock()
 }
 
+// PurgeExpired 主动驱逐已过 TTL 的统计图表缓存（供空闲期回收内存）。
+func (e *BackgroundExecutor) PurgeExpired() {
+	if e == nil {
+		return
+	}
+	now := e.nowUTC()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for el := e.lru.Back(); el != nil; {
+		prev := el.Prev()
+		ent := el.Value.(*cacheEntry)
+		if !now.Before(ent.expiresAt) {
+			e.lru.Remove(el)
+			delete(e.items, ent.key)
+		}
+		el = prev
+	}
+}
+
 // EnqueueOrGet 查询缓存，或复用在途任务，否则入有界队列并在 waitBudget 内等待完成。
 func (e *BackgroundExecutor) EnqueueOrGet(
 	ctx context.Context,

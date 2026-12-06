@@ -19,7 +19,11 @@ type Plugin struct {
 func NewPlugin(d Deps) *Plugin {
 	store := d.Store
 	if store == nil {
-		store = NewStore()
+		if d.CacheDir != "" {
+			store = NewStoreWithDir(d.CacheDir, d.Logger)
+		} else {
+			store = NewStore()
+		}
 	}
 	d.Store = store
 	return &Plugin{
@@ -47,7 +51,7 @@ func (p *Plugin) Manifest() pluginsdk.PluginManifest {
 			pluginsdk.CapBackgroundJobs,
 		},
 		DefaultEnabled: true,
-		Description:    "40 条 20 分钟滑动调用追踪（128K 截断+敏感头脱敏）、并发占有及熔断管理。",
+		Description:    "40 条 20 分钟滑动调用追踪（磁盘缓存+4MB 放宽+敏感头脱敏+自动清理）、并发占有及熔断管理。",
 	}
 }
 

@@ -62,10 +62,11 @@ const showConfigModal = ref(false)
 const configLoading = ref(false)
 const configSaving = ref(false)
 const configForm = ref<DiagnosticConfig>({
-  maxBodyLengthMb: 4,
-  maxRoundResponseMb: 2,
+  maxBodyLengthMb: 8,
+  maxRoundResponseMb: 4,
   retentionDays: 3,
-  maxFailuresPerDay: 50
+  maxFailuresPerDay: 100,
+  maxTotalDiskMb: 512
 })
 
 let countdownTimer: ReturnType<typeof setInterval> | null = null
@@ -355,10 +356,11 @@ onUnmounted(() => {
           <span class="font-bold text-base text-slate-800 dark:text-slate-100">代理诊断记录与对比样本</span>
           <NTag type="info" size="small" round>保留 {{ configForm.retentionDays }} 天</NTag>
           <NTag type="default" size="small" round>正文上限 {{ configForm.maxBodyLengthMb }}MB</NTag>
+          <NTag type="default" size="small" round>磁盘上限 {{ configForm.maxTotalDiskMb }}MB</NTag>
         </div>
         <div class="text-xs text-slate-500 leading-relaxed max-w-3xl">
-          <span class="text-red-500 font-semibold">🔴 失败请求</span>：尽力异步保存诊断；受正文上限、数量和保留时间影响，可能截断或写入失败。流为解码后的 SSE 行，不是逐字节网络包；出站地址、请求头和凭证不一定记录，不能保证复现。内容可能包含对话及代码，请谨慎分享。<br />
-          <span class="text-emerald-600 font-semibold">🟢 成功请求</span>：默认<strong class="text-slate-700 dark:text-slate-200">不记录</strong>以防止硬盘爆满；点击右侧按钮可开启临时对比采样，<strong class="text-amber-600 dark:text-amber-400">最多开启 10 分钟后自动关闭</strong>。
+          <span class="text-red-500 font-semibold">🔴 失败请求</span>：自动落盘至程序根目录 <code>cache/diagnostic-dumps/</code>（不常驻内存），并同步输出详细失败日志；超期、超日限额或超磁盘总上限自动清理防爆盘。<br />
+          <span class="text-emerald-600 font-semibold">🟢 成功请求</span>：默认<strong class="text-slate-700 dark:text-slate-200">不记录</strong>以节省磁盘与开销；点击右侧按钮可开启临时对比采样，<strong class="text-amber-600 dark:text-amber-400">最多开启 10 分钟后自动关闭</strong>。
         </div>
       </div>
 
@@ -527,15 +529,15 @@ onUnmounted(() => {
       <NForm label-placement="left" label-width="180" size="small">
         <NFormItem label="抓包正文捕获上限 (MB)">
           <div class="flex items-center gap-2 w-full">
-            <NInputNumber v-model:value="configForm.maxBodyLengthMb" :min="1" :max="50" class="w-32" />
-            <span class="text-xs text-slate-400">MB (支持 1 ~ 50MB)</span>
+            <NInputNumber v-model:value="configForm.maxBodyLengthMb" :min="1" :max="100" class="w-32" />
+            <span class="text-xs text-slate-400">MB (默认 8MB，支持 1 ~ 100MB)</span>
           </div>
         </NFormItem>
 
         <NFormItem label="AI自愈试探响应上限 (MB)">
           <div class="flex items-center gap-2 w-full">
-            <NInputNumber v-model:value="configForm.maxRoundResponseMb" :min="1" :max="20" class="w-32" />
-            <span class="text-xs text-slate-400">MB (支持 1 ~ 20MB)</span>
+            <NInputNumber v-model:value="configForm.maxRoundResponseMb" :min="1" :max="50" class="w-32" />
+            <span class="text-xs text-slate-400">MB (默认 4MB，支持 1 ~ 50MB)</span>
           </div>
         </NFormItem>
 
@@ -550,6 +552,13 @@ onUnmounted(() => {
           <div class="flex items-center gap-2 w-full">
             <NInputNumber v-model:value="configForm.maxFailuresPerDay" :min="10" :max="500" class="w-32" />
             <span class="text-xs text-slate-400">个 (支持 10 ~ 500个)</span>
+          </div>
+        </NFormItem>
+
+        <NFormItem label="缓存目录磁盘总上限 (MB)">
+          <div class="flex items-center gap-2 w-full">
+            <NInputNumber v-model:value="configForm.maxTotalDiskMb" :min="32" :max="4096" :step="64" class="w-32" />
+            <span class="text-xs text-slate-400">MB (默认 512MB，超出自动淘汰最旧文件防爆盘)</span>
           </div>
         </NFormItem>
       </NForm>

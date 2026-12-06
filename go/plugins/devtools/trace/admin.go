@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"sort"
 	"strconv"
@@ -66,6 +67,8 @@ type Deps struct {
 	Concurrency ConcurrencyReader
 	Circuits    CircuitManager
 	Store       *Store
+	CacheDir    string
+	Logger      *slog.Logger
 }
 
 // AdminAPI 开发者调用追踪/初始化/并发/熔断端点。
@@ -563,7 +566,7 @@ func (h *TraceHook) enabled(ctx context.Context) bool {
 	}
 	rt, err := h.Metadata.GetRuntimeSettings(ctx)
 	if err != nil || rt == nil {
-		return true
+		return false
 	}
 	return rt.DeveloperFeaturesEnabled && rt.DeveloperTraceEnabled
 }
@@ -613,7 +616,6 @@ func (h *TraceHook) BeforeUpstreamSend(_ context.Context, hc *pluginsdk.HookCont
 				flatHdrs[k] = strings.Join(vs, ", ")
 			}
 		}
-		h.Store.RecordPrepared(id, siteID, siteName, modelName, upProto, string(req.Body), req.Header)
 		attID := h.Store.BeginAttempt(id, TraceAttempt{
 			TargetSiteID:           siteID,
 			TargetSiteName:         siteName,

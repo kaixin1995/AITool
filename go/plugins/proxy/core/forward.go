@@ -94,13 +94,31 @@ type Forwarder struct {
 	ChannelPrepare func(channel, targetPath string, headers http.Header, body []byte) ChannelPrepared
 }
 
-// NewForwarder 构建默认转发器。
+// NewForwarder 构建默认转发器（使用独立有界连接池 Transport，支持空闲期主动释放连接与 TLS 缓冲区）。
 func NewForwarder() *Forwarder {
 	return &Forwarder{Client: defaultClient()}
 }
 
+// CloseIdleConnections 主动关闭默认转发器中闲置的上游长连接，便于空闲期归还 TLS/socket 缓冲区内存。
+func (f *Forwarder) CloseIdleConnections() {
+	if f == nil || f.Client == nil {
+		return
+	}
+	f.Client.CloseIdleConnections()
+}
+
 func defaultClient() *http.Client {
+	tr := &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		MaxIdleConns:          64,
+		MaxIdleConnsPerHost:   16,
+		IdleConnTimeout:       60 * time.Second,
+		TLSHandshakeTimeout:   15 * time.Second,
+		ExpectContinueTimeout: time.Second,
+		ForceAttemptHTTP2:     true,
+	}
 	return &http.Client{
+		Transport: tr,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			return http.ErrUseLastResponse // 禁自动重定向（红线 4）
 		},

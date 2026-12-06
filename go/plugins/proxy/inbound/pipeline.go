@@ -1327,6 +1327,10 @@ func (p *pipeline) notifyAttemptHooks(
 	if finalResp == "" {
 		finalResp = upstreamRespBody
 	}
+	prepBodyStr := ""
+	if hc.Values["devtools.trace.id"] != nil {
+		prepBodyStr = string(prepBody)
+	}
 	hc.Values["devtools.final_response_body"] = finalResp
 	hc.Values["devtools.content_type"] = contentType
 	hc.Values["devtools.is_streaming"] = isStreaming
@@ -1339,7 +1343,7 @@ func (p *pipeline) notifyAttemptHooks(
 		"status":                 status,
 		"statusCode":             res.StatusCode,
 		"errorMessage":           errorMessageForLog(res),
-		"preparedRequestBody":    string(prepBody),
+		"preparedRequestBody":    prepBodyStr,
 		"preparedRequestHeaders": flatHdrs,
 		"responseBody":           attemptResp,
 		"responseContentType":    contentType,

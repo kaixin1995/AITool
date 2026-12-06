@@ -331,9 +331,14 @@ func (w *gatewayWiring) registerObservabilityPlugins(
 	telemetry *coreproxy.UsageLogWriter,
 ) error {
 	recordUsage := proxywiring.NewUsageRecorder(telemetry)
+	analyticsPlugin := analytics.NewPlugin(analytics.Deps{Reader: w.backend.Reader(), Pricing: pricingSvc, Logger: w.logger})
+	k.Events().Subscribe([]string{"runtime.idle"}, func(context.Context, pluginsdk.Event) error {
+		analyticsPlugin.Executor().PurgeExpired()
+		return nil
+	})
 	for _, p := range []pluginsdk.Plugin{
 		usagelogs.NewPlugin(usagelogs.Deps{Writer: w.backend.Writer(), Reader: w.backend.Reader(), Pricing: pricingSvc, Logger: w.logger}),
-		analytics.NewPlugin(analytics.Deps{Reader: w.backend.Reader(), Pricing: pricingSvc, Logger: w.logger}),
+		analyticsPlugin,
 		health.NewPlugin(health.Deps{Writer: w.backend.Writer(), Reader: w.backend.Reader()}),
 		detection.NewPlugin(detection.Deps{
 			Writer: w.backend.Writer(), Reader: w.backend.Reader(),
@@ -361,9 +366,11 @@ func (w *gatewayWiring) registerPhase9Plugins(
 	pricingSvc *pricing.Service,
 	logsDir, pluginsDir, sqlDir string,
 ) error {
-	if strings.TrimSpace(logsDir) == "" {
-		logsDir = filepath.Join(w.dbDir, "logs")
-	}
+	// 开发者调用追踪与诊断抓包统一存放于程序根目录下的 cache/ 子目录，与业务日志 logs/ 解耦，不常驻内存。
+	cacheRoot := filepath.Join(w.dbDir, "cache")
+	traceCacheDir := filepath.Join(cacheRoot, "traces")
+	dumpsCacheDir := filepath.Join(cacheRoot, "diagnostic-dumps")
+	_ = logsDir // 保留参数签名兼容，应用文本日志仍由 logging.New 管理
 	if strings.TrimSpace(pluginsDir) != "" && w.declarativeEngine != nil {
 		w.declarativeEngine = declarative.NewEngine(pluginsDir, proxywiring.KernelDeclarativeHost{K: k}, http.DefaultClient, w.logger)
 		if w.headerAdapter != nil {
@@ -391,8 +398,19 @@ func (w *gatewayWiring) registerPhase9Plugins(
 		Reader: w.backend.Reader(), Metadata: w.metaCache,
 		Concurrency: &proxywiring.TraceConcurrencyAdapter{Limiter: limiter},
 		Circuits:    &proxywiring.TraceCircuitAdapter{Store: w.circuits},
+		CacheDir:    traceCacheDir,
+		Logger:      w.logger,
 	})
-	w.dumpsPlugin = dumps.NewPlugin(dumps.Deps{LogsDir: logsDir, Metadata: w.metaCache, Logger: w.logger})
+	w.dumpsPlugin = dumps.NewPlugin(dumps.Deps{LogsDir: dumpsCacheDir, Metadata: w.metaCache, Logger: w.logger})
+	k.Events().Subscribe([]string{"runtime.idle"}, func(context.Context, pluginsdk.Event) error {
+		if w.tracePlugin != nil && w.tracePlugin.Store() != nil {
+			w.tracePlugin.Store().PurgeExpired()
+		}
+		if w.policy != nil && w.policy.Affinity != nil {
+			w.policy.Affinity.PurgeExpired()
+		}
+		return nil
+	})
 	w.diagnosticsPlugin = diagnostics.NewPlugin(diagnostics.Deps{
 		Reader: w.backend.Reader(), Metadata: w.metaCache, Converters: w.converters(),
 		Executor: &proxywiring.DiagnosticsExecutorAdapter{Inbound: inPlugin},

@@ -18,11 +18,16 @@ func TestDumpsRecordListReadPruneAndSampling(t *testing.T) {
 	r := chi.NewRouter()
 	r.Route(AdminPrefix, p.Admin().Mount)
 
-	// 1. Config update clamps bounds
+	// 1. Config update clamps bounds (1..100MB body, 1..50MB round, 10..500 failures/day, 32..4096MB disk) and persists to disk
 	w := httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, AdminPrefix+"/diagnostic-config", strings.NewReader(`{"maxBodyLengthMb":999,"maxRoundResponseMb":1,"retentionDays":2,"maxFailuresPerDay":5}`)))
-	if w.Code != 200 || !strings.Contains(w.Body.String(), `"maxBodyLengthMb":50`) || !strings.Contains(w.Body.String(), `"maxFailuresPerDay":10`) {
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, AdminPrefix+"/diagnostic-config", strings.NewReader(`{"maxBodyLengthMb":999,"maxRoundResponseMb":1,"retentionDays":2,"maxFailuresPerDay":5,"maxTotalDiskMb":10}`)))
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"maxBodyLengthMb":100`) || !strings.Contains(w.Body.String(), `"maxFailuresPerDay":10`) || !strings.Contains(w.Body.String(), `"maxTotalDiskMb":32`) {
 		t.Fatalf("config clamp mismatch: %d %s", w.Code, w.Body.String())
+	}
+	// Fresh service reloads persisted config
+	reloadedCfg := NewService(logsDir, nil, nil).GetConfig()
+	if reloadedCfg.MaxBodyLengthMb != 100 || reloadedCfg.MaxTotalDiskMb != 32 {
+		t.Fatalf("expected persisted config reload, got %+v", reloadedCfg)
 	}
 
 	// 2. Enable sampling (max 10 min clamp)
@@ -116,8 +121,8 @@ func TestDumpsRecordListReadPruneAndSampling(t *testing.T) {
 	if w.Code != 200 || !strings.Contains(w.Body.String(), `"deletedCount":3`) {
 		t.Fatalf("clear dumps mismatch: %d %s", w.Code, w.Body.String())
 	}
-	if entries, _ := os.ReadDir(logsDir); len(entries) != 0 {
-		t.Fatalf("expected logsDir cleaned, got %d entries", len(entries))
+	if entries, _ := os.ReadDir(logsDir); len(entries) != 1 || entries[0].Name() != configFileName {
+		t.Fatalf("expected only config.json remaining in logsDir after clear, got %d entries", len(entries))
 	}
 }
 

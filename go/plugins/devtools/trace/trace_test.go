@@ -187,3 +187,66 @@ func TestStoreGzipRoundtripAndPurge(t *testing.T) {
 		t.Fatalf("PurgeExpired did not evict expired entry")
 	}
 }
+
+func TestStoreDiskCacheZeroBodyInMemoryHydrateAndQuota(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now().UTC()
+	st := NewStoreWithDir(dir, nil)
+	st.Now = func() time.Time { return now }
+
+	bigReq := `{"messages":[{"role":"user","content":"` + strings.Repeat("disk-trace-body-", 1000) + `"}]}`
+	bigResp := `{"choices":[{"message":{"content":"` + strings.Repeat("disk-reply-chunk-", 1000) + `"}}]}`
+	id := st.AddRequest(TraceRequest{
+		RequestID:      "disk-req-1",
+		ProtocolType:   "OpenAI",
+		RequestPath:    "/v1/chat/completions",
+		RequestModel:   "gpt-5",
+		RequestBody:    bigReq,
+		RequestHeaders: map[string]string{"Authorization": "Bearer topsecret", "Originator": "codex"},
+	})
+	attID := st.BeginAttempt(id, TraceAttempt{
+		TargetSiteID:           "site-1",
+		TargetSiteName:         "SiteA",
+		AttemptedModel:         "gpt-5",
+		PreparedRequestBody:    bigReq,
+		PreparedRequestHeaders: map[string]string{"Authorization": "Bearer upstream-secret"},
+	})
+	st.CompleteAttempt(id, attID, TraceAttempt{
+		TargetSiteID:   "site-1",
+		TargetSiteName: "SiteA",
+		AttemptedModel: "gpt-5",
+		Status:         "success",
+		StatusCode:     200,
+		ResponseBody:   bigResp,
+	})
+	st.CompleteRequest(id, "success", 200, "", bigResp, "application/json", false, 45, 100, 0, 50)
+
+	// 1. 内存中不得保留请求体、响应体、压缩体与请求头
+	st.mu.Lock()
+	mem := st.byID[id]
+	if mem == nil || mem.RequestBody != "" || mem.ResponseBody != "" || len(mem.reqBodyGz) != 0 || len(mem.respBodyGz) != 0 || len(mem.RequestHeaders) != 0 {
+		st.mu.Unlock()
+		t.Fatalf("disk-backed store must not retain bodies or headers in RAM: %+v", mem)
+	}
+	st.mu.Unlock()
+
+	// 2. Get 按需从磁盘读取并还原完整内容与脱敏头
+	got, ok := st.Get(id)
+	if !ok || got.RequestBody != bigReq || got.ResponseBody != bigResp || got.RequestHeaders["Authorization"] != "[REDACTED]" || got.RequestHeaders["Originator"] != "codex" {
+		t.Fatalf("disk Get roundtrip mismatch: ok=%v got=%+v", ok, got)
+	}
+
+	// 3. 重启后新实例自动从磁盘恢复轻量索引
+	st2 := NewStoreWithDir(dir, nil)
+	st2.Now = func() time.Time { return now }
+	if meta := st2.ListMeta(); len(meta) != 1 || meta[0].TraceID != id {
+		t.Fatalf("expected hydrated meta after restart, got %+v", meta)
+	}
+
+	// 4. 磁盘配额触发自动淘汰最旧文件
+	st2.SetMaxDiskBytesForTest(1)
+	st2.PurgeExpired()
+	if len(st2.ListMeta()) != 0 {
+		t.Fatalf("expected disk quota eviction to clear oversized cache")
+	}
+}

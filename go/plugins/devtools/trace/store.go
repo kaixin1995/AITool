@@ -1,4 +1,6 @@
 // Package trace 实现开发者调用实时追踪、并发快照与熔断控制面板插件（G9.2 devtools.trace）。
+// 生产模式将完整请求/响应报文以 gzip JSON 落盘至 <appRoot>/cache/traces/，内存中仅保留极轻量的列表摘要，
+// 显著降低长驻内存占用，并支持按条数、过期时间与总磁盘配额自动清理以防爆盘。
 package trace
 
 import (
@@ -7,8 +9,13 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -18,7 +25,8 @@ import (
 const (
 	MaxEntryCount      = 40
 	EntryRetention     = 20 * time.Minute
-	MaxStoredBodyChars = 128 * 1024
+	MaxStoredBodyChars = 4 * 1024 * 1024   // 放宽至 4 MiB（落盘 gzip 存储，不再常驻内存）
+	MaxCacheDiskBytes  = 128 * 1024 * 1024 // traces 磁盘缓存硬上限 128 MiB，防爆盘
 	bodyCompressMinLen = 2048
 )
 
@@ -60,7 +68,7 @@ type TraceAttempt struct {
 	respBodyGz []byte
 }
 
-// TraceEntry 单次请求完整跟踪条目（保留 20 分钟/最多 40 条）。
+// TraceEntry 单次请求完整跟踪条目（默认保留 20 分钟 / 最多 40 条 / 128 MiB 磁盘上限）。
 type TraceEntry struct {
 	TraceID                string            `json:"traceId"`
 	RequestID              string            `json:"requestId"`
@@ -97,18 +105,53 @@ type TraceEntry struct {
 	respBodyGz []byte
 }
 
-// Store 开发者实时调用追踪存储（有界 LRU + TTL + 完整请求头保留 + 128K 截断）。
+// Store 开发者实时调用追踪存储：
+// 当配置 cacheDir 时，完整报文与头信息以 gzip JSON 落盘至 <cacheDir>/<traceId>.json.gz，
+// 内存中仅维护极轻量摘要索引；未配置 cacheDir 时兼容纯内存压缩模式（供轻量单测使用）。
 type Store struct {
-	mu      sync.Mutex
-	entries []*TraceEntry // 最新在头部
-	byID    map[string]*TraceEntry
-	Now     func() time.Time
+	mu           sync.Mutex
+	cacheDir     string
+	maxDiskBytes int64
+	logger       *slog.Logger
+	entries      []*TraceEntry // 最新在头部；磁盘模式下仅保留无正文/无头的轻量元数据
+	byID         map[string]*TraceEntry
+	Now          func() time.Time
 }
 
 func NewStore() *Store {
 	return &Store{
-		byID: make(map[string]*TraceEntry, MaxEntryCount),
+		byID:         make(map[string]*TraceEntry, MaxEntryCount),
+		maxDiskBytes: MaxCacheDiskBytes,
+		logger:       slog.Default(),
 	}
+}
+
+// NewStoreWithDir 构建磁盘缓存驱动的调用追踪存储（cacheDir 推荐为 <appRoot>/cache/traces）。
+func NewStoreWithDir(cacheDir string, logger *slog.Logger) *Store {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	s := &Store{
+		cacheDir:     strings.TrimSpace(cacheDir),
+		maxDiskBytes: MaxCacheDiskBytes,
+		logger:       logger,
+		byID:         make(map[string]*TraceEntry, MaxEntryCount),
+	}
+	if s.cacheDir != "" {
+		if err := os.MkdirAll(s.cacheDir, 0o700); err != nil {
+			s.logger.Error("trace: 创建调用追踪磁盘缓存目录失败，将回退内存模式", "dir", s.cacheDir, "error", err)
+			s.cacheDir = ""
+			return s
+		}
+		s.hydrateFromDisk()
+	}
+	return s
+}
+
+func (s *Store) SetMaxDiskBytesForTest(n int64) {
+	s.mu.Lock()
+	s.maxDiskBytes = n
+	s.mu.Unlock()
 }
 
 func (s *Store) now() time.Time {
@@ -118,12 +161,220 @@ func (s *Store) now() time.Time {
 	return time.Now().UTC()
 }
 
+func (s *Store) log() *slog.Logger {
+	if s.logger != nil {
+		return s.logger
+	}
+	return slog.Default()
+}
+
+func (s *Store) traceFilePath(traceID string) string {
+	id := strings.ToLower(strings.TrimSpace(traceID))
+	if id == "" || strings.ContainsAny(id, `/\:*?"<>|`) || strings.Contains(id, "..") {
+		return ""
+	}
+	return filepath.Join(s.cacheDir, id+".json.gz")
+}
+
+// metaOnly 剥离全部正文、压缩字节与请求头，仅保留列表页轮询所需的轻量摘要（约 250B/条）。
+func metaOnly(full *TraceEntry) *TraceEntry {
+	m := &TraceEntry{
+		TraceID:              full.TraceID,
+		RequestID:            full.RequestID,
+		CreatedAt:            full.CreatedAt,
+		UpdatedAt:            full.UpdatedAt,
+		Source:               full.Source,
+		ProtocolType:         full.ProtocolType,
+		UpstreamProtocolType: full.UpstreamProtocolType,
+		RequestPath:          full.RequestPath,
+		RequestModel:         full.RequestModel,
+		TargetSiteName:       full.TargetSiteName,
+		AttemptedModel:       full.AttemptedModel,
+		Status:               full.Status,
+		Stage:                full.Stage,
+		StatusCode:           full.StatusCode,
+		ErrorMessage:         truncateShort(full.ErrorMessage, 256),
+		IsStreaming:          full.IsStreaming,
+		TotalDurationMs:      full.TotalDurationMs,
+		InputTokens:          full.InputTokens,
+		CachedTokens:         full.CachedTokens,
+		OutputTokens:         full.OutputTokens,
+	}
+	if full.TargetSiteID != nil {
+		sid := *full.TargetSiteID
+		m.TargetSiteID = &sid
+	}
+	if full.StageStartedAt != nil {
+		t := *full.StageStartedAt
+		m.StageStartedAt = &t
+	}
+	if len(full.Attempts) > 0 {
+		m.Attempts = make([]TraceAttempt, len(full.Attempts))
+		for i, a := range full.Attempts {
+			m.Attempts[i] = TraceAttempt{
+				AttemptID: a.AttemptID,
+				Status:    a.Status,
+			}
+		}
+	} else {
+		m.Attempts = []TraceAttempt{}
+	}
+	return m
+}
+
+func truncateShort(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	return s[:maxBytes] + "..."
+}
+
+func (s *Store) writeDiskLocked(full *TraceEntry) error {
+	if s.cacheDir == "" {
+		return nil
+	}
+	p := s.traceFilePath(full.TraceID)
+	if p == "" {
+		return fmt.Errorf("非法 traceId: %q", full.TraceID)
+	}
+	if err := os.MkdirAll(s.cacheDir, 0o700); err != nil {
+		s.log().Error("trace: 创建缓存目录失败", "traceId", full.TraceID, "dir", s.cacheDir, "error", err)
+		return err
+	}
+	raw, err := json.Marshal(full)
+	if err != nil {
+		s.log().Error("trace: 序列化调用追踪失败", "traceId", full.TraceID, "requestId", full.RequestID, "error", err)
+		return err
+	}
+	var buf bytes.Buffer
+	gw, err := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
+	if err != nil {
+		return err
+	}
+	if _, err := gw.Write(raw); err != nil {
+		_ = gw.Close()
+		s.log().Error("trace: 压缩调用追踪失败", "traceId", full.TraceID, "error", err)
+		return err
+	}
+	if err := gw.Close(); err != nil {
+		s.log().Error("trace: 关闭压缩流失败", "traceId", full.TraceID, "error", err)
+		return err
+	}
+	tmp := fmt.Sprintf("%s.%d.tmp", p, time.Now().UnixNano())
+	if err := os.WriteFile(tmp, buf.Bytes(), 0o600); err != nil {
+		s.log().Error("trace: 写入调用追踪缓存临时文件失败", "traceId", full.TraceID, "path", tmp, "error", err)
+		return err
+	}
+	if err := os.Rename(tmp, p); err != nil {
+		if werr := os.WriteFile(p, buf.Bytes(), 0o600); werr != nil {
+			_ = os.Remove(tmp)
+			s.log().Error("trace: 落盘调用追踪缓存失败", "traceId", full.TraceID, "path", p, "error", werr)
+			return werr
+		}
+		_ = os.Remove(tmp)
+	}
+	return nil
+}
+
+func (s *Store) readDisk(traceID string) (*TraceEntry, bool) {
+	if s.cacheDir == "" {
+		return nil, false
+	}
+	p := s.traceFilePath(traceID)
+	if p == "" {
+		return nil, false
+	}
+	gzBytes, err := os.ReadFile(p)
+	if err != nil {
+		if !os.IsNotExist(err) {
+			s.log().Warn("trace: 读取调用追踪缓存失败", "traceId", traceID, "path", p, "error", err)
+		}
+		return nil, false
+	}
+	gr, err := gzip.NewReader(bytes.NewReader(gzBytes))
+	if err != nil {
+		s.log().Warn("trace: 解压调用追踪缓存失败", "traceId", traceID, "path", p, "error", err)
+		return nil, false
+	}
+	defer gr.Close()
+	raw, err := io.ReadAll(gr)
+	if err != nil {
+		s.log().Warn("trace: 读取解压后调用追踪失败", "traceId", traceID, "path", p, "error", err)
+		return nil, false
+	}
+	var entry TraceEntry
+	if err := json.Unmarshal(raw, &entry); err != nil {
+		s.log().Warn("trace: 解析调用追踪 JSON 失败", "traceId", traceID, "path", p, "error", err)
+		return nil, false
+	}
+	if entry.Attempts == nil {
+		entry.Attempts = []TraceAttempt{}
+	}
+	return &entry, true
+}
+
+func (s *Store) removeDiskFileLocked(traceID string) {
+	if s.cacheDir == "" {
+		return
+	}
+	if p := s.traceFilePath(traceID); p != "" {
+		if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+			s.log().Warn("trace: 删除过期追踪缓存文件失败", "traceId", traceID, "path", p, "error", err)
+		}
+	}
+}
+
+func (s *Store) hydrateFromDisk() {
+	entries, err := os.ReadDir(s.cacheDir)
+	if err != nil {
+		return
+	}
+	now := s.now()
+	cutoff := now.Add(-EntryRetention)
+	var metas []*TraceEntry
+	for _, ent := range entries {
+		if ent.IsDir() {
+			continue
+		}
+		name := ent.Name()
+		if !strings.HasSuffix(name, ".json.gz") {
+			if strings.HasSuffix(name, ".tmp") {
+				_ = os.Remove(filepath.Join(s.cacheDir, name))
+			}
+			continue
+		}
+		tid := strings.TrimSuffix(name, ".json.gz")
+		full, ok := s.readDisk(tid)
+		if !ok || full.UpdatedAt.Before(cutoff) {
+			_ = os.Remove(filepath.Join(s.cacheDir, name))
+			continue
+		}
+		metas = append(metas, metaOnly(full))
+	}
+	sort.Slice(metas, func(i, j int) bool {
+		return metas[i].CreatedAt.After(metas[j].CreatedAt)
+	})
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i, m := range metas {
+		if i >= MaxEntryCount {
+			s.removeDiskFileLocked(m.TraceID)
+			continue
+		}
+		s.entries = append(s.entries, m)
+		s.byID[strings.ToLower(m.TraceID)] = m
+	}
+	s.enforceDiskQuotaLocked()
+}
+
 // AddRequest 登记一条新进入的代理调用（返回 TraceID）。
 func (s *Store) AddRequest(req TraceRequest) string {
 	now := s.now()
 	id := newGUID()
-	reqPlain, reqGz := packBody(CapBody(req.RequestBody))
-	entry := &TraceEntry{
+	cappedReq := CapBody(req.RequestBody)
+	redactedHdrs := RedactHeaders(req.RequestHeaders)
+
+	full := &TraceEntry{
 		TraceID:                id,
 		RequestID:              req.RequestID,
 		CreatedAt:              now,
@@ -134,9 +385,8 @@ func (s *Store) AddRequest(req TraceRequest) string {
 		ProtocolType:           req.ProtocolType,
 		RequestPath:            req.RequestPath,
 		RequestModel:           req.RequestModel,
-		RequestBody:            reqPlain,
-		reqBodyGz:              reqGz,
-		RequestHeaders:         RedactHeaders(req.RequestHeaders),
+		RequestBody:            cappedReq,
+		RequestHeaders:         redactedHdrs,
 		PreparedRequestHeaders: map[string]string{},
 		Status:                 "pending",
 		Stage:                  "received",
@@ -147,14 +397,30 @@ func (s *Store) AddRequest(req TraceRequest) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.purgeExpiredLocked(now)
-	s.entries = append([]*TraceEntry{entry}, s.entries...)
-	s.byID[id] = entry
+
+	var memEntry *TraceEntry
+	if s.cacheDir != "" {
+		if err := s.writeDiskLocked(full); err == nil {
+			memEntry = metaOnly(full)
+		} else {
+			// 落盘失败兜底：仍压缩保存在内存以防丢追踪，同时上面已记录详细错误日志
+			full.RequestBody, full.reqBodyGz = packBody(full.RequestBody)
+			memEntry = full
+		}
+	} else {
+		full.RequestBody, full.reqBodyGz = packBody(full.RequestBody)
+		memEntry = full
+	}
+
+	s.entries = append([]*TraceEntry{memEntry}, s.entries...)
+	s.byID[id] = memEntry
 	s.trimLocked()
+	s.enforceDiskQuotaLocked()
 	return id
 }
 
 // RecordPrepared 在转发给上游前补充准备后的请求体/头与目标站点归属。
-func (s *Store) RecordPrepared(traceID, siteID, siteName, attemptedModel, upstreamProto string, prepBody string, prepHeaders http.Header) {
+func (s *Store) RecordPrepared(traceID, siteID, siteName, attemptedModel, upstreamProto string, _ string, prepHeaders http.Header) {
 	if traceID == "" {
 		return
 	}
@@ -165,18 +431,36 @@ func (s *Store) RecordPrepared(traceID, siteID, siteName, attemptedModel, upstre
 			flat[k] = strings.Join(vs, ", ")
 		}
 	}
+	redacted := RedactHeaders(flat)
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.purgeExpiredLocked(now)
-	e, ok := s.byID[strings.ToLower(traceID)]
+	key := strings.ToLower(traceID)
+	e, ok := s.byID[key]
 	if !ok {
 		return
+	}
+	if s.cacheDir != "" {
+		if full, dok := s.readDisk(traceID); dok {
+			full.TargetSiteID = &siteID
+			full.TargetSiteName = siteName
+			full.AttemptedModel = attemptedModel
+			full.UpstreamProtocolType = upstreamProto
+			full.PreparedRequestHeaders = redacted
+			full.Stage = "forwarding"
+			full.StageStartedAt = &now
+			full.UpdatedAt = now
+			_ = s.writeDiskLocked(full)
+			s.replaceMetaLocked(key, metaOnly(full))
+			return
+		}
 	}
 	e.TargetSiteID = &siteID
 	e.TargetSiteName = siteName
 	e.AttemptedModel = attemptedModel
 	e.UpstreamProtocolType = upstreamProto
-	e.PreparedRequestHeaders = RedactHeaders(flat)
+	e.PreparedRequestHeaders = redacted
 	e.Stage = "forwarding"
 	e.StageStartedAt = &now
 	e.UpdatedAt = now
@@ -188,8 +472,8 @@ func (s *Store) BeginAttempt(traceID string, att TraceAttempt) string {
 		return ""
 	}
 	now := s.now()
-	att.PreparedRequestBody, att.prepBodyGz = packBody(CapBody(att.PreparedRequestBody))
-	att.ResponseBody, att.respBodyGz = packBody(CapBody(att.ResponseBody))
+	att.PreparedRequestBody = CapBody(att.PreparedRequestBody)
+	att.ResponseBody = CapBody(att.ResponseBody)
 	att.PreparedRequestHeaders = RedactHeaders(att.PreparedRequestHeaders)
 	if att.Status == "" {
 		att.Status = "pending"
@@ -201,12 +485,34 @@ func (s *Store) BeginAttempt(traceID string, att TraceAttempt) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.purgeExpiredLocked(now)
-	e, ok := s.byID[strings.ToLower(traceID)]
+	key := strings.ToLower(traceID)
+	e, ok := s.byID[key]
 	if !ok {
 		return ""
 	}
+	if s.cacheDir != "" {
+		if full, dok := s.readDisk(traceID); dok {
+			full.Attempts = append(full.Attempts, att)
+			sid := att.TargetSiteID
+			full.TargetSiteID = &sid
+			full.TargetSiteName = att.TargetSiteName
+			full.AttemptedModel = att.AttemptedModel
+			full.UpstreamProtocolType = att.UpstreamProtocolType
+			full.PreparedRequestHeaders = att.PreparedRequestHeaders
+			full.Stage = "forwarding"
+			full.StageStartedAt = &now
+			full.Status = "pending"
+			full.UpdatedAt = now
+			_ = s.writeDiskLocked(full)
+			s.replaceMetaLocked(key, metaOnly(full))
+			return att.AttemptID
+		}
+	}
+	att.PreparedRequestBody, att.prepBodyGz = packBody(att.PreparedRequestBody)
+	att.ResponseBody, att.respBodyGz = packBody(att.ResponseBody)
 	e.Attempts = append(e.Attempts, att)
-	e.TargetSiteID = &att.TargetSiteID
+	sid := att.TargetSiteID
+	e.TargetSiteID = &sid
 	e.TargetSiteName = att.TargetSiteName
 	e.AttemptedModel = att.AttemptedModel
 	e.UpstreamProtocolType = att.UpstreamProtocolType
@@ -224,8 +530,8 @@ func (s *Store) CompleteAttempt(traceID, attemptID string, att TraceAttempt) {
 		return
 	}
 	now := s.now()
-	att.PreparedRequestBody, att.prepBodyGz = packBody(CapBody(att.PreparedRequestBody))
-	att.ResponseBody, att.respBodyGz = packBody(CapBody(att.ResponseBody))
+	att.PreparedRequestBody = CapBody(att.PreparedRequestBody)
+	att.ResponseBody = CapBody(att.ResponseBody)
 	att.PreparedRequestHeaders = RedactHeaders(att.PreparedRequestHeaders)
 	if att.AttemptID == "" {
 		if attemptID != "" {
@@ -238,10 +544,48 @@ func (s *Store) CompleteAttempt(traceID, attemptID string, att TraceAttempt) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.purgeExpiredLocked(now)
-	e, ok := s.byID[strings.ToLower(traceID)]
+	key := strings.ToLower(traceID)
+	e, ok := s.byID[key]
 	if !ok {
 		return
 	}
+	if s.cacheDir != "" {
+		if full, dok := s.readDisk(traceID); dok {
+			replaced := false
+			if attemptID != "" {
+				for i := len(full.Attempts) - 1; i >= 0; i-- {
+					if strings.EqualFold(full.Attempts[i].AttemptID, attemptID) {
+						if att.PreparedRequestBody == "" {
+							att.PreparedRequestBody = full.Attempts[i].PreparedRequestBody
+						}
+						if len(att.PreparedRequestHeaders) == 0 {
+							att.PreparedRequestHeaders = full.Attempts[i].PreparedRequestHeaders
+						}
+						full.Attempts[i] = att
+						replaced = true
+						break
+					}
+				}
+			}
+			if !replaced {
+				full.Attempts = append(full.Attempts, att)
+			}
+			sid := att.TargetSiteID
+			full.TargetSiteID = &sid
+			full.TargetSiteName = att.TargetSiteName
+			full.AttemptedModel = att.AttemptedModel
+			full.UpstreamProtocolType = att.UpstreamProtocolType
+			full.PreparedRequestHeaders = att.PreparedRequestHeaders
+			full.UpdatedAt = now
+			_ = s.writeDiskLocked(full)
+			s.replaceMetaLocked(key, metaOnly(full))
+			s.enforceDiskQuotaLocked()
+			return
+		}
+	}
+
+	att.PreparedRequestBody, att.prepBodyGz = packBody(att.PreparedRequestBody)
+	att.ResponseBody, att.respBodyGz = packBody(att.ResponseBody)
 	replaced := false
 	if attemptID != "" {
 		for i := len(e.Attempts) - 1; i >= 0; i-- {
@@ -262,7 +606,8 @@ func (s *Store) CompleteAttempt(traceID, attemptID string, att TraceAttempt) {
 	if !replaced {
 		e.Attempts = append(e.Attempts, att)
 	}
-	e.TargetSiteID = &att.TargetSiteID
+	sid := att.TargetSiteID
+	e.TargetSiteID = &sid
 	e.TargetSiteName = att.TargetSiteName
 	e.AttemptedModel = att.AttemptedModel
 	e.UpstreamProtocolType = att.UpstreamProtocolType
@@ -284,10 +629,53 @@ func (s *Store) CompleteRequest(traceID, status string, statusCode int, errMsg, 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.purgeExpiredLocked(now)
-	e, ok := s.byID[strings.ToLower(traceID)]
+	key := strings.ToLower(traceID)
+	e, ok := s.byID[key]
 	if !ok {
 		return
 	}
+	if s.cacheDir != "" {
+		if full, dok := s.readDisk(traceID); dok {
+			full.Status = status
+			full.Stage = "completed"
+			full.StageStartedAt = &now
+			full.StatusCode = statusCode
+			full.ErrorMessage = errMsg
+			if respBody == "" && len(full.Attempts) > 0 {
+				full.ResponseBody = full.Attempts[len(full.Attempts)-1].ResponseBody
+			} else {
+				full.ResponseBody = CapBody(respBody)
+			}
+			if contentType != "" {
+				full.ResponseContentType = contentType
+			} else if full.ResponseContentType == "" {
+				full.ResponseContentType = "application/json"
+			}
+			full.IsStreaming = isStreaming
+			full.TotalDurationMs = durationMs
+			full.InputTokens = inTok
+			full.CachedTokens = cachedTok
+			full.OutputTokens = outTok
+			full.UpdatedAt = now
+			_ = s.writeDiskLocked(full)
+			s.replaceMetaLocked(key, metaOnly(full))
+			s.enforceDiskQuotaLocked()
+			if status == "failed" {
+				s.log().Warn("trace: 调用追踪记录到失败请求",
+					"traceId", full.TraceID,
+					"requestId", full.RequestID,
+					"model", full.RequestModel,
+					"site", full.TargetSiteName,
+					"statusCode", statusCode,
+					"durationMs", durationMs,
+					"attempts", len(full.Attempts),
+					"error", truncateShort(errMsg, 300),
+					"cacheFile", s.traceFilePath(full.TraceID))
+			}
+			return
+		}
+	}
+
 	e.Status = status
 	e.Stage = "completed"
 	e.StageStartedAt = &now
@@ -318,6 +706,16 @@ func (s *Store) CompleteRequest(traceID, status string, statusCode int, errMsg, 
 	e.UpdatedAt = now
 }
 
+func (s *Store) replaceMetaLocked(key string, updated *TraceEntry) {
+	s.byID[key] = updated
+	for i, cur := range s.entries {
+		if strings.EqualFold(cur.TraceID, updated.TraceID) {
+			s.entries[i] = updated
+			return
+		}
+	}
+}
+
 // SafeGatewayRejectionLabel 对齐 .NET TraceGatewayRejectionAsync 安全标签白名单，
 // 将未知代码归类为 "reference_rejected"，防止不受信外部错误字符串污染追踪摘要。
 func SafeGatewayRejectionLabel(category string) string {
@@ -344,7 +742,7 @@ func (s *Store) RecordGatewayRejection(req TraceRequest, statusCode int, categor
 	return id
 }
 
-// List 返回全部活跃（未过期）调用追踪条目快照（最新在前，正文已透明解压）。
+// List 返回全部活跃（未过期）调用追踪条目完整快照（最新在前；磁盘模式按需读盘）。
 func (s *Store) List() []TraceEntry {
 	now := s.now()
 	s.mu.Lock()
@@ -352,12 +750,18 @@ func (s *Store) List() []TraceEntry {
 	s.purgeExpiredLocked(now)
 	out := make([]TraceEntry, 0, len(s.entries))
 	for _, e := range s.entries {
+		if s.cacheDir != "" {
+			if full, ok := s.readDisk(e.TraceID); ok {
+				out = append(out, *full)
+				continue
+			}
+		}
 		out = append(out, cloneEntry(e, true))
 	}
 	return out
 }
 
-// ListMeta 返回轻量列表快照（不解压大报文体，供追踪列表页高频轮询零解压开销）。
+// ListMeta 返回轻量列表快照（不读盘、不解压正文，供追踪列表页高频轮询零内存/IO开销）。
 func (s *Store) ListMeta() []TraceEntry {
 	now := s.now()
 	s.mu.Lock()
@@ -370,15 +774,17 @@ func (s *Store) ListMeta() []TraceEntry {
 	return out
 }
 
-// PurgeExpired 主动清理超时过期条目（供空闲内存回收钩子调用）。
+// PurgeExpired 主动清理超时过期条目与孤儿磁盘缓存文件（供后台定时任务及空闲内存回收钩子调用）。
 func (s *Store) PurgeExpired() {
 	now := s.now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.purgeExpiredLocked(now)
+	s.purgeOrphanDiskFilesLocked(now)
+	s.enforceDiskQuotaLocked()
 }
 
-// Get 按 TraceID 查找详情（正文已透明解压）。
+// Get 按 TraceID 查找完整详情（磁盘模式下直接按需读盘解压，不常驻内存）。
 func (s *Store) Get(traceID string) (*TraceEntry, bool) {
 	now := s.now()
 	s.mu.Lock()
@@ -387,6 +793,11 @@ func (s *Store) Get(traceID string) (*TraceEntry, bool) {
 	e, ok := s.byID[strings.ToLower(strings.TrimSpace(traceID))]
 	if !ok {
 		return nil, false
+	}
+	if s.cacheDir != "" {
+		if full, dok := s.readDisk(e.TraceID); dok {
+			return full, true
+		}
 	}
 	cp := cloneEntry(e, true)
 	return &cp, true
@@ -398,6 +809,7 @@ func (s *Store) purgeExpiredLocked(now time.Time) {
 	for _, e := range s.entries {
 		if e.UpdatedAt.Before(cutoff) {
 			delete(s.byID, strings.ToLower(e.TraceID))
+			s.removeDiskFileLocked(e.TraceID)
 			continue
 		}
 		kept = append(kept, e)
@@ -411,8 +823,102 @@ func (s *Store) trimLocked() {
 		idx := len(s.entries) - 1
 		last := s.entries[idx]
 		delete(s.byID, strings.ToLower(last.TraceID))
+		s.removeDiskFileLocked(last.TraceID)
 		s.entries[idx] = nil
 		s.entries = s.entries[:idx]
+	}
+}
+
+func (s *Store) purgeOrphanDiskFilesLocked(now time.Time) {
+	if s.cacheDir == "" {
+		return
+	}
+	ents, err := os.ReadDir(s.cacheDir)
+	if err != nil {
+		return
+	}
+	cutoff := now.Add(-EntryRetention)
+	for _, ent := range ents {
+		if ent.IsDir() {
+			continue
+		}
+		name := ent.Name()
+		fullPath := filepath.Join(s.cacheDir, name)
+		if strings.HasSuffix(name, ".tmp") {
+			if info, serr := ent.Info(); serr == nil && info.ModTime().Before(now.Add(-5*time.Minute)) {
+				_ = os.Remove(fullPath)
+			}
+			continue
+		}
+		if !strings.HasSuffix(name, ".json.gz") {
+			continue
+		}
+		tid := strings.ToLower(strings.TrimSuffix(name, ".json.gz"))
+		if _, tracked := s.byID[tid]; !tracked {
+			if info, serr := ent.Info(); serr == nil && info.ModTime().Before(cutoff) {
+				_ = os.Remove(fullPath)
+			}
+		}
+	}
+}
+
+func (s *Store) enforceDiskQuotaLocked() {
+	if s.cacheDir == "" || s.maxDiskBytes <= 0 {
+		return
+	}
+	ents, err := os.ReadDir(s.cacheDir)
+	if err != nil {
+		return
+	}
+	type diskFile struct {
+		path    string
+		traceID string
+		size    int64
+		mod     time.Time
+	}
+	var files []diskFile
+	var total int64
+	for _, ent := range ents {
+		if ent.IsDir() || !strings.HasSuffix(ent.Name(), ".json.gz") {
+			continue
+		}
+		info, serr := ent.Info()
+		if serr != nil {
+			continue
+		}
+		sz := info.Size()
+		total += sz
+		files = append(files, diskFile{
+			path:    filepath.Join(s.cacheDir, ent.Name()),
+			traceID: strings.ToLower(strings.TrimSuffix(ent.Name(), ".json.gz")),
+			size:    sz,
+			mod:     info.ModTime(),
+		})
+	}
+	if total <= s.maxDiskBytes {
+		return
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].mod.Before(files[j].mod) })
+	evicted := 0
+	for _, f := range files {
+		if total <= s.maxDiskBytes {
+			break
+		}
+		if err := os.Remove(f.path); err == nil {
+			total -= f.size
+			evicted++
+			delete(s.byID, f.traceID)
+			for i := 0; i < len(s.entries); i++ {
+				if strings.EqualFold(s.entries[i].TraceID, f.traceID) {
+					s.entries = append(s.entries[:i], s.entries[i+1:]...)
+					break
+				}
+			}
+		}
+	}
+	if evicted > 0 {
+		s.log().Info("trace: 磁盘缓存超过配额已自动清理最旧追踪记录",
+			"evicted", evicted, "remainingBytes", total, "quotaBytes", s.maxDiskBytes)
 	}
 }
 
@@ -504,14 +1010,24 @@ func isSensitiveHeaderName(name string) bool {
 	return strings.Contains(lk, "secret") || strings.Contains(lk, "token") || strings.Contains(lk, "password") || strings.Contains(lk, "apikey") || strings.Contains(lk, "api-key")
 }
 
-// CapBody 截断超出 128K 的报文并附带完整截断说明（对齐 .NET CapBody）。
+// CapBody 按字符数无额外 []rune 分配地截断超出 MaxStoredBodyChars（4 MiB）的报文并附带截断说明。
 func CapBody(body string) string {
-	n := utf8.RuneCountInString(body)
-	if n <= MaxStoredBodyChars {
+	if len(body) <= MaxStoredBodyChars {
+		// 字节数已 <= 上限，字符数必然 <= 上限（零扫描零分配快速路径）
 		return body
 	}
-	runes := []rune(body)
-	return string(runes[:MaxStoredBodyChars]) + "\n... [跟踪存储截断：原始 " + intToString(n) + " 字符，保留 " + intToString(MaxStoredBodyChars) + "；可检查诊断 dump（也可能截断或未保存）]"
+	runeCount := 0
+	cutByteIdx := -1
+	for i := range body {
+		if runeCount == MaxStoredBodyChars {
+			cutByteIdx = i
+		}
+		runeCount++
+	}
+	if cutByteIdx < 0 || runeCount <= MaxStoredBodyChars {
+		return body
+	}
+	return body[:cutByteIdx] + "\n... [跟踪存储截断：原始 " + intToString(runeCount) + " 字符，保留 " + intToString(MaxStoredBodyChars) + "；可检查诊断 dump（也可能截断或未保存）]"
 }
 
 // SummarizeBody 保留 JSON 结构仅收缩超过 200 字符的长字符串（非 JSON 原样返回）。
@@ -534,10 +1050,14 @@ func SummarizeBody(body string) string {
 func summarizeAny(v any) any {
 	switch x := v.(type) {
 	case string:
-		runes := []rune(x)
-		if len(runes) <= 200 {
+		if len(x) <= 200 {
 			return x
 		}
+		n := utf8.RuneCountInString(x)
+		if n <= 200 {
+			return x
+		}
+		runes := []rune(x)
 		return string(runes[:100]) + "…(省略" + intToString(len(runes)-120) + "字符)" + string(runes[len(runes)-20:])
 	case map[string]any:
 		out := make(map[string]any, len(x))

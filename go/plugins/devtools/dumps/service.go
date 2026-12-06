@@ -1,4 +1,6 @@
-// Package dumps 实现失败抓包自动转储、10 分钟受控成功采样与按日配额清理插件（G9.2 devtools.dumps）。
+// Package dumps 实现失败抓包自动转储、10 分钟受控成功采样与按日/总磁盘配额清理插件（G9.2 devtools.dumps）。
+// 所有抓包正文与清单索引均落盘至 <appRoot>/cache/diagnostic-dumps/，不常驻内存；
+// 支持放宽默认上限（8MB 正文）、配置持久化、磁盘总容量上限自动清理与详尽失败日志。
 package dumps
 
 import (
@@ -27,17 +29,28 @@ const (
 	AdminPrefix         = "/api/admin/developer/invocations"
 	PluginID            = "aitool.devtools.dumps"
 	maxSamplesPerDayDir = 20
-	maxRecentInMemory   = 60
+	maxIndexItemsOnDisk = 200
 	maxSamplingMinutes  = 10
 	hookDumpsCtxKey     = "devtools.dumps.ctx"
+	configFileName      = "config.json"
+	indexFileName       = "index.json"
+
+	defaultMaxBodyLengthMb    = 8
+	defaultMaxRoundResponseMb = 4
+	defaultRetentionDays      = 3
+	defaultMaxFailuresPerDay  = 100
+	defaultMaxTotalDiskMb     = 512
+
+	maxStreamCaptureLimitChars = 2 * 1024 * 1024 // 与 stream_bridge.go 2 MiB 捕获上限对齐
 )
 
-// DiagnosticConfigDto 动态限制配置（1~50MB 正文、1~20MB 单轮、1~30天、10~500失败/日）。
+// DiagnosticConfigDto 动态限制配置（1~100MB 正文、1~50MB 单轮、1~30天、10~500失败/日、32~4096MB 磁盘总上限）。
 type DiagnosticConfigDto struct {
 	MaxBodyLengthMb    int `json:"maxBodyLengthMb"`
 	MaxRoundResponseMb int `json:"maxRoundResponseMb"`
 	RetentionDays      int `json:"retentionDays"`
 	MaxFailuresPerDay  int `json:"maxFailuresPerDay"`
+	MaxTotalDiskMb     int `json:"maxTotalDiskMb"`
 }
 
 // DiagnosticSamplingStatus 成功对比采样状态（最长 10 分钟自动到期关闭）。
@@ -101,7 +114,9 @@ type DiagnosticRecordInput struct {
 	ClientHeaders        map[string]string
 	PreparedHeaders      map[string]string
 	RawRequestBody       string
+	RawRequestBodyBytes  []byte // 零拷贝引用：仅在真正落盘时按需转字符串
 	PreparedBody         string
+	PreparedBodyBytes    []byte // 零拷贝引用：仅在真正落盘时按需转字符串
 	Success              bool
 	IsStreaming          bool
 	StreamInterrupt      bool
@@ -117,9 +132,7 @@ type DiagnosticRecordInput struct {
 	OutputTokens         int64
 }
 
-const maxStreamCaptureLimitChars = 128 * 1024
-
-// Service 转储落盘与生命周期清理服务。
+// Service 转储落盘与生命周期清理服务（全磁盘索引与正文，不常驻内存列表）。
 type Service struct {
 	mu               sync.Mutex
 	logsDir          string
@@ -129,31 +142,33 @@ type Service struct {
 	maxRoundRespMb   int
 	retentionDays    int
 	maxFailuresDay   int
+	maxTotalDiskMb   int
 	samplingExpires  *time.Time
 	lastPruneAt      time.Time
 	sampleSeqByRoute map[string]int
-	recent           []DiagnosticDumpItem
-	hydratedFromDisk bool
 	Now              func() time.Time
 }
 
 func NewService(logsDir string, meta *metadata.Cache, logger *slog.Logger) *Service {
 	if strings.TrimSpace(logsDir) == "" {
-		logsDir = "logs"
+		logsDir = filepath.Join("cache", "diagnostic-dumps")
 	}
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Service{
+	s := &Service{
 		logsDir:          logsDir,
 		metadata:         meta,
 		logger:           logger,
-		maxBodyLengthMb:  1,
-		maxRoundRespMb:   1,
-		retentionDays:    3,
-		maxFailuresDay:   50,
+		maxBodyLengthMb:  defaultMaxBodyLengthMb,
+		maxRoundRespMb:   defaultMaxRoundResponseMb,
+		retentionDays:    defaultRetentionDays,
+		maxFailuresDay:   defaultMaxFailuresPerDay,
+		maxTotalDiskMb:   defaultMaxTotalDiskMb,
 		sampleSeqByRoute: make(map[string]int),
 	}
+	s.loadConfigFromDisk()
+	return s
 }
 
 func (s *Service) nowUTC() time.Time {
@@ -161,6 +176,53 @@ func (s *Service) nowUTC() time.Time {
 		return s.Now().UTC()
 	}
 	return time.Now().UTC()
+}
+
+func (s *Service) configPath() string { return filepath.Join(s.logsDir, configFileName) }
+func (s *Service) indexPath() string  { return filepath.Join(s.logsDir, indexFileName) }
+
+func (s *Service) loadConfigFromDisk() {
+	b, err := os.ReadFile(s.configPath())
+	if err != nil {
+		if !os.IsNotExist(err) {
+			s.logger.Warn("dumps: 读取持久化配置失败，使用默认值", "path", s.configPath(), "error", err)
+		}
+		return
+	}
+	var cfg DiagnosticConfigDto
+	if err := json.Unmarshal(b, &cfg); err != nil {
+		s.logger.Warn("dumps: 解析持久化配置失败，使用默认值", "path", s.configPath(), "error", err)
+		return
+	}
+	if cfg.MaxBodyLengthMb > 0 {
+		s.maxBodyLengthMb = clampInt(cfg.MaxBodyLengthMb, 1, 100)
+	}
+	if cfg.MaxRoundResponseMb > 0 {
+		s.maxRoundRespMb = clampInt(cfg.MaxRoundResponseMb, 1, 50)
+	}
+	if cfg.RetentionDays > 0 {
+		s.retentionDays = clampInt(cfg.RetentionDays, 1, 30)
+	}
+	if cfg.MaxFailuresPerDay > 0 {
+		s.maxFailuresDay = clampInt(cfg.MaxFailuresPerDay, 10, 500)
+	}
+	if cfg.MaxTotalDiskMb > 0 {
+		s.maxTotalDiskMb = clampInt(cfg.MaxTotalDiskMb, 32, 4096)
+	}
+}
+
+func (s *Service) saveConfigLocked(cfg DiagnosticConfigDto) {
+	if err := os.MkdirAll(s.logsDir, 0o700); err != nil {
+		s.logger.Error("dumps: 创建诊断缓存目录以保存配置失败", "dir", s.logsDir, "error", err)
+		return
+	}
+	b, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return
+	}
+	if err := writeFileAtomic(s.configPath(), b, 0o600); err != nil {
+		s.logger.Error("dumps: 持久化诊断配置失败", "path", s.configPath(), "error", err)
+	}
 }
 
 func (s *Service) GetConfig() DiagnosticConfigDto {
@@ -171,22 +233,29 @@ func (s *Service) GetConfig() DiagnosticConfigDto {
 		MaxRoundResponseMb: s.maxRoundRespMb,
 		RetentionDays:      s.retentionDays,
 		MaxFailuresPerDay:  s.maxFailuresDay,
+		MaxTotalDiskMb:     s.maxTotalDiskMb,
 	}
 }
 
 func (s *Service) UpdateConfig(in DiagnosticConfigDto) DiagnosticConfigDto {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.maxBodyLengthMb = clampInt(in.MaxBodyLengthMb, 1, 50)
-	s.maxRoundRespMb = clampInt(in.MaxRoundResponseMb, 1, 20)
+	s.maxBodyLengthMb = clampInt(in.MaxBodyLengthMb, 1, 100)
+	s.maxRoundRespMb = clampInt(in.MaxRoundResponseMb, 1, 50)
 	s.retentionDays = clampInt(in.RetentionDays, 1, 30)
 	s.maxFailuresDay = clampInt(in.MaxFailuresPerDay, 10, 500)
-	return DiagnosticConfigDto{
+	if in.MaxTotalDiskMb > 0 {
+		s.maxTotalDiskMb = clampInt(in.MaxTotalDiskMb, 32, 4096)
+	}
+	out := DiagnosticConfigDto{
 		MaxBodyLengthMb:    s.maxBodyLengthMb,
 		MaxRoundResponseMb: s.maxRoundRespMb,
 		RetentionDays:      s.retentionDays,
 		MaxFailuresPerDay:  s.maxFailuresDay,
+		MaxTotalDiskMb:     s.maxTotalDiskMb,
 	}
+	s.saveConfigLocked(out)
+	s.mu.Unlock()
+	return out
 }
 
 func (s *Service) MaxBodyLengthBytes() int    { return s.GetConfig().MaxBodyLengthMb * 1024 * 1024 }
@@ -278,7 +347,6 @@ func (s *Service) Record(in DiagnosticRecordInput) {
 }
 
 // RecordUnknownItemAllowed 记录 Responses 未知条目家族放行遥测（策略=warn），写入 unknown-items/ 供下一版补白名单。
-// 复用失败转储的开关门控与按日限额策略；绝不记录错误类使用日志。
 func (s *Service) RecordUnknownItemAllowed(in DiagnosticRecordInput) {
 	now := s.nowUTC()
 	s.maybePeriodicPrune(now)
@@ -296,10 +364,21 @@ func (s *Service) writeDump(now time.Time, category, subDir, dumpType string, li
 	dayDir := now.Local().Format("2006-01-02")
 	targetDir := filepath.Join(s.logsDir, dayDir, subDir)
 	if err := os.MkdirAll(targetDir, 0o700); err != nil {
+		s.logger.Error("dumps: 创建诊断抓包目录失败",
+			"dir", targetDir, "category", category, "requestId", in.RequestID, "route", in.RouteName, "error", err)
 		return
 	}
 
 	maxBytes := s.MaxBodyLengthBytes()
+	rawReqBody := in.RawRequestBody
+	if rawReqBody == "" && len(in.RawRequestBodyBytes) > 0 {
+		rawReqBody = string(in.RawRequestBodyBytes)
+	}
+	prepBody := in.PreparedBody
+	if prepBody == "" && len(in.PreparedBodyBytes) > 0 {
+		prepBody = string(in.PreparedBodyBytes)
+	}
+
 	rawClientHeaders := copyDumpHeaders(in.ClientHeaders)
 	preparedHeaders := copyDumpHeaders(in.PreparedHeaders)
 
@@ -366,8 +445,8 @@ func (s *Service) writeDump(now time.Time, category, subDir, dumpType string, li
 		},
 		"clientHeaders":        rawClientHeaders,
 		"preparedHeaders":      preparedHeaders,
-		"clientRequestBody":    tryParseJSONOrRaw(in.RawRequestBody, maxBytes),
-		"preparedRequestBody":  tryParseJSONOrRaw(in.PreparedBody, maxBytes),
+		"clientRequestBody":    tryParseJSONOrRaw(rawReqBody, maxBytes),
+		"preparedRequestBody":  tryParseJSONOrRaw(prepBody, maxBytes),
 		"upstreamResponseBody": tryParseJSONOrRaw(upstreamResp, maxBytes),
 		"captureInfo": map[string]any{
 			"schemaVersion":                   2,
@@ -377,16 +456,16 @@ func (s *Service) writeDump(now time.Time, category, subDir, dumpType string, li
 			"clientStreamTruncated":           in.IsStreaming && clientStreamTrunc,
 			"upstreamStreamTruncated":         in.IsStreaming && upstreamStreamTrunc,
 			"dumpBodyLimitChars":              maxBytes,
-			"clientRequestTruncated":          len(in.RawRequestBody) > maxBytes,
-			"preparedRequestTruncated":        len(in.PreparedBody) > maxBytes,
+			"clientRequestTruncated":          len(rawReqBody) > maxBytes,
+			"preparedRequestTruncated":        len(prepBody) > maxBytes,
 			"upstreamBodyTruncatedByDump":     len(upstreamResp) > maxBytes,
 			"clientBodyTruncatedByDump":       len(clientResp) > maxBytes,
 			"streamRepresentation":            "decoded SSE lines; line endings normalized; not TCP/TLS packets",
-			"headers":                         "full client and prepared headers captured for admin diagnostics; review before sharing",
+			"headers":                         "sensitive auth/key headers redacted; review remaining content before sharing",
 			"clientResponseRepresentation":    "attempted writes; final delivery to client is not guaranteed",
 		},
 		"reproduction": map[string]any{
-			"description":      "仅供辅助排查；请求可能截断，出站地址、请求头及凭证未完整记录，不能保证复现",
+			"description":      "仅供辅助排查；敏感头已脱敏，请求可能截断，不能保证直接复现",
 			"targetBaseUrl":    in.TargetBaseURL,
 			"upstreamModel":    in.AttemptedModel,
 			"upstreamProtocol": in.UpstreamProtocol,
@@ -400,22 +479,39 @@ func (s *Service) writeDump(now time.Time, category, subDir, dumpType string, li
 	}
 	b, err := json.MarshalIndent(dumpDoc, "", "  ")
 	if err != nil {
+		s.logger.Error("dumps: 序列化诊断抓包 JSON 失败",
+			"file", fileName, "category", category, "requestId", in.RequestID, "route", in.RouteName, "error", err)
 		return
 	}
-	if err := os.WriteFile(fullPath, b, 0o600); err != nil {
+	if err := writeFileAtomic(fullPath, b, 0o600); err != nil {
+		s.logger.Error("dumps: 落盘诊断抓包文件失败",
+			"path", fullPath, "category", category, "requestId", in.RequestID, "route", in.RouteName, "site", in.SiteName, "sizeBytes", len(b), "error", err)
 		return
 	}
-	pruneExcessFiles(targetDir, limitPerDay)
+
+	if category == "failure" {
+		s.logger.Warn("dumps: 已记录失败请求诊断抓包",
+			"file", fileName,
+			"path", fullPath,
+			"requestId", in.RequestID,
+			"traceId", in.TraceID,
+			"route", in.RouteName,
+			"site", in.SiteName,
+			"requestModel", in.RequestModel,
+			"attemptedModel", in.AttemptedModel,
+			"protocol", in.ClientProtocol+"->"+in.UpstreamProtocol,
+			"statusCode", in.StatusCode,
+			"durationMs", in.TotalDurationMs,
+			"sizeBytes", len(b),
+			"error", truncateShort(in.ErrorMessage, 300))
+	}
 
 	var scPtr *int
 	if in.StatusCode > 0 {
 		sc := in.StatusCode
 		scPtr = &sc
 	}
-	errSum := in.ErrorMessage
-	if len(errSum) > 200 {
-		errSum = errSum[:200]
-	}
+	errSum := truncateShort(in.ErrorMessage, 200)
 	item := DiagnosticDumpItem{
 		FileName:            fileName,
 		FilePath:            fullPath,
@@ -437,50 +533,111 @@ func (s *Service) writeDump(now time.Time, category, subDir, dumpType string, li
 	}
 
 	s.mu.Lock()
-	s.recent = append([]DiagnosticDumpItem{item}, s.recent...)
-	if len(s.recent) > maxRecentInMemory {
-		s.recent = s.recent[:maxRecentInMemory]
+	removedDay := pruneExcessFiles(targetDir, limitPerDay)
+	removedQuota := s.enforceTotalDiskQuotaLocked()
+	if removedDay > 0 || removedQuota > 0 {
+		// 有旧文件被清理时重建磁盘索引，确保清单与磁盘 100% 一致
+		s.rebuildIndexOnDiskLocked()
+	} else {
+		s.prependIndexOnDiskLocked(item)
 	}
 	s.mu.Unlock()
 }
 
+// ListRecentDumps 直接从磁盘轻量索引读取抓包清单（不常驻内存列表）。
 func (s *Service) ListRecentDumps(limit int) []DiagnosticDumpItem {
 	if limit <= 0 {
 		limit = 50
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if !s.hydratedFromDisk {
-		s.hydrateFromDiskLocked()
-		s.hydratedFromDisk = true
+	items, ok := s.readIndexFromDiskLocked()
+	if !ok {
+		items = s.rebuildIndexOnDiskLocked()
 	}
-	if len(s.recent) == 0 {
+	s.mu.Unlock()
+
+	if len(items) == 0 {
 		return []DiagnosticDumpItem{}
 	}
-	n := limit
-	if n > len(s.recent) {
-		n = len(s.recent)
+	if limit < len(items) {
+		items = items[:limit]
 	}
-	out := make([]DiagnosticDumpItem, n)
-	copy(out, s.recent[:n])
-	return out
+	return items
 }
 
-// hydrateFromDiskLocked 在服务重启后从 logsDir 回填最近保留期内的抓包清单。
-func (s *Service) hydrateFromDiskLocked() {
-	if _, err := os.Stat(s.logsDir); err != nil {
+func (s *Service) readIndexFromDiskLocked() ([]DiagnosticDumpItem, bool) {
+	raw, err := os.ReadFile(s.indexPath())
+	if err != nil {
+		return nil, false
+	}
+	var items []DiagnosticDumpItem
+	if err := json.Unmarshal(raw, &items); err != nil {
+		s.logger.Warn("dumps: 诊断索引文件损坏，将从磁盘重建", "path", s.indexPath(), "error", err)
+		return nil, false
+	}
+	return items, true
+}
+
+func (s *Service) writeIndexToDiskLocked(items []DiagnosticDumpItem) {
+	if len(items) > maxIndexItemsOnDisk {
+		items = items[:maxIndexItemsOnDisk]
+	}
+	if err := os.MkdirAll(s.logsDir, 0o700); err != nil {
 		return
 	}
-	existing := make(map[string]struct{}, len(s.recent))
-	for _, it := range s.recent {
-		existing[it.FileName] = struct{}{}
+	b, err := json.Marshal(items)
+	if err != nil {
+		return
 	}
-	var diskItems []DiagnosticDumpItem
+	if err := writeFileAtomic(s.indexPath(), b, 0o600); err != nil {
+		s.logger.Warn("dumps: 写入诊断索引文件失败", "path", s.indexPath(), "error", err)
+	}
+}
+
+func (s *Service) prependIndexOnDiskLocked(item DiagnosticDumpItem) {
+	items, ok := s.readIndexFromDiskLocked()
+	if !ok {
+		items = s.scanDiskDumpsLocked()
+	}
+	filtered := make([]DiagnosticDumpItem, 0, len(items)+1)
+	filtered = append(filtered, item)
+	for _, existing := range items {
+		if existing.FileName == item.FileName {
+			continue
+		}
+		filtered = append(filtered, existing)
+		if len(filtered) >= maxIndexItemsOnDisk {
+			break
+		}
+	}
+	s.writeIndexToDiskLocked(filtered)
+}
+
+func (s *Service) rebuildIndexOnDiskLocked() []DiagnosticDumpItem {
+	items := s.scanDiskDumpsLocked()
+	if len(items) == 0 {
+		_ = os.Remove(s.indexPath())
+		return nil
+	}
+	s.writeIndexToDiskLocked(items)
+	return items
+}
+
+// scanDiskDumpsLocked 扫描磁盘抓包文件并按修改时间倒序抽取最新 maxIndexItemsOnDisk 条元数据（仅读取目标文件，不常驻内存）。
+func (s *Service) scanDiskDumpsLocked() []DiagnosticDumpItem {
+	if _, err := os.Stat(s.logsDir); err != nil {
+		return nil
+	}
+	type cand struct {
+		name string
+		path string
+		cat  string
+		size int64
+		mod  time.Time
+	}
+	var cands []cand
 	_ = filepath.WalkDir(s.logsDir, func(path string, d os.DirEntry, err error) error {
 		if err != nil || d == nil || d.IsDir() || !strings.HasSuffix(strings.ToLower(d.Name()), ".json") {
-			return nil
-		}
-		if _, dup := existing[d.Name()]; dup {
 			return nil
 		}
 		parent := filepath.Base(filepath.Dir(path))
@@ -499,27 +656,41 @@ func (s *Service) hydrateFromDiskLocked() {
 		if serr != nil {
 			return nil
 		}
-		raw, rerr := os.ReadFile(path)
+		cands = append(cands, cand{
+			name: d.Name(),
+			path: path,
+			cat:  cat,
+			size: info.Size(),
+			mod:  info.ModTime().UTC(),
+		})
+		return nil
+	})
+	if len(cands) == 0 {
+		return nil
+	}
+	sort.Slice(cands, func(i, j int) bool {
+		return cands[i].mod.After(cands[j].mod)
+	})
+	if len(cands) > maxIndexItemsOnDisk {
+		cands = cands[:maxIndexItemsOnDisk]
+	}
+
+	items := make([]DiagnosticDumpItem, 0, len(cands))
+	for _, c := range cands {
+		raw, rerr := os.ReadFile(c.path)
 		if rerr != nil {
-			return nil
+			continue
 		}
 		var doc map[string]any
 		if json.Unmarshal(raw, &doc) != nil || doc == nil {
-			return nil
+			continue
 		}
-		diskItems = append(diskItems, extractDumpItemFromDoc(d.Name(), path, cat, info.Size(), info.ModTime().UTC(), doc))
-		return nil
-	})
-	if len(diskItems) == 0 {
-		return
+		items = append(items, extractDumpItemFromDoc(c.name, c.path, c.cat, c.size, c.mod, doc))
 	}
-	s.recent = append(s.recent, diskItems...)
-	sort.Slice(s.recent, func(i, j int) bool {
-		return s.recent[i].Timestamp.After(s.recent[j].Timestamp)
+	sort.Slice(items, func(i, j int) bool {
+		return items[i].Timestamp.After(items[j].Timestamp)
 	})
-	if len(s.recent) > maxRecentInMemory {
-		s.recent = s.recent[:maxRecentInMemory]
-	}
+	return items
 }
 
 func extractDumpItemFromDoc(fileName, fullPath, fallbackCat string, size int64, fallbackTime time.Time, doc map[string]any) DiagnosticDumpItem {
@@ -578,10 +749,7 @@ func extractDumpItemFromDoc(fileName, fullPath, fallbackCat string, size int64, 
 	} else if st, ok := doc["status"].(string); ok && st != "" {
 		success = strings.EqualFold(st, "success")
 	}
-	errSum := strOf(meta, "errorMessage")
-	if len(errSum) > 200 {
-		errSum = errSum[:200]
-	}
+	errSum := truncateShort(strOf(meta, "errorMessage"), 200)
 	return DiagnosticDumpItem{
 		FileName:            fileName,
 		FilePath:            fullPath,
@@ -603,7 +771,7 @@ func extractDumpItemFromDoc(fileName, fullPath, fallbackCat string, size int64, 
 	}
 }
 
-// ReadDumpContent 仅允许读取抓包子目录（failures / samples / unknown-items）下的 .json 转储文件（防路径穿越与越权读取普通日志）。
+// ReadDumpContent 仅允许读取抓包子目录（failures / samples / unknown-items）下的 .json 转储文件（防路径穿越）。
 // 对早期 Go 版本写入的扁平旧格式自动适配为 .NET 标准嵌套结构，确保前端抽屉正常展示。
 func (s *Service) ReadDumpContent(fileName string) (string, bool) {
 	if strings.TrimSpace(fileName) == "" ||
@@ -636,6 +804,7 @@ func (s *Service) ReadDumpContent(fileName string) (string, bool) {
 	}
 	b, err := os.ReadFile(found)
 	if err != nil {
+		s.logger.Warn("dumps: 读取诊断抓包文件失败", "file", fileName, "path", found, "error", err)
 		return "", false
 	}
 	return normalizeDumpContentForUI(b, s.MaxBodyLengthBytes()), true
@@ -649,7 +818,6 @@ func normalizeDumpContentForUI(raw []byte, maxBytes int) string {
 	if _, hasDiag := doc["diagnostic"]; hasDiag {
 		return string(raw)
 	}
-	// 兼容早期扁平格式（rawRequestBody / preparedBody / responseBody / top-level statusCode）
 	strOf := func(k string) string { v, _ := doc[k].(string); return v }
 	diag := map[string]any{
 		"requestId":        strOf("requestId"),
@@ -708,7 +876,7 @@ func tryParseJSONOrRaw(body string, maxBytes int) any {
 
 func (s *Service) maybePeriodicPrune(now time.Time) {
 	s.mu.Lock()
-	due := now.Sub(s.lastPruneAt) >= time.Hour
+	due := now.Sub(s.lastPruneAt) >= 30*time.Minute
 	if due {
 		s.lastPruneAt = now
 	}
@@ -720,7 +888,8 @@ func (s *Service) maybePeriodicPrune(now time.Time) {
 }
 
 func (s *Service) PruneOldDumps(retentionDays *int) int {
-	days := s.GetConfig().RetentionDays
+	cfg := s.GetConfig()
+	days := cfg.RetentionDays
 	if retentionDays != nil {
 		days = clampInt(*retentionDays, 1, 30)
 	}
@@ -752,10 +921,68 @@ func (s *Service) PruneOldDumps(retentionDays *int) int {
 				_ = os.Remove(dayPath)
 			}
 		} else {
-			deleted += pruneExcessFiles(filepath.Join(dayPath, "failures"), s.GetConfig().MaxFailuresPerDay)
+			deleted += pruneExcessFiles(filepath.Join(dayPath, "failures"), cfg.MaxFailuresPerDay)
 			deleted += pruneExcessFiles(filepath.Join(dayPath, "samples"), maxSamplesPerDayDir)
-			deleted += pruneExcessFiles(filepath.Join(dayPath, "unknown-items"), s.GetConfig().MaxFailuresPerDay)
+			deleted += pruneExcessFiles(filepath.Join(dayPath, "unknown-items"), cfg.MaxFailuresPerDay)
 		}
+	}
+
+	s.mu.Lock()
+	deleted += s.enforceTotalDiskQuotaLocked()
+	if deleted > 0 {
+		s.rebuildIndexOnDiskLocked()
+		s.logger.Info("dumps: 自动清理历史诊断抓包完成", "deletedCount", deleted, "retentionDays", days, "maxTotalDiskMb", cfg.MaxTotalDiskMb)
+	}
+	s.mu.Unlock()
+	return deleted
+}
+
+// enforceTotalDiskQuotaLocked 当全部抓包文件总大小超过 maxTotalDiskMb 时，按时间从旧到新淘汰文件以防爆盘。
+func (s *Service) enforceTotalDiskQuotaLocked() int {
+	quotaBytes := int64(s.maxTotalDiskMb) * 1024 * 1024
+	if quotaBytes <= 0 {
+		return 0
+	}
+	type diskDump struct {
+		path string
+		size int64
+		mod  time.Time
+	}
+	var files []diskDump
+	var total int64
+	_ = filepath.WalkDir(s.logsDir, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d == nil || d.IsDir() || !strings.HasSuffix(strings.ToLower(d.Name()), ".json") {
+			return nil
+		}
+		parent := filepath.Base(filepath.Dir(path))
+		if parent != "failures" && parent != "samples" && parent != "unknown-items" {
+			return nil
+		}
+		info, serr := d.Info()
+		if serr != nil {
+			return nil
+		}
+		total += info.Size()
+		files = append(files, diskDump{path: path, size: info.Size(), mod: info.ModTime()})
+		return nil
+	})
+	if total <= quotaBytes {
+		return 0
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].mod.Before(files[j].mod) })
+	deleted := 0
+	for _, f := range files {
+		if total <= quotaBytes {
+			break
+		}
+		if err := os.Remove(f.path); err == nil {
+			total -= f.size
+			deleted++
+		}
+	}
+	if deleted > 0 {
+		s.logger.Warn("dumps: 诊断抓包目录超出磁盘总上限，已自动清理最旧文件",
+			"deleted", deleted, "remainingBytes", total, "quotaBytes", quotaBytes)
 	}
 	return deleted
 }
@@ -786,7 +1013,7 @@ func (s *Service) ClearAllDumps() int {
 		}
 	}
 	s.mu.Lock()
-	s.recent = nil
+	_ = os.Remove(s.indexPath())
 	s.mu.Unlock()
 	return deleted
 }
@@ -820,11 +1047,31 @@ func pruneExcessFiles(dir string, limit int) int {
 	return deleted
 }
 
+func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+	tmp := fmt.Sprintf("%s.%d.tmp", path, time.Now().UnixNano())
+	if err := os.WriteFile(tmp, data, perm); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		werr := os.WriteFile(path, data, perm)
+		_ = os.Remove(tmp)
+		return werr
+	}
+	return nil
+}
+
 func truncateBytes(s string, maxBytes int) string {
 	if maxBytes <= 0 || len(s) <= maxBytes {
 		return s
 	}
 	return s[:maxBytes] + fmt.Sprintf("\n... [诊断转储截断：超过 %d 字节上限]", maxBytes)
+}
+
+func truncateShort(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	return s[:maxBytes] + "..."
 }
 
 func clampInt(v, minV, maxV int) int {
@@ -838,6 +1085,7 @@ func clampInt(v, minV, maxV int) int {
 }
 
 // DumpHook 挂入 CompiledPipeline，捕捉失败请求或采样窗口内成功请求。
+// 关闭开关时零开销短路；开启时对请求体保持零拷贝 []byte 引用，仅在真正需要落盘时才编码。
 type DumpHook struct {
 	pluginsdk.HookBase
 	Svc *Service
@@ -845,8 +1093,8 @@ type DumpHook struct {
 
 func (h *DumpHook) Name() string { return PluginID }
 
-func (h *DumpHook) OnRequestReceived(_ context.Context, hc *pluginsdk.HookContext) (pluginsdk.HookDecision, *pluginsdk.GatewayError) {
-	if hc == nil || hc.Envelope == nil {
+func (h *DumpHook) OnRequestReceived(ctx context.Context, hc *pluginsdk.HookContext) (pluginsdk.HookDecision, *pluginsdk.GatewayError) {
+	if h.Svc == nil || hc == nil || hc.Envelope == nil || !h.Svc.isDumpEnabled(ctx) {
 		return pluginsdk.DecisionContinue, nil
 	}
 	hdrs := map[string]string{}
@@ -860,16 +1108,16 @@ func (h *DumpHook) OnRequestReceived(_ context.Context, hc *pluginsdk.HookContex
 		reqPath = "/v1"
 	}
 	hc.Values[hookDumpsCtxKey] = &DiagnosticRecordInput{
-		RequestID:      hc.RequestID,
-		ClientProtocol: string(hc.Envelope.ClientProtocol),
-		RequestSource:  hc.Envelope.Source,
-		ClientIP:       hc.Envelope.RemoteAddr,
-		UserAgent:      hc.Envelope.Headers.Get("User-Agent"),
-		RequestPath:    reqPath,
-		RouteName:      hc.Envelope.Model,
-		RequestModel:   hc.Envelope.Model,
-		ClientHeaders:  hdrs,
-		RawRequestBody: string(hc.Envelope.RawBody),
+		RequestID:           hc.RequestID,
+		ClientProtocol:      string(hc.Envelope.ClientProtocol),
+		RequestSource:       hc.Envelope.Source,
+		ClientIP:            hc.Envelope.RemoteAddr,
+		UserAgent:           hc.Envelope.Headers.Get("User-Agent"),
+		RequestPath:         reqPath,
+		RouteName:           hc.Envelope.Model,
+		RequestModel:        hc.Envelope.Model,
+		ClientHeaders:       hdrs,
+		RawRequestBodyBytes: hc.Envelope.RawBody,
 	}
 	return pluginsdk.DecisionContinue, nil
 }
@@ -879,7 +1127,7 @@ func (h *DumpHook) BeforeUpstreamSend(_ context.Context, hc *pluginsdk.HookConte
 		return pluginsdk.DecisionContinue, nil
 	}
 	if rec, ok := hc.Values[hookDumpsCtxKey].(*DiagnosticRecordInput); ok && rec != nil {
-		rec.PreparedBody = string(req.Body)
+		rec.PreparedBodyBytes = req.Body
 		if len(req.Header) > 0 {
 			flatPrep := make(map[string]string, len(req.Header))
 			for k, vs := range req.Header {
@@ -949,6 +1197,11 @@ func (h *DumpHook) OnRequestFinished(_ context.Context, hc *pluginsdk.HookContex
 	}
 	rec, ok := hc.Values[hookDumpsCtxKey].(*DiagnosticRecordInput)
 	if !ok || rec == nil {
+		return
+	}
+	// 快速路径：请求成功且未开启成功采样时直接返回，不做任何字符串转换与磁盘操作。
+	isFail := !out.Success || out.StatusCode >= 400
+	if !isFail && !h.Svc.GetSamplingStatus().Enabled {
 		return
 	}
 	if v, ok := hc.Values["devtools.trace.id"].(string); ok && v != "" && rec.TraceID == "" {
@@ -1053,7 +1306,7 @@ func (a *AdminAPI) updateConfig(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, domain.Failure("配置格式无效", "invalid_body"))
 		return
 	}
-	writeJSON(w, http.StatusOK, domain.OK[any](a.svc.UpdateConfig(cfg), "诊断限制参数已更新并即时生效"))
+	writeJSON(w, http.StatusOK, domain.OK[any](a.svc.UpdateConfig(cfg), "诊断限制参数已更新并持久化生效"))
 }
 
 func (a *AdminAPI) listDumps(w http.ResponseWriter, r *http.Request) {
@@ -1160,9 +1413,10 @@ func (p *Plugin) Manifest() pluginsdk.PluginManifest {
 			pluginsdk.CapStorageRead,
 			pluginsdk.CapAdminRoutes,
 			pluginsdk.CapProxyHooks,
+			pluginsdk.CapBackgroundJobs,
 		},
 		DefaultEnabled: true,
-		Description:    "失败请求自动落盘脱敏转储、10 分钟临时成功采样及按日配额清理。",
+		Description:    "失败请求自动落盘脱敏转储（磁盘缓存+8MB默认上限+总容量防爆盘）、10 分钟临时成功采样及定时清理。",
 	}
 }
 
@@ -1172,9 +1426,19 @@ func (p *Plugin) Register(reg pluginsdk.Registrar) error {
 	return nil
 }
 
-func (p *Plugin) Start(ctx context.Context, _ pluginsdk.Runtime) error {
+func (p *Plugin) Start(_ context.Context, rt pluginsdk.Runtime) error {
 	p.svc.PruneOldDumps(nil)
-	_ = p.svc.ListRecentDumps(maxRecentInMemory)
+	if rt != nil {
+		_ = rt.ScheduleJob(pluginsdk.JobSpec{
+			ID:       "dumps-prune",
+			Kind:     pluginsdk.JobInterval,
+			Interval: 30 * time.Minute,
+			Run: func(context.Context) error {
+				p.svc.PruneOldDumps(nil)
+				return nil
+			},
+		})
+	}
 	return nil
 }
 func (p *Plugin) Reload(context.Context, json.RawMessage) error { return nil }

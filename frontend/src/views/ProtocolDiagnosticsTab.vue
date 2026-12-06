@@ -364,10 +364,11 @@ const showConfigModal = ref(false)
 const configLoading = ref(false)
 const configSaving = ref(false)
 const configForm = ref<DiagnosticConfig>({
-  maxBodyLengthMb: 4,
-  maxRoundResponseMb: 2,
+  maxBodyLengthMb: 8,
+  maxRoundResponseMb: 4,
   retentionDays: 3,
-  maxFailuresPerDay: 50
+  maxFailuresPerDay: 100,
+  maxTotalDiskMb: 512
 })
 
 async function loadConfig(): Promise<void> {
@@ -734,15 +735,15 @@ onMounted(async () => {
       <NForm label-placement="left" label-width="180" size="small">
         <NFormItem label="抓包正文捕获上限 (MB)">
           <div class="flex items-center gap-2 w-full">
-            <NInputNumber v-model:value="configForm.maxBodyLengthMb" :min="1" :max="50" class="w-32" />
-            <span class="text-xs text-slate-400">MB (支持 1 ~ 50MB)</span>
+            <NInputNumber v-model:value="configForm.maxBodyLengthMb" :min="1" :max="100" class="w-32" />
+            <span class="text-xs text-slate-400">MB (默认 8MB，支持 1 ~ 100MB)</span>
           </div>
         </NFormItem>
 
         <NFormItem label="AI自愈试探响应上限 (MB)">
           <div class="flex items-center gap-2 w-full">
-            <NInputNumber v-model:value="configForm.maxRoundResponseMb" :min="1" :max="20" class="w-32" />
-            <span class="text-xs text-slate-400">MB (支持 1 ~ 20MB)</span>
+            <NInputNumber v-model:value="configForm.maxRoundResponseMb" :min="1" :max="50" class="w-32" />
+            <span class="text-xs text-slate-400">MB (默认 4MB，支持 1 ~ 50MB)</span>
           </div>
         </NFormItem>
 
@@ -757,6 +758,13 @@ onMounted(async () => {
           <div class="flex items-center gap-2 w-full">
             <NInputNumber v-model:value="configForm.maxFailuresPerDay" :min="10" :max="500" class="w-32" />
             <span class="text-xs text-slate-400">个 (支持 10 ~ 500个)</span>
+          </div>
+        </NFormItem>
+
+        <NFormItem label="缓存目录磁盘总上限 (MB)">
+          <div class="flex items-center gap-2 w-full">
+            <NInputNumber v-model:value="configForm.maxTotalDiskMb" :min="32" :max="4096" :step="64" class="w-32" />
+            <span class="text-xs text-slate-400">MB (默认 512MB，超出自动淘汰最旧文件防爆盘)</span>
           </div>
         </NFormItem>
       </NForm>

@@ -163,6 +163,22 @@ func trunc512(s string) string {
 	return s
 }
 
+// PurgeExpired 主动清理过期会话亲和条目（供空闲内存回收钩子调用）。
+func (a *SessionAffinity) PurgeExpired() {
+	if a == nil {
+		return
+	}
+	now := a.now()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.lastPruned = now
+	for k, v := range a.entries {
+		if now.Sub(v.lastUsedAt) > affinityEntryTTL {
+			delete(a.entries, k)
+		}
+	}
+}
+
 // TryOrderForConversation 把亲和命中的候选挪到切片首部。
 func (a *SessionAffinity) TryOrderForConversation(routes []*metadata.RouteTarget, conversationKey string) bool {
 	if a == nil || strings.TrimSpace(conversationKey) == "" || len(routes) == 0 {
