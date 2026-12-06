@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import {
   NCard, NForm, NFormItem, NInput, NInputNumber, NSwitch, NButton, NSpace,
-  NPopconfirm, NTooltip, NSpin, NSelect, NAlert, NTag, useMessage
+  NPopconfirm, NTooltip, NSpin, NSelect, NAlert, NTag, NTabs, NTabPane, useMessage
 } from 'naive-ui'
+import type { SelectOption } from 'naive-ui'
 import PageHeader from '@/components/PageHeader.vue'
 import * as systemApi from '@/api/system'
 import type { SystemSettings, TlsMode, TlsSettings, TlsStatus } from '@/api/system'
@@ -11,12 +13,39 @@ import { getChatTargets, type ChatModelTarget } from '@/api/chat'
 import { validateSystemSettingsNumbers } from './systemSettingsState'
 import { useAuthStore } from '@/stores/auth'
 import { useCurrency } from '@/composables/useCurrency'
-import type { SelectOption } from 'naive-ui'
 import { httpGet, httpPost } from '@/api/http'
 
+type SettingsTab = 'general' | 'proxy' | 'detection' | 'developer' | 'security' | 'logs'
+
+const VALID_TABS: SettingsTab[] = ['general', 'proxy', 'detection', 'developer', 'security', 'logs']
+
+const route = useRoute()
+const router = useRouter()
 const message = useMessage()
 const auth = useAuthStore()
 const { currency, setCurrencyDisplay } = useCurrency()
+
+function resolveTabFromRoute(): SettingsTab {
+  const fromQuery = typeof route.query.tab === 'string' ? route.query.tab.trim().toLowerCase() : ''
+  const fromHash = route.hash.replace(/^#/, '').trim().toLowerCase()
+  const candidate = fromQuery || fromHash
+  return (VALID_TABS.includes(candidate as SettingsTab) ? candidate : 'general') as SettingsTab
+}
+
+const activeTab = ref<SettingsTab>(resolveTabFromRoute())
+
+function handleTabChange(value: string): void {
+  const nextTab: SettingsTab = VALID_TABS.includes(value as SettingsTab) ? (value as SettingsTab) : 'general'
+  activeTab.value = nextTab
+  const nextHash = `#${nextTab}`
+  if (route.hash !== nextHash) {
+    void router.replace({ hash: nextHash })
+  }
+}
+
+watch(() => [route.hash, route.query.tab], () => {
+  activeTab.value = resolveTabFromRoute()
+})
 
 const currencyOptions: SelectOption[] = [
   { label: '美元（$）', value: 'USD' },
@@ -61,21 +90,25 @@ async function handleChangePassword(): Promise<void> {
     pwdChanging.value = false
   }
 }
+
 const stabilityLoading = ref(false)
 const stabilitySaving = ref(false)
 const stabilityLoaded = ref(false)
 const stabilityError = ref('')
 let initialStabilitySnapshot = ''
+
 interface StabilitySettings {
   keepAliveEnabled: boolean
   keepAliveSeconds: number | null
   loopDetectionEnabled: boolean
   extendedHeadBufferEnabled: boolean
 }
+
 interface GatewaySettingsSnapshot extends StabilitySettings {
   revision: string
   [key: string]: unknown
 }
+
 const stability = reactive<StabilitySettings>({
   keepAliveEnabled: false,
   keepAliveSeconds: 15,
@@ -83,6 +116,7 @@ const stability = reactive<StabilitySettings>({
   extendedHeadBufferEnabled: false
 })
 const stabilityFields = Object.keys(stability) as (keyof StabilitySettings)[]
+
 function stabilitySnapshot(value: StabilitySettings): string {
   return JSON.stringify(stabilityFields.map(field => value[field]))
 }
@@ -390,7 +424,7 @@ async function handleSaveTls(): Promise<void> {
     if (nextOrigin && nextOrigin !== window.location.origin) {
       message.success(`配置已生效，即将自动跳转至新入口地址：${nextOrigin}`)
       window.setTimeout(() => {
-        window.location.replace(`${nextOrigin}${window.location.pathname}`)
+        window.location.replace(`${nextOrigin}${window.location.pathname}${window.location.hash}`)
       }, 900)
       return
     }
@@ -425,343 +459,386 @@ onMounted(() => {
 
 <template>
   <div class="page-container settings-page">
-    <PageHeader title="系统设置" subtitle="配置检测、代理、稳定性、日志保留与危险操作" />
+    <PageHeader title="系统设置" subtitle="按类别管理显示偏好、代理转发、检测与 OAuth、开发者开关、HTTPS 安全与日志维护" />
     <NSpin :show="loading">
-      <div class="settings-stack">
-        <NCard class="settings-card settings-body-card">
-          <h5 class="settings-card-title">显示设置</h5>
-          <NForm label-placement="top">
-            <div class="settings-grid">
-              <NFormItem>
-                <template #label><span class="form-label-tip">金额货币<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>统计页与使用日志中消耗金额的展示货币。计价基准恒为美元，人民币按模型价格表中的汇率换算显示。选择后立即生效，无需点保存。</NTooltip></span></template>
-                <NSelect :value="currency" :options="currencyOptions" @update:value="setCurrencyDisplay" />
-              </NFormItem>
-            </div>
-          </NForm>
-        </NCard>
-
-        <NCard class="settings-card settings-body-card">
-          <h5 class="settings-card-title">检测设置</h5>
-          <NForm label-placement="top">
-            <div class="settings-grid">
-              <NFormItem>
-                <template #label><span class="form-label-tip">检测超时时间（秒）<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>单次检测请求在上游站点等待响应的最长时间。数值过小可能把慢站点误判为失败。</NTooltip></span></template>
-                <NInputNumber v-model:value="form.detectionRequestTimeoutSeconds" :min="1" :step="5" />
-              </NFormItem>
-              <NFormItem>
-                <template #label><span class="form-label-tip">检测重试次数<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>单个检测映射失败后重新尝试的次数。值越大越容易排除偶发网络抖动。</NTooltip></span></template>
-                <NInputNumber v-model:value="form.detectionRetryCount" :min="0" />
-              </NFormItem>
-              <NFormItem>
-                <template #label><span class="form-label-tip">检测并发数<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>同一时刻并行执行的检测数量。值越大整轮检测越快完成。</NTooltip></span></template>
-                <NInputNumber v-model:value="form.detectionConcurrency" :min="1" />
-              </NFormItem>
-            </div>
-          </NForm>
-        </NCard>
-
-        <NCard class="settings-card settings-body-card">
-          <h5 class="settings-card-title">代理设置</h5>
-          <NForm label-placement="top">
-            <div class="settings-grid">
-              <NFormItem>
-                <template #label><span class="form-label-tip">代理超时时间（秒）<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>单次代理转发请求等待上游响应的最长时间。值过小容易让慢响应被截断。</NTooltip></span></template>
-                <NInputNumber v-model:value="form.proxyRequestTimeoutSeconds" :min="1" :step="5" />
-              </NFormItem>
-              <NFormItem>
-                <template #label><span class="form-label-tip">流式空闲超时（秒）<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>流式转发时相邻两次收到上游数据的最大间隔，超过即判定上游挂起并终止。0 表示不启用（默认）。推理模型首 token 前可能长时间静默，请谨慎调小。</NTooltip></span></template>
-                <NInputNumber v-model:value="form.proxyStreamIdleTimeoutSeconds" :min="0" :step="30" />
-              </NFormItem>
-              <NFormItem>
-                <template #label><span class="form-label-tip">代理重试次数<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>当前路由失败后允许重新尝试的次数。值越大越有机会切到其他路由。</NTooltip></span></template>
-                <NInputNumber v-model:value="form.proxyRetryCount" :min="0" />
-              </NFormItem>
-              <NFormItem>
-                <template #label><span class="form-label-tip">429 重试次数<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>上游返回 429（速率限制）时的连续重试次数，默认 0（一次 429 即失败并切换路由）。设为 3 表示连续 3 次 429 才算该路由失败，期间任一次成功即算成功。重试不消耗「代理重试次数」预算。</NTooltip></span></template>
-                <NInputNumber v-model:value="form.rateLimitRetryCount" :min="0" :max="10" />
-              </NFormItem>
-              <NFormItem>
-                <template #label><span class="form-label-tip">熔断失败阈值<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>同一路由连续失败多少次后进入熔断。数值越小越敏感。</NTooltip></span></template>
-                <NInputNumber v-model:value="form.circuitBreakerFailureThreshold" :min="1" />
-              </NFormItem>
-              <NFormItem>
-                <template #label><span class="form-label-tip">熔断恢复时间（分钟）<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>路由熔断后等待多久才允许再次尝试恢复。</NTooltip></span></template>
-                <NInputNumber v-model:value="form.circuitBreakerRecoveryMinutes" :min="1" />
-              </NFormItem>
-            </div>
-            <div class="settings-grid compact-row">
-              <NFormItem>
-                <template #label><span class="form-label-tip">并发打满策略<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>“跳过”直接尝试下一顺位路由；“排队等待”先等待并发槽位释放。</NTooltip></span></template>
-                <NSelect
-                  :value="form.concurrencyMode"
-                  :options="[
-                    { label: '跳过 → 尝试下一顺位模型', value: 0 },
-                    { label: '排队等待 → 直到释放或超时', value: 1 }
-                  ]"
-                  @update:value="(value: number) => (form.concurrencyMode = value)"
-                />
-              </NFormItem>
-              <NFormItem>
-                <template #label><span class="form-label-tip">排队等待超时（秒）<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>仅在“排队等待”模式下生效。超时后顺延到下一顺位。</NTooltip></span></template>
-                <NInputNumber v-model:value="form.concurrencyQueueTimeoutSeconds" :min="1" :step="30" />
-              </NFormItem>
-              <NFormItem>
-                <template #label><span class="form-label-tip">Responses 未知条目策略<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>Codex 等客户端升级可能引入网关白名单没有的新条目类型：「放行+告警」（默认）自动改走 Responses 原生站点透传，升级零中断并留遥测转储；「一律拒绝」为旧行为。显式引用、载荷缺失等安全校验不受影响，始终拦截。</NTooltip></span></template>
-                <NSelect
-                  :value="form.responsesUnknownItemPolicy"
-                  :options="[
-                    { label: '放行 + 告警（推荐）', value: 'warn' },
-                    { label: '一律拒绝', value: 'reject' }
-                  ]"
-                  @update:value="(value: string) => (form.responsesUnknownItemPolicy = value)"
-                />
-              </NFormItem>
-              <NFormItem>
-                <template #label><span class="form-label-tip">路由候选策略<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>对齐 magpie 的路由增强，全部默认关闭；开启前行为与旧版完全一致。</NTooltip></span></template>
-                <div class="settings-switch-column">
-                  <label class="settings-switch-inline"><NSwitch v-model:value="form.routeQuotaOrderingEnabled" />配额感知排序（额度窗口最快重置的候选优先）</label>
-                  <label class="settings-switch-inline"><NSwitch v-model:value="form.sessionAffinityEnabled" />会话亲和（同一会话粘住上次成功候选，保住上游 prompt cache）</label>
-                  <label class="settings-switch-inline"><NSwitch v-model:value="form.tieredRouteCooldownEnabled" />分级冷却（配额 429 休到重置点、限流按 Retry-After）</label>
-                  <label class="settings-switch-inline"><NSwitch v-model:value="form.strictClientErrorFallbackEnabled" />客户端错误严格回退（400 词表命中才回退下一候选）</label>
-                  <label class="settings-switch-inline"><NSwitch v-model:value="form.streamHeadBufferEnabled" />流式首包蓄流（扣住热身块，上游秒断时可无感回退）</label>
+      <NTabs v-model:value="activeTab" type="line" animated class="settings-tabs" @update:value="handleTabChange">
+        <!-- 1. 常规与 AI -->
+        <NTabPane name="general" tab="常规与 AI">
+          <div class="settings-stack">
+            <NCard class="settings-card settings-body-card">
+              <h5 class="settings-card-title">显示设置</h5>
+              <NForm label-placement="top">
+                <div class="settings-grid">
+                  <NFormItem>
+                    <template #label><span class="form-label-tip">金额货币<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>统计页与使用日志中消耗金额的展示货币。计价基准恒为美元，人民币按模型价格表中的汇率换算显示。选择后立即生效，无需点保存。</NTooltip></span></template>
+                    <NSelect :value="currency" :options="currencyOptions" @update:value="setCurrencyDisplay" />
+                  </NFormItem>
                 </div>
-              </NFormItem>
-            </div>
-          </NForm>
-        </NCard>
+              </NForm>
+            </NCard>
 
-        <NCard class="settings-card settings-body-card">
-          <h5 class="settings-card-title">稳定性</h5>
-          <NAlert v-if="stabilityError" type="error" class="stability-alert">{{ stabilityError }}；保存失败时会保留当前输入，请确认后重试。</NAlert>
-          <NSpin :show="stabilityLoading">
-            <NForm label-placement="top" :disabled="!stabilityLoaded || stabilitySaving">
-              <div class="settings-grid">
-                <NFormItem>
-                  <template #label><span class="form-label-tip">流式保活<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>在已开始输出的 SSE 完整事件边界发送保活注释，减少空闲连接断开。首字输出前不发送，也不延长客户端自身超时；不适用于 WebSocket。</NTooltip></span></template>
-                  <label class="settings-switch-inline"><NSwitch v-model:value="stability.keepAliveEnabled" />启用流式保活</label>
-                </NFormItem>
-                <NFormItem label="保活间隔（秒）">
-                  <NInputNumber v-model:value="stability.keepAliveSeconds" :min="5" :max="60" :precision="0" :disabled="!stability.keepAliveEnabled || !stabilityLoaded || stabilitySaving" />
-                </NFormItem>
-              </div>
-              <div class="settings-switch-column compact-row">
-                <label class="settings-switch-inline"><NSwitch v-model:value="stability.loopDetectionEnabled" /><span class="form-label-tip">检测并终止重复输出<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>流式回答出现大量重复文本时终止请求，避免持续消耗额度；刻意重复的超长内容也可能被截断。</NTooltip></span></label>
-                <label class="settings-switch-inline"><NSwitch v-model:value="stability.extendedHeadBufferEnabled" /><span class="form-label-tip">延长流式热身事件缓冲<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>延长 Responses、Chat 和 Claude 流式正文之前的准备事件缓冲，保留故障回退机会；正文、推理或工具内容开始后立即放行。</NTooltip></span></label>
-              </div>
-            </NForm>
-          </NSpin>
-          <NSpace class="stability-actions">
-            <NButton type="primary" secondary :loading="stabilitySaving" :disabled="!stabilityLoaded || stabilityLoading" @click="saveStability">保存稳定性设置</NButton>
-            <NButton v-if="!stabilityLoaded" :loading="stabilityLoading" @click="loadStability">重新加载</NButton>
-            <NPopconfirm v-else-if="stabilityError" @positive-click="loadStability">
-              <template #trigger><NButton :disabled="stabilitySaving || stabilityLoading">重新加载稳定性设置</NButton></template>
-              重新加载会用服务器上的最新设置替换当前未保存的输入，确认继续？
-            </NPopconfirm>
-          </NSpace>
-        </NCard>
-
-        <NCard class="settings-card settings-body-card">
-          <h5 class="settings-card-title">日志设置</h5>
-          <NForm label-placement="top">
-            <div class="settings-grid">
-              <NFormItem label="UsageLogs 保留天数">
-                <NInputNumber v-model:value="form.usageLogRetentionDays" :min="1" />
-              </NFormItem>
-              <NFormItem label="自动清理">
-                <label class="settings-switch-inline"><NSwitch v-model:value="form.usageLogAutoCleanupEnabled" />启用自动清理</label>
-              </NFormItem>
-              <NFormItem>
-                <div class="settings-muted-text">最近一次自动清理数量：{{ form.lastUsageLogPrunedCount }}</div>
-              </NFormItem>
-            </div>
-          </NForm>
-        </NCard>
-
-        <NCard class="settings-card settings-body-card">
-          <h5 class="settings-card-title">开发者功能</h5>
-          <div class="switch-stack">
-            <label class="switch-line"><NSwitch v-model:value="form.developerFeaturesEnabled" /><span class="form-label-tip">启用开发者功能<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>开启后提供调用调试等开发者功能，并保留最近 100 条调用轨迹。</NTooltip></span></label>
-            <div v-if="form.developerFeaturesEnabled" class="developer-tab-switch-row">
-              <label class="settings-switch-inline"><NSwitch v-model:value="form.developerTraceEnabled" /><span class="form-label-tip">调用追踪<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>开启后每个代理请求都会采集请求/响应报文用于调试（有内存与分配开销）；排查问题时再开。</NTooltip></span></label>
-              <label class="settings-switch-inline"><NSwitch v-model:value="form.developerFailureDumpEnabled" /><span class="form-label-tip">诊断抓包<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>开启后失败请求自动落盘完整报文 dump；关闭可省去失败时的 dump 构建开销。</NTooltip></span></label>
-              <label class="settings-switch-inline"><NSwitch v-model:value="form.developerSimulatorEnabled" /><span class="form-label-tip">请求模拟器<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>按需功能，无后台开销；关闭仅隐藏入口。</NTooltip></span></label>
-              <label class="settings-switch-inline"><NSwitch v-model:value="form.developerProtocolDiagnosticsEnabled" /><span class="form-label-tip">协议诊断与 AI 自愈<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>按需功能；关闭隐藏入口并禁用相关 API。</NTooltip></span></label>
-              <label class="settings-switch-inline"><NSwitch v-model:value="form.developerSqlMigrationsEnabled" /><span class="form-label-tip">SQL 迁移<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>按需功能；关闭隐藏入口并禁用脚本执行，减少常开的管理面。</NTooltip></span></label>
-              <label class="settings-switch-inline"><NSwitch v-model:value="form.developerProxyProfilesEnabled" /><span class="form-label-tip">网络代理池<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>默认关闭。开启后显示出口代理池管理，并可在站点/映射中绑定出口代理；关闭时全链路直连（已有代理数据保留，重新开启即恢复）。</NTooltip></span></label>
-            </div>
-            <label class="switch-line"><NSwitch v-model:value="form.oauthFeaturesEnabled" /><span class="form-label-tip">启用 OAuth 账号功能<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>总开关，控制 OAuth 账号、凭证导入、额度与巡检功能。</NTooltip></span></label>
-          </div>
-        </NCard>
-
-        <NCard class="settings-card settings-body-card">
-          <h5 class="settings-card-title">AI 助手</h5>
-          <NForm label-placement="top">
-            <div class="settings-grid">
-              <NFormItem class="ai-target-field">
-                <template #label><span class="form-label-tip">默认 AI 站点/模型<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>「请求头模板库」的 AI 查最新版、「模型价格」的 AI 查价格等功能通过该站点/模型发起查询。选项来自对话测试可用的站点模型，可输入关键字搜索。未配置时相关功能会提示先到这里选择。</NTooltip></span></template>
-                <NSelect
-                  v-model:value="form.defaultAiTargetMappingId"
-                  :options="aiTargetOptions"
-                  :loading="aiTargetsLoading"
-                  filterable
-                  clearable
-                  placeholder="-- 选择用于 AI 助手的站点 / 模型 --"
-                />
-              </NFormItem>
-            </div>
-          </NForm>
-        </NCard>
-
-        <NCard class="settings-card settings-body-card">
-          <h5 class="settings-card-title form-label-tip">账号额度巡检<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>仅在 OAuth 账号功能总开关和自动巡检开启时生效。启用账号按常规周期检查；额度自动禁用账号独立按随机 40–60 分钟真实复查，手动、功能开关、上游禁用和冷却中的账号不参与此恢复复查。</NTooltip></h5>
-          <NForm label-placement="top">
-            <div class="oauth-inspection-row">
-              <NFormItem>
-                <div class="oauth-switch-pair">
-                  <label class="settings-switch-inline"><NSwitch v-model:value="form.oauthInspectionEnabled" :disabled="!form.oauthFeaturesEnabled" />启用自动巡检</label>
-                  <label class="settings-switch-inline"><NSwitch v-model:value="form.oauthInspectionCacheEnabled" :disabled="!form.oauthFeaturesEnabled" /><span class="form-label-tip">启用巡检缓存<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>开启后，常规巡检中未被使用的账号可命中近期缓存额度，减少上游请求；关闭（默认）后常规巡检真实刷新。额度自动禁用账号的随机恢复复查始终绕过缓存，失败后也重新随机等待 40–60 分钟。</NTooltip></span></label>
+            <NCard class="settings-card settings-body-card">
+              <h5 class="settings-card-title">AI 助手</h5>
+              <NForm label-placement="top">
+                <div class="settings-grid">
+                  <NFormItem class="ai-target-field">
+                    <template #label><span class="form-label-tip">默认 AI 站点/模型<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>「请求头模板库」的 AI 查最新版、「模型价格」的 AI 查价格等功能通过该站点/模型发起查询。选项来自对话测试可用的站点模型，可输入关键字搜索。未配置时相关功能会提示先到这里选择。</NTooltip></span></template>
+                    <NSelect
+                      v-model:value="form.defaultAiTargetMappingId"
+                      :options="aiTargetOptions"
+                      :loading="aiTargetsLoading"
+                      filterable
+                      clearable
+                      placeholder="-- 选择用于 AI 助手的站点 / 模型 --"
+                    />
+                  </NFormItem>
                 </div>
-              </NFormItem>
-              <NFormItem class="oauth-field">
-                <template #label><span class="form-label-tip">巡检周期（秒）<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>常规账号巡检的间隔，下限 30 秒。额度自动禁用账号使用独立的随机 40–60 分钟恢复复查，不受本周期和缓存时长控制。</NTooltip></span></template>
-                <NInputNumber v-model:value="form.oauthInspectionIntervalSeconds" :min="30" :step="30" :disabled="!form.oauthFeaturesEnabled" />
-              </NFormItem>
-              <NFormItem class="oauth-field">
-                <template #label><span class="form-label-tip">额度缓存最大小时数<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>未被使用的账号可以命中缓存，但超过该小时数后会强制真实刷新一次额度。</NTooltip></span></template>
-                <NInputNumber v-model:value="form.oauthQuotaMaxCacheHours" :min="1" :disabled="!form.oauthFeaturesEnabled" />
-              </NFormItem>
-              <NFormItem class="oauth-field">
-                <template #label><span class="form-label-tip">自动禁用阈值（%）<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>当账号额度达到该使用百分比时自动禁用，建议 95。</NTooltip></span></template>
-                <NInputNumber v-model:value="form.oauthAutoDisableThresholdPercent" :min="1" :max="100" :disabled="!form.oauthFeaturesEnabled" />
-              </NFormItem>
-            </div>
-          </NForm>
-        </NCard>
-
-        <div>
-          <NButton type="primary" :loading="saving" @click="handleSave">保存设置</NButton>
-        </div>
-
-        <NCard class="settings-card settings-body-card">
-          <h5 class="settings-card-title">安全与密码</h5>
-          <NForm label-placement="top" @keyup.enter="handleChangePassword">
-            <div class="settings-grid">
-              <NFormItem label="当前密码">
-                <NInput v-model:value="pwdForm.currentPassword" type="password" show-password-on="click" placeholder="请输入当前密码" style="width: 220px" />
-              </NFormItem>
-              <NFormItem label="新密码">
-                <NInput v-model:value="pwdForm.newPassword" type="password" show-password-on="click" placeholder="至少 6 位" style="width: 220px" />
-              </NFormItem>
-              <NFormItem label="确认新密码">
-                <NInput v-model:value="pwdForm.confirmPassword" type="password" show-password-on="click" placeholder="再次输入新密码" style="width: 220px" />
-              </NFormItem>
-              <NFormItem label=" ">
-                <NButton type="primary" secondary :loading="pwdChanging" @click="handleChangePassword">修改管理密码</NButton>
-              </NFormItem>
-            </div>
-          </NForm>
-        </NCard>
-
-        <NCard class="settings-card settings-body-card">
-          <h5 class="settings-card-title">域名与 HTTPS 证书（单端口内置 TLS，无需 Nginx）</h5>
-          <NSpin :show="tlsLoading">
-            <div v-if="tlsStatus" class="tls-status-bar">
-              <NTag :type="tlsStatus.httpsListening ? 'success' : 'default'" size="small">
-                {{ tlsStatus.httpsListening ? `当前协议：HTTPS（固定端口 :${tlsFixedPort}）` : `当前协议：HTTP（固定端口 :${tlsFixedPort}）` }}
-              </NTag>
-              <NTag v-if="tlsStatus.entryUrl" type="info" size="small">
-                当前入口：{{ tlsStatus.entryUrl }}
-              </NTag>
-              <template v-if="tlsStatus.cert.loaded">
-                <NTag :type="tlsStatus.cert.daysRemaining <= 14 ? 'warning' : 'success'" size="small">
-                  证书剩余 {{ tlsStatus.cert.daysRemaining }} 天（至 {{ formatTlsTime(tlsStatus.cert.notAfter) }}）
-                </NTag>
-                <span class="settings-muted-text">
-                  域名：{{ tlsStatus.cert.dnsNames?.length ? tlsStatus.cert.dnsNames.join(', ') : (tlsStatus.cert.subject || '-') }}
-                  · 最近加载：{{ formatTlsTime(tlsStatus.cert.loadedAt) }}
-                </span>
-              </template>
-            </div>
-            <NAlert v-if="tlsStatus?.cert.lastError" type="warning" class="stability-alert">
-              上次证书加载异常：{{ tlsStatus.cert.lastError }}（若此前已加载有效证书，服务会自动继续使用旧证书不中断）
-            </NAlert>
-            <NAlert v-if="tlsEntryWillChange" type="info" class="stability-alert">
-              <strong>保存后面板与 API 入口地址将同步变更为：<code>{{ tlsPreviewEntryUrl }}</code></strong>
-              <div style="margin-top: 4px">
-                由于服务端口（<code>:{{ tlsFixedPort }}</code>）在启动时固定，HTTP 与 HTTPS 二选一不并存。保存生效后原入口将立即停用，页面会自动跳转至新地址（需在新地址重新登录一次）；如切换至新域名或 HTTPS，请提前确认域名 DNS 已解析到本机。
+              </NForm>
+              <div class="tab-save-bar">
+                <NButton type="primary" :loading="saving" @click="handleSave">保存系统设置</NButton>
               </div>
-            </NAlert>
-            <NForm label-placement="top" :disabled="tlsSaving || tlsReloading">
-              <div class="settings-grid">
-                <NFormItem>
-                  <template #label><span class="form-label-tip">访问协议模式（二选一）<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>监听端口在启动时固定（当前 :{{ tlsFixedPort }}），HTTP 与 HTTPS 互斥不可并存。切换为 HTTPS 后原 HTTP 入口停用并自动下发 HSTS；证书校验失败时会自动回滚，不会弄断当前访问。</NTooltip></span></template>
-                  <NSelect v-model:value="tlsForm.mode" :options="tlsModeOptions" style="width: 340px" />
-                </NFormItem>
-                <NFormItem>
-                  <template #label><span class="form-label-tip">绑定域名<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>支持多个域名（逗号或换行分隔），例如 ai.example.com, *.example.com。首个非通配域名会作为面板与 API 入口域名；填好后可开启右侧「仅允许绑定域名访问」屏蔽直接扫 IP 请求。</NTooltip></span></template>
-                  <NInput v-model:value="tlsForm.domains" placeholder="例如：ai.example.com（多个用逗号分隔，留空沿用当前主机）" style="width: 360px" />
-                </NFormItem>
-                <NFormItem label="域名访问限制">
-                  <label class="settings-switch-inline">
-                    <NSwitch v-model:value="tlsForm.strictDomain" :disabled="!tlsForm.domains.trim()" />
-                    <span class="form-label-tip">仅允许绑定域名访问<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>开启后，非绑定域名或直接扫公网 IP 的请求会直接返回 421 Misdirected Request（本机 127.0.0.1 /health 健康检查豁免）。</NTooltip></span>
-                  </label>
-                </NFormItem>
-              </div>
-              <div v-if="tlsEnabledMode" class="settings-grid compact-row">
-                <NFormItem label="证书文件路径（PEM / fullchain.pem）">
-                  <NInput v-model:value="tlsForm.certFile" placeholder="/etc/letsencrypt/live/example.com/fullchain.pem" style="width: 380px" />
-                </NFormItem>
-                <NFormItem label="私钥文件路径（PEM / privkey.pem）">
-                  <NInput v-model:value="tlsForm.keyFile" placeholder="/etc/letsencrypt/live/example.com/privkey.pem" style="width: 380px" />
-                </NFormItem>
-              </div>
-            </NForm>
-            <p class="tls-hint-text">
-              证书热重载：服务每 60 秒自动轮询证书与私钥文件内容（支持 certbot / acme.sh 软链接更新）并在内存中零停机切换；若需续期后秒级生效，可在续期 deploy-hook 中执行 <code>pkill -HUP aitool-server</code>，或点击下方「立即重载证书」。若误配导致无法访问，可删除数据库同目录下的 <code>server-tls.json</code> 后重启恢复 HTTP。
-            </p>
-            <NSpace class="stability-actions">
-              <NPopconfirm v-if="tlsEntryWillChange" @positive-click="handleSaveTls">
-                <template #trigger>
-                  <NButton type="primary" secondary :loading="tlsSaving" :disabled="tlsReloading">保存并切换入口地址</NButton>
-                </template>
-                确认切换至 {{ tlsPreviewEntryUrl }} 吗？原入口将立即停用，页面会自动跳转到新地址。
-              </NPopconfirm>
-              <NButton v-else type="primary" secondary :loading="tlsSaving" :disabled="tlsReloading" @click="handleSaveTls">保存并立即生效</NButton>
-              <NButton v-if="tlsEnabledMode" :loading="tlsReloading" :disabled="tlsSaving" @click="handleReloadTlsCert">立即重载证书</NButton>
-            </NSpace>
-          </NSpin>
-        </NCard>
-
-        <NCard class="settings-card settings-body-card danger-card">
-          <h5 class="settings-card-title danger-title">危险操作</h5>
-          <p class="danger-copy">手动清空 UsageLogs，并同步清空 Analytics 统计缓存。留空表示不限制该条件；来源和日期都不填时会清空全部 UsageLogs。</p>
-          <div class="clear-logs-grid">
-            <label class="danger-field">
-              <span>来源</span>
-              <NSelect v-model:value="clearLogsForm.source" :options="sourceOptions" clearable placeholder="全部来源" />
-            </label>
-            <label class="danger-field">
-              <span>开始时间</span>
-              <input v-model="clearLogsForm.startTime" class="danger-time-input" type="datetime-local" />
-            </label>
-            <label class="danger-field">
-              <span>结束时间</span>
-              <input v-model="clearLogsForm.endTime" class="danger-time-input" type="datetime-local" />
-            </label>
+            </NCard>
           </div>
-          <NSpace class="danger-actions">
-            <NPopconfirm @positive-click="handleClearFilteredLogs">
-              <template #trigger><NButton type="error" secondary>清空 UsageLogs</NButton></template>
-              确认清空符合条件的 UsageLogs 吗？范围：{{ clearLogsScopeText }}。
-            </NPopconfirm>
-            <NPopconfirm @positive-click="handleClearAllLogs">
-              <template #trigger><NButton type="error">清空全部</NButton></template>
-              确认直接清空全部 UsageLogs 吗？这会同步清空 Analytics 统计缓存。
-            </NPopconfirm>
-          </NSpace>
-        </NCard>
-      </div>
+        </NTabPane>
+
+        <!-- 2. 代理与稳定性 -->
+        <NTabPane name="proxy" tab="代理与稳定性">
+          <div class="settings-stack">
+            <NCard class="settings-card settings-body-card">
+              <h5 class="settings-card-title">代理转发与路由策略</h5>
+              <NForm label-placement="top">
+                <div class="settings-grid">
+                  <NFormItem>
+                    <template #label><span class="form-label-tip">代理超时时间（秒）<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>单次代理转发请求等待上游响应的最长时间。值过小容易让慢响应被截断。</NTooltip></span></template>
+                    <NInputNumber v-model:value="form.proxyRequestTimeoutSeconds" :min="1" :step="5" />
+                  </NFormItem>
+                  <NFormItem>
+                    <template #label><span class="form-label-tip">流式空闲超时（秒）<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>流式转发时相邻两次收到上游数据的最大间隔，超过即判定上游挂起并终止。0 表示不启用（默认）。推理模型首 token 前可能长时间静默，请谨慎调小。</NTooltip></span></template>
+                    <NInputNumber v-model:value="form.proxyStreamIdleTimeoutSeconds" :min="0" :step="30" />
+                  </NFormItem>
+                  <NFormItem>
+                    <template #label><span class="form-label-tip">代理重试次数<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>当前路由失败后允许重新尝试的次数。值越大越有机会切到其他路由。</NTooltip></span></template>
+                    <NInputNumber v-model:value="form.proxyRetryCount" :min="0" />
+                  </NFormItem>
+                  <NFormItem>
+                    <template #label><span class="form-label-tip">429 重试次数<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>上游返回 429（速率限制）时的连续重试次数，默认 0（一次 429 即失败并切换路由）。设为 3 表示连续 3 次 429 才算该路由失败，期间任一次成功即算成功。重试不消耗「代理重试次数」预算。</NTooltip></span></template>
+                    <NInputNumber v-model:value="form.rateLimitRetryCount" :min="0" :max="10" />
+                  </NFormItem>
+                  <NFormItem>
+                    <template #label><span class="form-label-tip">熔断失败阈值<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>同一路由连续失败多少次后进入熔断。数值越小越敏感。</NTooltip></span></template>
+                    <NInputNumber v-model:value="form.circuitBreakerFailureThreshold" :min="1" />
+                  </NFormItem>
+                  <NFormItem>
+                    <template #label><span class="form-label-tip">熔断恢复时间（分钟）<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>路由熔断后等待多久才允许再次尝试恢复。</NTooltip></span></template>
+                    <NInputNumber v-model:value="form.circuitBreakerRecoveryMinutes" :min="1" />
+                  </NFormItem>
+                </div>
+                <div class="settings-grid compact-row">
+                  <NFormItem>
+                    <template #label><span class="form-label-tip">并发打满策略<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>“跳过”直接尝试下一顺位路由；“排队等待”先等待并发槽位释放。</NTooltip></span></template>
+                    <NSelect
+                      :value="form.concurrencyMode"
+                      :options="[
+                        { label: '跳过 → 尝试下一顺位模型', value: 0 },
+                        { label: '排队等待 → 直到释放或超时', value: 1 }
+                      ]"
+                      @update:value="(value: number) => (form.concurrencyMode = value)"
+                    />
+                  </NFormItem>
+                  <NFormItem>
+                    <template #label><span class="form-label-tip">排队等待超时（秒）<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>仅在“排队等待”模式下生效。超时后顺延到下一顺位。</NTooltip></span></template>
+                    <NInputNumber v-model:value="form.concurrencyQueueTimeoutSeconds" :min="1" :step="30" />
+                  </NFormItem>
+                  <NFormItem>
+                    <template #label><span class="form-label-tip">Responses 未知条目策略<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>Codex 等客户端升级可能引入网关白名单没有的新条目类型：「放行+告警」（默认）自动改走 Responses 原生站点透传，升级零中断并留遥测转储；「一律拒绝」为旧行为。显式引用、载荷缺失等安全校验不受影响，始终拦截。</NTooltip></span></template>
+                    <NSelect
+                      :value="form.responsesUnknownItemPolicy"
+                      :options="[
+                        { label: '放行 + 告警（推荐）', value: 'warn' },
+                        { label: '一律拒绝', value: 'reject' }
+                      ]"
+                      @update:value="(value: string) => (form.responsesUnknownItemPolicy = value)"
+                    />
+                  </NFormItem>
+                  <NFormItem>
+                    <template #label><span class="form-label-tip">路由候选策略<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>对齐 magpie 的路由增强，全部默认关闭；开启前行为与旧版完全一致。</NTooltip></span></template>
+                    <div class="settings-switch-column">
+                      <label class="settings-switch-inline"><NSwitch v-model:value="form.routeQuotaOrderingEnabled" />配额感知排序（额度窗口最快重置的候选优先）</label>
+                      <label class="settings-switch-inline"><NSwitch v-model:value="form.sessionAffinityEnabled" />会话亲和（同一会话粘住上次成功候选，保住上游 prompt cache）</label>
+                      <label class="settings-switch-inline"><NSwitch v-model:value="form.tieredRouteCooldownEnabled" />分级冷却（配额 429 休到重置点、限流按 Retry-After）</label>
+                      <label class="settings-switch-inline"><NSwitch v-model:value="form.strictClientErrorFallbackEnabled" />客户端错误严格回退（400 词表命中才回退下一候选）</label>
+                      <label class="settings-switch-inline"><NSwitch v-model:value="form.streamHeadBufferEnabled" />流式首包蓄流（扣住热身块，上游秒断时可无感回退）</label>
+                    </div>
+                  </NFormItem>
+                </div>
+              </NForm>
+              <div class="tab-save-bar">
+                <NButton type="primary" :loading="saving" @click="handleSave">保存代理设置</NButton>
+              </div>
+            </NCard>
+
+            <NCard class="settings-card settings-body-card">
+              <h5 class="settings-card-title">稳定性增强</h5>
+              <NAlert v-if="stabilityError" type="error" class="stability-alert">{{ stabilityError }}；保存失败时会保留当前输入，请确认后重试。</NAlert>
+              <NSpin :show="stabilityLoading">
+                <NForm label-placement="top" :disabled="!stabilityLoaded || stabilitySaving">
+                  <div class="settings-grid">
+                    <NFormItem>
+                      <template #label><span class="form-label-tip">流式保活<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>在已开始输出的 SSE 完整事件边界发送保活注释，减少空闲连接断开。首字输出前不发送，也不延长客户端自身超时；不适用于 WebSocket。</NTooltip></span></template>
+                      <label class="settings-switch-inline"><NSwitch v-model:value="stability.keepAliveEnabled" />启用流式保活</label>
+                    </NFormItem>
+                    <NFormItem label="保活间隔（秒）">
+                      <NInputNumber v-model:value="stability.keepAliveSeconds" :min="5" :max="60" :precision="0" :disabled="!stability.keepAliveEnabled || !stabilityLoaded || stabilitySaving" />
+                    </NFormItem>
+                  </div>
+                  <div class="settings-switch-column compact-row">
+                    <label class="settings-switch-inline"><NSwitch v-model:value="stability.loopDetectionEnabled" /><span class="form-label-tip">检测并终止重复输出<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>流式回答出现大量重复文本时终止请求，避免持续消耗额度；刻意重复的超长内容也可能被截断。</NTooltip></span></label>
+                    <label class="settings-switch-inline"><NSwitch v-model:value="stability.extendedHeadBufferEnabled" /><span class="form-label-tip">延长流式热身事件缓冲<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>延长 Responses、Chat 和 Claude 流式正文之前的准备事件缓冲，保留故障回退机会；正文、推理或工具内容开始后立即放行。</NTooltip></span></label>
+                  </div>
+                </NForm>
+              </NSpin>
+              <NSpace class="stability-actions">
+                <NButton type="primary" secondary :loading="stabilitySaving" :disabled="!stabilityLoaded || stabilityLoading" @click="saveStability">保存稳定性设置</NButton>
+                <NButton v-if="!stabilityLoaded" :loading="stabilityLoading" @click="loadStability">重新加载</NButton>
+                <NPopconfirm v-else-if="stabilityError" @positive-click="loadStability">
+                  <template #trigger><NButton :disabled="stabilitySaving || stabilityLoading">重新加载稳定性设置</NButton></template>
+                  重新加载会用服务器上的最新设置替换当前未保存的输入，确认继续？
+                </NPopconfirm>
+              </NSpace>
+            </NCard>
+          </div>
+        </NTabPane>
+
+        <!-- 3. 检测与 OAuth -->
+        <NTabPane name="detection" tab="检测与 OAuth">
+          <div class="settings-stack">
+            <NCard class="settings-card settings-body-card">
+              <h5 class="settings-card-title">模型检测设置</h5>
+              <NForm label-placement="top">
+                <div class="settings-grid">
+                  <NFormItem>
+                    <template #label><span class="form-label-tip">检测超时时间（秒）<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>单次检测请求在上游站点等待响应的最长时间。数值过小可能把慢站点误判为失败。</NTooltip></span></template>
+                    <NInputNumber v-model:value="form.detectionRequestTimeoutSeconds" :min="1" :step="5" />
+                  </NFormItem>
+                  <NFormItem>
+                    <template #label><span class="form-label-tip">检测重试次数<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>单个检测映射失败后重新尝试的次数。值越大越容易排除偶发网络抖动。</NTooltip></span></template>
+                    <NInputNumber v-model:value="form.detectionRetryCount" :min="0" />
+                  </NFormItem>
+                  <NFormItem>
+                    <template #label><span class="form-label-tip">检测并发数<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>同一时刻并行执行的检测数量。值越大整轮检测越快完成。</NTooltip></span></template>
+                    <NInputNumber v-model:value="form.detectionConcurrency" :min="1" />
+                  </NFormItem>
+                </div>
+              </NForm>
+            </NCard>
+
+            <NCard class="settings-card settings-body-card">
+              <h5 class="settings-card-title form-label-tip">OAuth 功能与账号额度巡检<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>仅在 OAuth 账号功能总开关和自动巡检开启时生效。启用账号按常规周期检查；额度自动禁用账号独立按随机 40–60 分钟真实复查，手动、功能开关、上游禁用和冷却中的账号不参与此恢复复查。</NTooltip></h5>
+              <div class="switch-stack compact-bottom">
+                <label class="switch-line"><NSwitch v-model:value="form.oauthFeaturesEnabled" /><span class="form-label-tip">启用 OAuth 账号功能<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>总开关，控制 OAuth 账号、凭证导入、额度与巡检功能。</NTooltip></span></label>
+              </div>
+              <NForm label-placement="top">
+                <div class="oauth-inspection-row">
+                  <NFormItem>
+                    <div class="oauth-switch-pair">
+                      <label class="settings-switch-inline"><NSwitch v-model:value="form.oauthInspectionEnabled" :disabled="!form.oauthFeaturesEnabled" />启用自动巡检</label>
+                      <label class="settings-switch-inline"><NSwitch v-model:value="form.oauthInspectionCacheEnabled" :disabled="!form.oauthFeaturesEnabled" /><span class="form-label-tip">启用巡检缓存<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>开启后，常规巡检中未被使用的账号可命中近期缓存额度，减少上游请求；关闭（默认）后常规巡检真实刷新。额度自动禁用账号的随机恢复复查始终绕过缓存，失败后也重新随机等待 40–60 分钟。</NTooltip></span></label>
+                    </div>
+                  </NFormItem>
+                  <NFormItem class="oauth-field">
+                    <template #label><span class="form-label-tip">巡检周期（秒）<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>常规账号巡检的间隔，下限 30 秒。额度自动禁用账号使用独立的随机 40–60 分钟恢复复查，不受本周期和缓存时长控制。</NTooltip></span></template>
+                    <NInputNumber v-model:value="form.oauthInspectionIntervalSeconds" :min="30" :step="30" :disabled="!form.oauthFeaturesEnabled" />
+                  </NFormItem>
+                  <NFormItem class="oauth-field">
+                    <template #label><span class="form-label-tip">额度缓存最大小时数<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>未被使用的账号可以命中缓存，但超过该小时数后会强制真实刷新一次额度。</NTooltip></span></template>
+                    <NInputNumber v-model:value="form.oauthQuotaMaxCacheHours" :min="1" :disabled="!form.oauthFeaturesEnabled" />
+                  </NFormItem>
+                  <NFormItem class="oauth-field">
+                    <template #label><span class="form-label-tip">自动禁用阈值（%）<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>当账号额度达到该使用百分比时自动禁用，建议 95。</NTooltip></span></template>
+                    <NInputNumber v-model:value="form.oauthAutoDisableThresholdPercent" :min="1" :max="100" :disabled="!form.oauthFeaturesEnabled" />
+                  </NFormItem>
+                </div>
+              </NForm>
+              <div class="tab-save-bar">
+                <NButton type="primary" :loading="saving" @click="handleSave">保存检测与 OAuth 设置</NButton>
+              </div>
+            </NCard>
+          </div>
+        </NTabPane>
+
+        <!-- 4. 开发者功能 -->
+        <NTabPane name="developer" tab="开发者功能">
+          <div class="settings-stack">
+            <NCard class="settings-card settings-body-card">
+              <h5 class="settings-card-title">开发者功能与子开关</h5>
+              <div class="switch-stack">
+                <label class="switch-line"><NSwitch v-model:value="form.developerFeaturesEnabled" /><span class="form-label-tip">启用开发者功能<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>开启后提供调用调试等开发者功能，并保留最近 100 条调用轨迹。</NTooltip></span></label>
+                <div v-if="form.developerFeaturesEnabled" class="developer-tab-switch-row">
+                  <label class="settings-switch-inline"><NSwitch v-model:value="form.developerTraceEnabled" /><span class="form-label-tip">调用追踪<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>开启后每个代理请求都会采集请求/响应报文用于调试（有内存与分配开销）；排查问题时再开。</NTooltip></span></label>
+                  <label class="settings-switch-inline"><NSwitch v-model:value="form.developerFailureDumpEnabled" /><span class="form-label-tip">诊断抓包<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>开启后失败请求自动落盘完整报文 dump；关闭可省去失败时的 dump 构建开销。</NTooltip></span></label>
+                  <label class="settings-switch-inline"><NSwitch v-model:value="form.developerSimulatorEnabled" /><span class="form-label-tip">请求模拟器<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>按需功能，无后台开销；关闭仅隐藏入口。</NTooltip></span></label>
+                  <label class="settings-switch-inline"><NSwitch v-model:value="form.developerProtocolDiagnosticsEnabled" /><span class="form-label-tip">协议诊断与 AI 自愈<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>按需功能；关闭隐藏入口并禁用相关 API。</NTooltip></span></label>
+                  <label class="settings-switch-inline"><NSwitch v-model:value="form.developerSqlMigrationsEnabled" /><span class="form-label-tip">SQL 迁移<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>按需功能；关闭隐藏入口并禁用脚本执行，减少常开的管理面。</NTooltip></span></label>
+                  <label class="settings-switch-inline"><NSwitch v-model:value="form.developerProxyProfilesEnabled" /><span class="form-label-tip">网络代理池<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>默认关闭。开启后显示出口代理池管理，并可在站点/映射中绑定出口代理；关闭时全链路直连（已有代理数据保留，重新开启即恢复）。</NTooltip></span></label>
+                </div>
+              </div>
+              <div class="tab-save-bar">
+                <NButton type="primary" :loading="saving" @click="handleSave">保存开发者设置</NButton>
+              </div>
+            </NCard>
+          </div>
+        </NTabPane>
+
+        <!-- 5. 安全与 HTTPS -->
+        <NTabPane name="security" tab="安全与 HTTPS">
+          <div class="settings-stack">
+            <NCard class="settings-card settings-body-card">
+              <h5 class="settings-card-title">域名与 HTTPS 证书（单端口内置 TLS，无需 Nginx）</h5>
+              <NSpin :show="tlsLoading">
+                <div v-if="tlsStatus" class="tls-status-bar">
+                  <NTag :type="tlsStatus.httpsListening ? 'success' : 'default'" size="small">
+                    {{ tlsStatus.httpsListening ? `当前协议：HTTPS（固定端口 :${tlsFixedPort}）` : `当前协议：HTTP（固定端口 :${tlsFixedPort}）` }}
+                  </NTag>
+                  <NTag v-if="tlsStatus.entryUrl" type="info" size="small">
+                    当前入口：{{ tlsStatus.entryUrl }}
+                  </NTag>
+                  <template v-if="tlsStatus.cert.loaded">
+                    <NTag :type="tlsStatus.cert.daysRemaining <= 14 ? 'warning' : 'success'" size="small">
+                      证书剩余 {{ tlsStatus.cert.daysRemaining }} 天（至 {{ formatTlsTime(tlsStatus.cert.notAfter) }}）
+                    </NTag>
+                    <span class="settings-muted-text">
+                      域名：{{ tlsStatus.cert.dnsNames?.length ? tlsStatus.cert.dnsNames.join(', ') : (tlsStatus.cert.subject || '-') }}
+                      · 最近加载：{{ formatTlsTime(tlsStatus.cert.loadedAt) }}
+                    </span>
+                  </template>
+                </div>
+                <NAlert v-if="tlsStatus?.cert.lastError" type="warning" class="stability-alert">
+                  上次证书加载异常：{{ tlsStatus.cert.lastError }}（若此前已加载有效证书，服务会自动继续使用旧证书不中断）
+                </NAlert>
+                <NAlert v-if="tlsEntryWillChange" type="info" class="stability-alert">
+                  <strong>保存后面板与 API 入口地址将同步变更为：<code>{{ tlsPreviewEntryUrl }}</code></strong>
+                  <div style="margin-top: 4px">
+                    由于服务端口（<code>:{{ tlsFixedPort }}</code>）在启动时固定，HTTP 与 HTTPS 二选一不并存。保存生效后原入口将立即停用，页面会自动跳转至新地址（需在新地址重新登录一次）；如切换至新域名或 HTTPS，请提前确认域名 DNS 已解析到本机。
+                  </div>
+                </NAlert>
+                <NForm label-placement="top" :disabled="tlsSaving || tlsReloading">
+                  <div class="settings-grid">
+                    <NFormItem>
+                      <template #label><span class="form-label-tip">访问协议模式（二选一）<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>监听端口在启动时固定（当前 :{{ tlsFixedPort }}），HTTP 与 HTTPS 互斥不可并存。切换为 HTTPS 后原 HTTP 入口停用并自动下发 HSTS；证书校验失败时会自动回滚，不会弄断当前访问。</NTooltip></span></template>
+                      <NSelect v-model:value="tlsForm.mode" :options="tlsModeOptions" style="width: 340px" />
+                    </NFormItem>
+                    <NFormItem>
+                      <template #label><span class="form-label-tip">绑定域名<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>支持多个域名（逗号或换行分隔），例如 ai.example.com, *.example.com。首个非通配域名会作为面板与 API 入口域名；填好后可开启右侧「仅允许绑定域名访问」屏蔽直接扫 IP 请求。</NTooltip></span></template>
+                      <NInput v-model:value="tlsForm.domains" placeholder="例如：ai.example.com（多个用逗号分隔，留空沿用当前主机）" style="width: 360px" />
+                    </NFormItem>
+                    <NFormItem label="域名访问限制">
+                      <label class="settings-switch-inline">
+                        <NSwitch v-model:value="tlsForm.strictDomain" :disabled="!tlsForm.domains.trim()" />
+                        <span class="form-label-tip">仅允许绑定域名访问<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>开启后，非绑定域名或直接扫公网 IP 的请求会直接返回 421 Misdirected Request（本机 127.0.0.1 /health 健康检查豁免）。</NTooltip></span>
+                      </label>
+                    </NFormItem>
+                  </div>
+                  <div v-if="tlsEnabledMode" class="settings-grid compact-row">
+                    <NFormItem label="证书文件路径（PEM / fullchain.pem）">
+                      <NInput v-model:value="tlsForm.certFile" placeholder="/etc/letsencrypt/live/example.com/fullchain.pem" style="width: 380px" />
+                    </NFormItem>
+                    <NFormItem label="私钥文件路径（PEM / privkey.pem）">
+                      <NInput v-model:value="tlsForm.keyFile" placeholder="/etc/letsencrypt/live/example.com/privkey.pem" style="width: 380px" />
+                    </NFormItem>
+                  </div>
+                </NForm>
+                <p class="tls-hint-text">
+                  证书热重载：服务每 60 秒自动轮询证书与私钥文件内容（支持 certbot / acme.sh 软链接更新）并在内存中零停机切换；若需续期后秒级生效，可在续期 deploy-hook 中执行 <code>pkill -HUP aitool-server</code>，或点击下方「立即重载证书」。若误配导致无法访问，可删除数据库同目录下的 <code>server-tls.json</code> 后重启恢复 HTTP。
+                </p>
+                <NSpace class="stability-actions">
+                  <NPopconfirm v-if="tlsEntryWillChange" @positive-click="handleSaveTls">
+                    <template #trigger>
+                      <NButton type="primary" secondary :loading="tlsSaving" :disabled="tlsReloading">保存并切换入口地址</NButton>
+                    </template>
+                    确认切换至 {{ tlsPreviewEntryUrl }} 吗？原入口将立即停用，页面会自动跳转到新地址。
+                  </NPopconfirm>
+                  <NButton v-else type="primary" secondary :loading="tlsSaving" :disabled="tlsReloading" @click="handleSaveTls">保存并立即生效</NButton>
+                  <NButton v-if="tlsEnabledMode" :loading="tlsReloading" :disabled="tlsSaving" @click="handleReloadTlsCert">立即重载证书</NButton>
+                </NSpace>
+              </NSpin>
+            </NCard>
+
+            <NCard class="settings-card settings-body-card">
+              <h5 class="settings-card-title">安全与密码</h5>
+              <NForm label-placement="top" @keyup.enter="handleChangePassword">
+                <div class="settings-grid">
+                  <NFormItem label="当前密码">
+                    <NInput v-model:value="pwdForm.currentPassword" type="password" show-password-on="click" placeholder="请输入当前密码" style="width: 220px" />
+                  </NFormItem>
+                  <NFormItem label="新密码">
+                    <NInput v-model:value="pwdForm.newPassword" type="password" show-password-on="click" placeholder="至少 6 位" style="width: 220px" />
+                  </NFormItem>
+                  <NFormItem label="确认新密码">
+                    <NInput v-model:value="pwdForm.confirmPassword" type="password" show-password-on="click" placeholder="再次输入新密码" style="width: 220px" />
+                  </NFormItem>
+                  <NFormItem label=" ">
+                    <NButton type="primary" secondary :loading="pwdChanging" @click="handleChangePassword">修改管理密码</NButton>
+                  </NFormItem>
+                </div>
+              </NForm>
+            </NCard>
+          </div>
+        </NTabPane>
+
+        <!-- 6. 日志与维护 -->
+        <NTabPane name="logs" tab="日志与维护">
+          <div class="settings-stack">
+            <NCard class="settings-card settings-body-card">
+              <h5 class="settings-card-title">日志保留策略</h5>
+              <NForm label-placement="top">
+                <div class="settings-grid">
+                  <NFormItem label="UsageLogs 保留天数">
+                    <NInputNumber v-model:value="form.usageLogRetentionDays" :min="1" />
+                  </NFormItem>
+                  <NFormItem label="自动清理">
+                    <label class="settings-switch-inline"><NSwitch v-model:value="form.usageLogAutoCleanupEnabled" />启用自动清理</label>
+                  </NFormItem>
+                  <NFormItem>
+                    <div class="settings-muted-text">最近一次自动清理数量：{{ form.lastUsageLogPrunedCount }}</div>
+                  </NFormItem>
+                </div>
+              </NForm>
+              <div class="tab-save-bar">
+                <NButton type="primary" :loading="saving" @click="handleSave">保存日志设置</NButton>
+              </div>
+            </NCard>
+
+            <NCard class="settings-card settings-body-card danger-card">
+              <h5 class="settings-card-title danger-title">危险操作：清理使用日志</h5>
+              <p class="danger-copy">手动清空 UsageLogs，并同步清空 Analytics 统计缓存。留空表示不限制该条件；来源和日期都不填时会清空全部 UsageLogs。</p>
+              <div class="clear-logs-grid">
+                <label class="danger-field">
+                  <span>来源</span>
+                  <NSelect v-model:value="clearLogsForm.source" :options="sourceOptions" clearable placeholder="全部来源" />
+                </label>
+                <label class="danger-field">
+                  <span>开始时间</span>
+                  <input v-model="clearLogsForm.startTime" class="danger-time-input" type="datetime-local" />
+                </label>
+                <label class="danger-field">
+                  <span>结束时间</span>
+                  <input v-model="clearLogsForm.endTime" class="danger-time-input" type="datetime-local" />
+                </label>
+              </div>
+              <NSpace class="danger-actions">
+                <NPopconfirm @positive-click="handleClearFilteredLogs">
+                  <template #trigger><NButton type="error" secondary>清空 UsageLogs</NButton></template>
+                  确认清空符合条件的 UsageLogs 吗？范围：{{ clearLogsScopeText }}。
+                </NPopconfirm>
+                <NPopconfirm @positive-click="handleClearAllLogs">
+                  <template #trigger><NButton type="error">清空全部</NButton></template>
+                  确认直接清空全部 UsageLogs 吗？这会同步清空 Analytics 统计缓存。
+                </NPopconfirm>
+              </NSpace>
+            </NCard>
+          </div>
+        </NTabPane>
+      </NTabs>
     </NSpin>
   </div>
 </template>
@@ -769,6 +846,10 @@ onMounted(() => {
 <style scoped>
 .settings-page {
   min-width: 0;
+}
+
+.settings-tabs :deep(.n-tabs-nav) {
+  margin-bottom: 16px;
 }
 
 .settings-stack {
@@ -794,8 +875,6 @@ onMounted(() => {
 }
 
 .settings-grid {
-  /* 控件已是固定窄宽，用 flex 换行让相邻控件紧凑排列，
-     不再用等分网格列（会在窄控件右侧留大片空列）。 */
   display: flex;
   flex-wrap: wrap;
   gap: 16px 32px;
@@ -806,8 +885,6 @@ onMounted(() => {
   margin-bottom: 0;
 }
 
-/* 数值输入只需要少量字符，固定窄宽；下拉需容下最长选项文本 + 展开箭头。
-   小屏（<卡片单列）回退为占满，避免截断。 */
 .settings-grid :deep(.n-input-number) {
   width: 168px;
   max-width: 100%;
@@ -818,12 +895,10 @@ onMounted(() => {
   max-width: 100%;
 }
 
-/* AI 站点/模型选择器需要更宽容纳「站点 / 模型」组合文本 */
 .ai-target-field :deep(.n-select) {
   width: 360px;
 }
 
-/* 账号额度巡检：开关组 + 三个数值输入框用 flex 紧凑连续排列 */
 .oauth-inspection-row {
   display: flex;
   flex-wrap: wrap;
@@ -855,6 +930,17 @@ onMounted(() => {
   margin-top: 12px;
 }
 
+.compact-bottom {
+  margin-bottom: 12px;
+}
+
+.tab-save-bar {
+  margin-top: 18px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
 .form-label-tip {
   display: inline-flex;
   align-items: center;
@@ -879,10 +965,6 @@ onMounted(() => {
   font-size: 13px;
 }
 
-.section-heading {
-  font-weight: 600;
-}
-
 .tip-icon {
   display: inline-flex;
   align-items: center;
@@ -905,7 +987,6 @@ onMounted(() => {
   gap: 14px;
 }
 
-/* 开发者分页开关：与上下总开关同一左基线，横排自适应换行。 */
 .developer-tab-switch-row {
   display: flex;
   flex-wrap: wrap;
@@ -963,7 +1044,6 @@ onMounted(() => {
 }
 
 @media (max-width: 640px) {
-  /* flex 换行布局下，窄屏让每个控件占满整行，标签和输入都不截断 */
   .settings-grid :deep(.n-form-item) {
     width: 100%;
   }
@@ -976,17 +1056,21 @@ onMounted(() => {
     width: 100%;
   }
 }
+
 .settings-switch-column {
   display: flex;
   flex-direction: column;
   gap: 10px;
 }
+
 .stability-alert {
   margin-bottom: 16px;
 }
+
 .stability-actions {
   margin-top: 16px;
 }
+
 .tls-status-bar {
   display: flex;
   flex-wrap: wrap;
@@ -994,12 +1078,14 @@ onMounted(() => {
   gap: 8px 12px;
   margin-bottom: 14px;
 }
+
 .tls-hint-text {
   margin: 12px 0 0;
   color: var(--text-color-secondary);
   font-size: 12.5px;
   line-height: 1.6;
 }
+
 .tls-hint-text code {
   padding: 1px 5px;
   border-radius: 4px;
