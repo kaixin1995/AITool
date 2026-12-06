@@ -18,6 +18,7 @@ import (
 	"github.com/kaixin1995/AITool/go/internal/netpolicy"
 	"github.com/kaixin1995/AITool/go/internal/pricing"
 	"github.com/kaixin1995/AITool/go/internal/proxywiring"
+	"github.com/kaixin1995/AITool/go/internal/tlsconfig"
 	"github.com/kaixin1995/AITool/go/internal/vendorcatalog"
 	"github.com/kaixin1995/AITool/go/pkg/pluginsdk"
 	admincore "github.com/kaixin1995/AITool/go/plugins/admin/core"
@@ -414,7 +415,7 @@ func (w *gatewayWiring) registerPhase9Plugins(
 	return nil
 }
 
-// setupFullOrMinimalStack 启动入口统一装配 full 全部 35+ 插件。
+// setupFullOrMinimalStack 启动入口统一装配 full 全部 35+ 插件（兼容旧签名，默认无 TLS 管理器）。
 func setupFullOrMinimalStack(
 	ctx context.Context,
 	k *kernel.Kernel,
@@ -426,6 +427,29 @@ func setupFullOrMinimalStack(
 	vendorSvc *vendorcatalog.Service,
 	localAuth *crypto.LocalAuthSettings,
 	loginLimiter *crypto.LoginRateLimitService,
+	circuits *coreproxy.CircuitStore,
+	limiter *coreproxy.ConcurrencyLimiter,
+	forwarder *coreproxy.Forwarder,
+	telemetry *coreproxy.UsageLogWriter,
+	logsDir, pluginsDir, sqlDir string,
+	logger *slog.Logger,
+) (func(context.Context), error) {
+	return setupFullOrMinimalStackWithTLS(ctx, k, dbFilePath, wwwrootDir, backend, metaCache, pricingSvc, vendorSvc,
+		localAuth, loginLimiter, nil, circuits, limiter, forwarder, telemetry, logsDir, pluginsDir, sqlDir, logger)
+}
+
+func setupFullOrMinimalStackWithTLS(
+	ctx context.Context,
+	k *kernel.Kernel,
+	dbFilePath string,
+	wwwrootDir string,
+	backend *sqlite.Backend,
+	metaCache *metadata.Cache,
+	pricingSvc *pricing.Service,
+	vendorSvc *vendorcatalog.Service,
+	localAuth *crypto.LocalAuthSettings,
+	loginLimiter *crypto.LoginRateLimitService,
+	tlsMgr *tlsconfig.Manager,
 	circuits *coreproxy.CircuitStore,
 	limiter *coreproxy.ConcurrencyLimiter,
 	forwarder *coreproxy.Forwarder,
@@ -472,6 +496,7 @@ func setupFullOrMinimalStack(
 	adminCore := admincore.New(gw.wireAdminDeps(admincore.Deps{
 		Reader: backend.Reader(), Writer: backend.Writer(), Cache: metaCache,
 		Pricing: pricingSvc, PriceSource: pricing.NewSourceService(nil), AiComplete: aiCompleter, VendorCatalog: vendorSvc,
+		TLS: tlsMgr,
 		OnOAuthFeatureToggle: func(enabled bool) {
 			tctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()

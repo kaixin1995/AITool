@@ -154,13 +154,21 @@ func (s *JWTService) Refresh(ctx context.Context, refreshToken string) (TokenPai
 	return s.issueLocked(ctx, rec.SubjectId)
 }
 
-// Revoke 吊销。
+// Revoke 吊销单条 refresh token。
 func (s *JWTService) Revoke(ctx context.Context, refreshToken string) {
 	if refreshToken == "" {
 		return
 	}
 	protected := ProtectRefreshToken(s.keyBytes, refreshToken)
 	_, _ = s.db.ExecContext(ctx, `DELETE FROM "RefreshToken" WHERE "Token" = ?`, protected)
+}
+
+// RevokeAll 吊销全部已有 refresh token（修改管理密码后使所有历史会话立即失效）。
+func (s *JWTService) RevokeAll(ctx context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.db.ExecContext(ctx, `DELETE FROM "RefreshToken"`)
+	return err
 }
 
 // buildAccessToken claims 对齐 .NET：sub/name/schema-name/jti(N 格式 Guid)。

@@ -421,12 +421,12 @@ func (c *Catalog) saveInternal(list []Profile) error {
 		}
 	}
 	tempPath := c.catalogPath + "." + newGUIDN() + ".tmp"
-	if err := os.WriteFile(tempPath, buf.Bytes(), 0o644); err != nil {
+	if err := os.WriteFile(tempPath, buf.Bytes(), 0o600); err != nil {
 		return fmt.Errorf("headerprofile: 写入临时文件失败: %w", err)
 	}
 	if err := os.Rename(tempPath, c.catalogPath); err != nil {
 		// 重命名失败（如 Windows 上目标被占用）回退为直接覆盖写。
-		_ = os.WriteFile(c.catalogPath, buf.Bytes(), 0o644)
+		_ = os.WriteFile(c.catalogPath, buf.Bytes(), 0o600)
 		_ = os.Remove(tempPath)
 	}
 	return nil

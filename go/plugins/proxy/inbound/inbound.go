@@ -223,16 +223,29 @@ type authEnvelope struct {
 	Source    string
 }
 
-// allowedModel AccessKey 路由白名单（空=全部；大小写不敏感）。
+// allowedModel AccessKey 路由白名单（空=全部；大小写不敏感；非空但 JSON 损坏时 fail-closed）。
 func allowedModel(env *authEnvelope, modelName string) bool {
 	if env == nil || env.AccessKey == nil {
 		return false
 	}
-	allowed := parseAllowed(env.AccessKey.AllowedRouteNames)
-	if len(allowed) == 0 {
+	raw := strings.TrimSpace(env.AccessKey.AllowedRouteNames)
+	if raw == "" {
 		return true
 	}
-	return allowed[strings.ToLower(strings.TrimSpace(modelName))]
+	var arr []string
+	if err := json.Unmarshal([]byte(raw), &arr); err != nil {
+		return false
+	}
+	if len(arr) == 0 {
+		return true
+	}
+	want := strings.ToLower(strings.TrimSpace(modelName))
+	for _, a := range arr {
+		if strings.EqualFold(strings.TrimSpace(a), want) {
+			return true
+		}
+	}
+	return false
 }
 
 func parseAllowed(jsonStr string) map[string]bool {

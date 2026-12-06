@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/kaixin1995/AITool/go/internal/metadata"
 	"github.com/kaixin1995/AITool/go/pkg/pluginsdk"
 	proxycore "github.com/kaixin1995/AITool/go/plugins/proxy/core"
 )
@@ -116,15 +118,58 @@ func (p *AnthropicPlugin) handleCountTokens(w http.ResponseWriter, r *http.Reque
 	}
 
 	// 若命中原生 Anthropic 上游且非受限目标，优先透传上游 count_tokens，失败后退回本地精确估算。
+	// 严格遵守可用时间窗、出口代理隔离（fail-closed）、OAuth 凭据刷新与并发闸门。
 	if pipe.d.Cache != nil && pipe.d.Forwarder != nil {
 		if routes, rerr := pipe.d.Cache.GetRouteTargets(r.Context(), modelName); rerr == nil {
+			now := time.Now()
 			for _, cand := range routes {
+				if !metadata.IsTargetAvailable(now, cand) {
+					continue
+				}
 				if p.d.Circuits != nil && p.d.Circuits.IsBlocked(cand.CircuitKey) {
 					continue
 				}
 				actualProto := cand.ResolveProtocolForClient("Anthropic")
 				if !strings.EqualFold(actualProto, "Anthropic") {
 					continue
+				}
+				// 并发控制（非阻塞快速尝试）
+				var releaseSlot func()
+				if p.d.Concurrency != nil && cand.MaxConcurrency > 0 {
+					limitKey := cand.SiteId + "|" + cand.SiteKeyId + "|" + cand.SiteModelName
+					slot := p.d.Concurrency.Acquire(r.Context(), limitKey, cand.MaxConcurrency, proxycore.AcquireMode(0), 0)
+					if !slot.Acquired {
+						continue
+					}
+					releaseSlot = slot.Release
+				}
+				// OAuth 凭据解析（失败时 fail-closed，跳过该候选）
+				apiKey := cand.ApiKey
+				if p.d.OAuth != nil {
+					lease, lerr := p.d.OAuth.ResolveCredential(r.Context(), cand)
+					if lerr != nil {
+						if releaseSlot != nil {
+							releaseSlot()
+						}
+						continue
+					}
+					if lease != nil && strings.TrimSpace(lease.APIKey) != "" {
+						apiKey = lease.APIKey
+					}
+				}
+				// 出口代理 fail-closed
+				var egressClient *http.Client
+				var releaseEgress func()
+				if p.d.Egress != nil {
+					eg, egErr := p.d.Egress.ResolveForForward(r.Context(), cand, "proxy")
+					if egErr != nil {
+						if releaseSlot != nil {
+							releaseSlot()
+						}
+						continue
+					}
+					egressClient = eg.Client
+					releaseEgress = eg.Release
 				}
 				isAnti := isGoogleManagedTarget(cand.BaseUrl, cand.ManagedSource)
 				bodyCopy := rewriteModelField(rawBody, cand.SiteModelName)
@@ -133,7 +178,7 @@ func (p *AnthropicPlugin) handleCountTokens(w http.ResponseWriter, r *http.Reque
 					TargetBaseURL:         cand.BaseUrl,
 					EndpointPathMode:      cand.EndpointPathMode,
 					TargetPath:            "messages/count_tokens",
-					TargetAPIKey:          cand.ApiKey,
+					TargetAPIKey:          apiKey,
 					ProtocolType:          "Anthropic",
 					TargetModelName:       cand.SiteModelName,
 					PreparedRequestBody:   bodyCopy,
@@ -141,7 +186,14 @@ func (p *AnthropicPlugin) handleCountTokens(w http.ResponseWriter, r *http.Reque
 					ForwardHeaders:        hdrs,
 					ManagedSource:         cand.ManagedSource,
 					IsGoogleAccount:       isAnti,
+					Client:                egressClient,
 				})
+				if releaseEgress != nil {
+					releaseEgress()
+				}
+				if releaseSlot != nil {
+					releaseSlot()
+				}
 				if res != nil && res.Success && len(res.Body) > 0 {
 					w.Header().Set("Content-Type", "application/json")
 					w.WriteHeader(http.StatusOK)

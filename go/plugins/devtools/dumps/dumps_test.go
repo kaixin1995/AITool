@@ -96,8 +96,8 @@ func TestDumpsRecordListReadPruneAndSampling(t *testing.T) {
 	for _, it := range listEnv.Data {
 		if it.Category == "failure" {
 			raw, ok := p.Service().ReadDumpContent(it.FileName)
-			if !ok || strings.Contains(raw, "[REDACTED]") || !strings.Contains(raw, "sk-secret") || !strings.Contains(raw, "top-secret") || !strings.Contains(raw, `"User-Agent": "ua"`) {
-				t.Fatalf("fail dump headers must preserve raw values: ok=%v body=%s", ok, raw)
+			if !ok || !strings.Contains(raw, "[REDACTED]") || strings.Contains(raw, "sk-secret") || strings.Contains(raw, "top-secret") || !strings.Contains(raw, `"User-Agent": "ua"`) {
+				t.Fatalf("fail dump headers must redact sensitive values: ok=%v body=%s", ok, raw)
 			}
 		}
 	}

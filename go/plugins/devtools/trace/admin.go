@@ -93,17 +93,23 @@ func (a *AdminAPI) readRuntimeSettings(ctx context.Context) (*domain.SystemRunti
 }
 
 func (a *AdminAPI) traceEnabled(ctx context.Context) bool {
+	if a.d.Metadata == nil {
+		return true
+	}
 	rt, ok := a.readRuntimeSettings(ctx)
 	if !ok {
-		return true
+		return false
 	}
 	return rt.DeveloperFeaturesEnabled && rt.DeveloperTraceEnabled
 }
 
 func (a *AdminAPI) devEnabled(ctx context.Context) (*domain.SystemRuntimeSettings, bool) {
+	if a.d.Metadata == nil {
+		return &domain.SystemRuntimeSettings{DeveloperFeaturesEnabled: true, DeveloperTraceEnabled: true}, true
+	}
 	rt, ok := a.readRuntimeSettings(ctx)
 	if !ok {
-		return &domain.SystemRuntimeSettings{DeveloperFeaturesEnabled: true, DeveloperTraceEnabled: true}, true
+		return nil, false
 	}
 	return rt, rt.DeveloperFeaturesEnabled
 }

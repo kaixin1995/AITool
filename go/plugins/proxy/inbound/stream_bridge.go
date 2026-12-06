@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"sort"
@@ -353,9 +354,14 @@ func bridgeSSEStream(
 		return nil
 	}
 
+	const (
+		maxUpstreamSSELineBytes  = 2 << 20 // 单行上限 2 MiB，防止恶意上游不换行触发 OOM
+		maxUpstreamSSEBlockBytes = 4 << 20 // 单个 SSE 事件块上限 4 MiB
+	)
 	var readErr error
+	blockBytes := 0
 	for {
-		line, err := reader.ReadString('\n')
+		line, err := readLineBounded(reader, maxUpstreamSSELineBytes)
 		if len(line) > 0 {
 			trimmed := strings.TrimRight(line, "\r\n")
 			if trimmed == "" {
@@ -365,8 +371,14 @@ func bridgeSSEStream(
 						break
 					}
 					blockLines = blockLines[:0]
+					blockBytes = 0
 				}
 			} else {
+				blockBytes += len(trimmed) + 1
+				if blockBytes > maxUpstreamSSEBlockBytes {
+					readErr = fmt.Errorf("upstream SSE event block exceeded %d bytes", maxUpstreamSSEBlockBytes)
+					break
+				}
 				blockLines = append(blockLines, trimmed)
 			}
 		}
@@ -702,4 +714,26 @@ func maxMs(d time.Duration) int64 {
 		return ms
 	}
 	return 1
+}
+
+// readLineBounded 有界读取单行（保留与 ReadString('\n') 一致的语义：正常行尾含 '\n'，空行返回 "\n", nil；纯 EOF 返回 "", io.EOF），
+// 防止异常上游长期不发送换行符导致内存无限增长。
+func readLineBounded(r *bufio.Reader, maxBytes int) (string, error) {
+	var sb strings.Builder
+	for {
+		frag, isPrefix, err := r.ReadLine()
+		if len(frag) > 0 {
+			if sb.Len()+len(frag) > maxBytes {
+				return "", fmt.Errorf("upstream SSE line exceeded %d bytes", maxBytes)
+			}
+			sb.Write(frag)
+		}
+		if err != nil {
+			return sb.String(), err
+		}
+		if !isPrefix {
+			sb.WriteByte('\n')
+			return sb.String(), nil
+		}
+	}
 }

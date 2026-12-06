@@ -23,6 +23,7 @@ import (
 	"github.com/kaixin1995/AITool/go/internal/pricing"
 	"github.com/kaixin1995/AITool/go/internal/routegraph"
 	"github.com/kaixin1995/AITool/go/internal/storage"
+	"github.com/kaixin1995/AITool/go/internal/tlsconfig"
 	"github.com/kaixin1995/AITool/go/internal/vendorcatalog"
 	"github.com/kaixin1995/AITool/go/pkg/pluginsdk"
 )
@@ -57,6 +58,8 @@ type Deps struct {
 	SiteQuota SiteQuotaHandler
 	// ExtraVendorResolver 可选声明式模型厂商扩展回退（主目录未匹配归类时尝试）。
 	ExtraVendorResolver func(modelName string) (vendorcatalog.Definition, bool)
+	// TLS 原生 HTTPS 证书与域名绑定管理器（可空）。
+	TLS *tlsconfig.Manager
 }
 
 type busIface interface {
@@ -1050,6 +1053,46 @@ func (p *Plugin) mountSystem(r chi.Router) {
 	r.Get("/settings", p.getSettings)
 	r.Put("/settings", p.putSettings)
 	r.Post("/clear-usage-logs", p.clearUsageLogs)
+	r.Get("/tls", p.getTLSStatus)
+	r.Put("/tls", p.putTLSSettings)
+	r.Post("/tls/reload-cert", p.reloadTLSCert)
+}
+
+func (p *Plugin) getTLSStatus(w http.ResponseWriter, _ *http.Request) {
+	if p.d.TLS == nil {
+		ok(w, tlsconfig.Status{Settings: tlsconfig.Settings{Mode: tlsconfig.ModeHTTP, HTTPSPort: tlsconfig.DefaultHTTPSPort}}, "")
+		return
+	}
+	ok(w, p.d.TLS.Status(), "")
+}
+
+func (p *Plugin) putTLSSettings(w http.ResponseWriter, r *http.Request) {
+	if p.d.TLS == nil {
+		fail(w, http.StatusNotImplemented, "当前运行环境未启用原生 HTTPS 管理模块", "tls_unavailable")
+		return
+	}
+	var in tlsconfig.Settings
+	if !readBody(w, r, &in) {
+		return
+	}
+	st, err := p.d.TLS.Update(in)
+	if err != nil {
+		fail(w, http.StatusBadRequest, err.Error(), "tls_update_failed")
+		return
+	}
+	ok(w, st, "HTTPS 与域名配置已生效")
+}
+
+func (p *Plugin) reloadTLSCert(w http.ResponseWriter, _ *http.Request) {
+	if p.d.TLS == nil {
+		fail(w, http.StatusNotImplemented, "当前运行环境未启用原生 HTTPS 管理模块", "tls_unavailable")
+		return
+	}
+	if _, err := p.d.TLS.ReloadCertificate(); err != nil {
+		fail(w, http.StatusBadRequest, "证书重载失败："+err.Error(), "tls_reload_failed")
+		return
+	}
+	ok(w, p.d.TLS.Status(), "证书已热重载生效")
 }
 
 func (p *Plugin) ensureRuntimeSettings(ctx context.Context) (domain.SystemRuntimeSettings, error) {

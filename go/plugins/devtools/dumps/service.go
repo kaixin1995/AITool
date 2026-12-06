@@ -295,7 +295,7 @@ func (s *Service) RecordUnknownItemAllowed(in DiagnosticRecordInput) {
 func (s *Service) writeDump(now time.Time, category, subDir, dumpType string, limitPerDay int, in DiagnosticRecordInput) {
 	dayDir := now.Local().Format("2006-01-02")
 	targetDir := filepath.Join(s.logsDir, dayDir, subDir)
-	if err := os.MkdirAll(targetDir, 0o755); err != nil {
+	if err := os.MkdirAll(targetDir, 0o700); err != nil {
 		return
 	}
 
@@ -402,7 +402,7 @@ func (s *Service) writeDump(now time.Time, category, subDir, dumpType string, li
 	if err != nil {
 		return
 	}
-	if err := os.WriteFile(fullPath, b, 0o644); err != nil {
+	if err := os.WriteFile(fullPath, b, 0o600); err != nil {
 		return
 	}
 	pruneExcessFiles(targetDir, limitPerDay)
@@ -603,13 +603,14 @@ func extractDumpItemFromDoc(fileName, fullPath, fallbackCat string, size int64, 
 	}
 }
 
-// ReadDumpContent 读取指定转储文件（防路径穿越、通配符与绝对路径注入）。
+// ReadDumpContent 仅允许读取抓包子目录（failures / samples / unknown-items）下的 .json 转储文件（防路径穿越与越权读取普通日志）。
 // 对早期 Go 版本写入的扁平旧格式自动适配为 .NET 标准嵌套结构，确保前端抽屉正常展示。
 func (s *Service) ReadDumpContent(fileName string) (string, bool) {
 	if strings.TrimSpace(fileName) == "" ||
 		strings.ContainsAny(fileName, `/\:*?"<>|`) ||
 		strings.Contains(fileName, "..") ||
-		filepath.Base(fileName) != fileName {
+		filepath.Base(fileName) != fileName ||
+		!strings.HasSuffix(strings.ToLower(fileName), ".json") {
 		return "", false
 	}
 	if _, err := os.Stat(s.logsDir); err != nil {
@@ -618,6 +619,10 @@ func (s *Service) ReadDumpContent(fileName string) (string, bool) {
 	var found string
 	_ = filepath.WalkDir(s.logsDir, func(path string, d os.DirEntry, err error) error {
 		if err != nil || d == nil || d.IsDir() {
+			return nil
+		}
+		parent := filepath.Base(filepath.Dir(path))
+		if parent != "failures" && parent != "samples" && parent != "unknown-items" {
 			return nil
 		}
 		if d.Name() == fileName {
@@ -996,7 +1001,7 @@ func (a *AdminAPI) enabled(ctx context.Context) bool {
 	}
 	rt, err := a.meta.GetRuntimeSettings(ctx)
 	if err != nil || rt == nil {
-		return true
+		return false
 	}
 	return rt.DeveloperFeaturesEnabled && rt.DeveloperFailureDumpEnabled
 }
@@ -1128,6 +1133,13 @@ func copyDumpHeaders(headers map[string]string) map[string]string {
 	out := make(map[string]string, len(headers))
 	for k, v := range headers {
 		if strings.TrimSpace(k) == "" {
+			continue
+		}
+		lk := strings.ToLower(strings.TrimSpace(k))
+		if lk == "authorization" || lk == "proxy-authorization" || lk == "x-api-key" ||
+			lk == "x-goog-api-key" || lk == "cookie" || lk == "set-cookie" ||
+			strings.Contains(lk, "secret") || strings.Contains(lk, "token") || strings.Contains(lk, "password") || strings.Contains(lk, "api-key") || strings.Contains(lk, "apikey") {
+			out[k] = "[REDACTED]"
 			continue
 		}
 		out[k] = v

@@ -107,6 +107,7 @@ func writeFail(w http.ResponseWriter, status int, message, code string) {
 
 func writeJSON(w http.ResponseWriter, status int, body any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
 	enc := json.NewEncoder(w)
 	_ = enc.Encode(body)
@@ -354,6 +355,14 @@ func (p *Plugin) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		writeFail(w, http.StatusUnauthorized, "未认证", "unauthenticated")
 		return
 	}
+	ip := clientIP(r)
+	if ip != "" && p.Limiter != nil {
+		if remaining := p.Limiter.CheckLocked(ip); remaining != nil {
+			w.Header().Set("Retry-After", strconv.Itoa(*remaining))
+			writeFail(w, http.StatusOK, fmt.Sprintf("尝试次数过多，IP 已被临时封禁，请 %d 秒后再试", *remaining), "rate_limited")
+			return
+		}
+	}
 	var req changePasswordRequest
 	if !readBody(w, r, &req) {
 		return
@@ -387,6 +396,9 @@ func (p *Plugin) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if res := crypto.VerifyPassword(req.CurrentPassword, hash); !res.OK {
+		if ip != "" && p.Limiter != nil {
+			p.Limiter.RecordFailure(ip)
+		}
 		writeFail(w, http.StatusOK, "当前密码错误", "invalid_credentials")
 		return
 	}
@@ -394,6 +406,11 @@ func (p *Plugin) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		writeFail(w, http.StatusInternalServerError, "保存新密码失败", domain.ErrInternal)
 		return
 	}
+	if ip != "" && p.Limiter != nil {
+		p.Limiter.RecordSuccess(ip)
+	}
+	// 修改密码后吊销全部历史 refresh token，确保已泄露的旧会话立即失效。
+	_ = p.JWT.RevokeAll(r.Context())
 	tokens, err := p.JWT.IssueTokens(r.Context(), sub)
 	if err != nil {
 		writeFail(w, http.StatusInternalServerError, "签发令牌失败", domain.ErrInternal)

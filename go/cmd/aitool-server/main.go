@@ -26,6 +26,7 @@ import (
 	"github.com/kaixin1995/AITool/go/internal/metadata"
 	"github.com/kaixin1995/AITool/go/internal/metrics"
 	"github.com/kaixin1995/AITool/go/internal/pricing"
+	"github.com/kaixin1995/AITool/go/internal/tlsconfig"
 	"github.com/kaixin1995/AITool/go/internal/vendorcatalog"
 	"github.com/kaixin1995/AITool/go/internal/web"
 	"github.com/kaixin1995/AITool/go/pkg/pluginsdk"
@@ -117,7 +118,13 @@ func main() {
 	}})
 	defer k.Shutdown(context.Background())
 
-	srv := &web.Server{Kernel: k, WWWRoot: resolvePath(*wwwroot), InFlight: gauge}
+	tlsPath := filepath.Join(filepath.Dir(resolvedDB), tlsconfig.FileName)
+	tlsMgr, err := tlsconfig.NewManager(tlsPath, logger)
+	if err != nil {
+		logger.Warn("宿主: 加载 TLS 配置失败，将回退 HTTP 模式", "error", err)
+		tlsMgr, _ = tlsconfig.NewManager(filepath.Join(os.TempDir(), tlsconfig.FileName), logger)
+	}
+	srv := &web.Server{Kernel: k, WWWRoot: resolvePath(*wwwroot), InFlight: gauge, TLS: tlsMgr}
 	if web.WWWRootExists(srv.WWWRoot) {
 		logger.Info("宿主: SPA 静态资源已挂载", "wwwroot", srv.WWWRoot)
 	} else if web.HasEmbeddedFrontend() {
@@ -184,10 +191,10 @@ func main() {
 	telemetry := coreproxy.NewUsageLogWriter(backend.Writer(), logger)
 	defer telemetry.Close()
 
-	afterActivate, err := setupFullOrMinimalStack(
+	afterActivate, err := setupFullOrMinimalStackWithTLS(
 		context.Background(), k, resolvedDB, resolvePath(*wwwroot),
 		backend, metaCache, pricingSvc, vendorSvc,
-		localAuth, authPlugin.Limiter, circuits, limiter, forwarder, telemetry,
+		localAuth, authPlugin.Limiter, tlsMgr, circuits, limiter, forwarder, telemetry,
 		resolvePath(cfg.Logging.Dir), resolvePath("plugins"), resolvePath("sql-migrations"),
 		logger,
 	)
@@ -209,6 +216,7 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
+	startSIGHUPCertReloader(ctx, tlsMgr, logger)
 	addr := cfg.ListenAddr()
 	logger.Info("宿主: 启动", "addr", addr, "flavor", buildFlavor, "wasm", wasmEng.Enabled(), "version", config.EffectiveVersion(), "buildTime", config.EffectiveBuildTime())
 	if err := srv.ListenAndServe(ctx, addr); err != nil {

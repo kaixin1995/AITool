@@ -87,12 +87,29 @@ func (p *pipeline) authenticateKey(w http.ResponseWriter, r *http.Request, anthr
 	return ak, true
 }
 
-func (p *pipeline) checkAllowedRouteModel(w http.ResponseWriter, ak *domain.ProxyAccessKey, modelName string, anthropicErr bool) bool {
+func (p *pipeline) isAllowedRouteModel(ak *domain.ProxyAccessKey, modelName string) bool {
 	if ak == nil || strings.TrimSpace(ak.AllowedRouteNames) == "" || strings.TrimSpace(ak.AllowedRouteNames) == "[]" {
 		return true
 	}
-	allowed := parseAllowed(ak.AllowedRouteNames)
-	if len(allowed) == 0 || allowed[strings.ToLower(strings.TrimSpace(modelName))] {
+	var arr []string
+	if err := json.Unmarshal([]byte(ak.AllowedRouteNames), &arr); err != nil {
+		// 非空但损坏的路由白名单 JSON 必须 fail-closed（拒绝），防止退化为全放行。
+		return false
+	}
+	if len(arr) == 0 {
+		return true
+	}
+	target := strings.ToLower(strings.TrimSpace(modelName))
+	for _, s := range arr {
+		if strings.ToLower(strings.TrimSpace(s)) == target {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *pipeline) checkAllowedRouteModel(w http.ResponseWriter, ak *domain.ProxyAccessKey, modelName string, anthropicErr bool) bool {
+	if p.isAllowedRouteModel(ak, modelName) {
 		return true
 	}
 	msg := fmt.Sprintf("API key is not permitted to access model %q.", modelName)

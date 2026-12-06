@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
 
@@ -25,6 +24,7 @@ type authHarness struct {
 	Server    *httptest.Server
 	LocalAuth *crypto.LocalAuthSettings
 	JWT       *crypto.JWTService
+	Captcha   *crypto.CaptchaService
 }
 
 func newAuthHarness(t *testing.T) *authHarness {
@@ -49,11 +49,12 @@ func newAuthHarness(t *testing.T) *authHarness {
 	if err != nil {
 		t.Fatal(err)
 	}
+	captchaSvc := crypto.NewCaptchaService()
 	ap := &auth.Plugin{
 		Auth:    localAuth,
 		JWT:     jwtSvc,
 		Limiter: crypto.NewLoginRateLimitService(),
-		Captcha: crypto.NewCaptchaService(),
+		Captcha: captchaSvc,
 		Reader:  backend.Reader(),
 	}
 	k := kernel.New(kernel.Options{Logger: logging.Discard(), Guard: auth.JWTGuard(jwtSvc, kernel.ApiAuthWhitelist())})
@@ -69,14 +70,12 @@ func newAuthHarness(t *testing.T) *authHarness {
 	}
 	ts := httptest.NewServer((&web.Server{Kernel: k, WWWRoot: t.TempDir()}).Handler())
 	t.Cleanup(ts.Close)
-	return &authHarness{Kernel: k, Server: ts, LocalAuth: localAuth, JWT: jwtSvc}
+	return &authHarness{Kernel: k, Server: ts, LocalAuth: localAuth, JWT: jwtSvc, Captcha: captchaSvc}
 }
 
-var reParityCaptchaText = regexp.MustCompile(`<text[^>]*>([^<]+)</text>`)
-
-func fetchAndSolveCaptcha(t *testing.T, c *http.Client, baseURL string) (string, string) {
+func fetchAndSolveCaptcha(t *testing.T, h *authHarness, c *http.Client) (string, string) {
 	t.Helper()
-	code, body := DoJSON(t, c, "GET", baseURL+"/api/auth/captcha", nil, nil)
+	code, body := DoJSON(t, c, "GET", h.Server.URL+"/api/auth/captcha", nil, nil)
 	if code != 200 {
 		t.Fatalf("GET /api/auth/captcha = %d %s", code, body)
 	}
@@ -87,19 +86,19 @@ func fetchAndSolveCaptcha(t *testing.T, c *http.Client, baseURL string) (string,
 		} `json:"data"`
 	}
 	unmarshalMust(t, body, &resp)
-	b64 := strings.TrimPrefix(resp.Data.ImageDataURL, "data:image/svg+xml;base64,")
-	svg, err := base64.StdEncoding.DecodeString(b64)
-	if err != nil {
-		t.Fatalf("decode captcha svg: %v", err)
+	if !strings.HasPrefix(resp.Data.ImageDataURL, "data:image/png;base64,") {
+		t.Fatalf("expected PNG captcha data URL, got %q", resp.Data.ImageDataURL[:min(40, len(resp.Data.ImageDataURL))])
 	}
-	var ans strings.Builder
-	for _, m := range reParityCaptchaText.FindAllStringSubmatch(string(svg), -1) {
-		ans.WriteString(m[1])
+	b64 := strings.TrimPrefix(resp.Data.ImageDataURL, "data:image/png;base64,")
+	rawPNG, err := base64.StdEncoding.DecodeString(b64)
+	if err != nil || len(rawPNG) < 8 || string(rawPNG[:4]) != "\x89PNG" {
+		t.Fatalf("invalid PNG captcha bytes: err=%v len=%d", err, len(rawPNG))
 	}
-	if ans.Len() != 4 {
-		t.Fatalf("unexpected captcha svg text: %s", string(svg))
+	ans := h.Captcha.PeekCodeForTest(resp.Data.CaptchaID)
+	if len(ans) != 4 {
+		t.Fatalf("unexpected captcha code: %q", ans)
 	}
-	return resp.Data.CaptchaID, ans.String()
+	return resp.Data.CaptchaID, ans
 }
 func TestAuthLifecycle(t *testing.T) {
 	h := newAuthHarness(t)
@@ -171,18 +170,18 @@ func TestAuthLifecycle(t *testing.T) {
 	if code != 400 || !strings.Contains(string(body), "captcha_required") {
 		t.Fatalf("触发验证码后缺少验证码应 400+captcha_required: %d %s", code, body)
 	}
-	cidBad, _ := fetchAndSolveCaptcha(t, c, h.Server.URL)
+	cidBad, _ := fetchAndSolveCaptcha(t, h, c)
 	code, body = DoJSON(t, c, "POST", h.Server.URL+"/api/auth/login", []byte(`{"password":"secret-6","captchaId":"`+cidBad+`","captchaCode":"0000"}`), nil)
 	if code != 200 || !strings.Contains(string(body), "invalid_captcha") {
 		t.Fatalf("错误验证码应 invalid_captcha: %d %s", code, body)
 	}
-	cid1, ans1 := fetchAndSolveCaptcha(t, c, h.Server.URL)
+	cid1, ans1 := fetchAndSolveCaptcha(t, h, c)
 	code, body = DoJSON(t, c, "POST", h.Server.URL+"/api/auth/login", []byte(`{"password":"nope","captchaId":"`+cid1+`","captchaCode":"`+ans1+`"}`), nil)
 	if code != 200 || !strings.Contains(string(body), "invalid_credentials") {
 		t.Fatalf("错误密码应 200+invalid: %d %s", code, body)
 	}
 	// 正确验证码 + 正确密码登录（且重放测试放在单独请求不触发第 5 次封禁前）
-	cid2, ans2 := fetchAndSolveCaptcha(t, c, h.Server.URL)
+	cid2, ans2 := fetchAndSolveCaptcha(t, h, c)
 	code, body = DoJSON(t, c, "POST", h.Server.URL+"/api/auth/login", []byte(`{"password":"secret-6","captchaId":"`+cid2+`","captchaCode":"`+ans2+`"}`), nil)
 	if code != 200 || !strings.Contains(string(body), `"accessToken"`) {
 		t.Fatalf("登录失败: %d %s", code, body)
@@ -194,7 +193,8 @@ func TestAuthLifecycle(t *testing.T) {
 		t.Fatalf("登录成功后应重置验证码要求: %d %s", code, body)
 	}
 
-	// 4.5) change-password：未认证 401 -> 当前密码错拒绝 -> 正常修改后可用新密码无验证码登录
+	// 4.5) change-password：未认证 401 -> 当前密码错拒绝 -> 正常修改后吊销旧 refreshToken 且可用新密码无验证码登录
+	oldRefreshBeforePwdChange := setupTok.Data.RefreshToken
 	code, _ = DoJSON(t, c, "POST", h.Server.URL+"/api/auth/change-password",
 		[]byte(`{"currentPassword":"secret-6","newPassword":"newpass-8","confirmPassword":"newpass-8"}`), nil)
 	if code != http.StatusUnauthorized {
@@ -213,6 +213,12 @@ func TestAuthLifecycle(t *testing.T) {
 		t.Fatalf("修改密码失败: %d %s", code, body)
 	}
 	unmarshalMust(t, body, &setupTok)
+	// 改密前的旧 refreshToken 必须已被全量吊销
+	code, body = DoJSON(t, c, "POST", h.Server.URL+"/api/auth/refresh",
+		[]byte(`{"refreshToken":"`+oldRefreshBeforePwdChange+`"}`), nil)
+	if code != 200 || !strings.Contains(string(body), "invalid_refresh_token") {
+		t.Fatalf("修改密码后旧 refreshToken 应全部失效: %d %s", code, body)
+	}
 	// 用新密码初次登录无需验证码
 	code, body = DoJSON(t, c, "POST", h.Server.URL+"/api/auth/login", []byte(`{"password":"newpass-8"}`), nil)
 	if code != 200 || !strings.Contains(string(body), `"accessToken"`) {
@@ -275,12 +281,11 @@ func TestAuthLifecycle(t *testing.T) {
 func TestAuthMD5TransparentUpgrade(t *testing.T) {
 	h := newAuthHarness(t)
 	c := h.Server.Client()
-	// 直接注入旧 MD5 哈希
+	// 直接注入旧 MD5 哈希（初次登录免验证码）
 	if err := h.LocalAuth.SavePasswordHash("a69d4ab8c9a2c32d3732eba8c96a8d30"); err != nil { // "old-pass" 的 MD5
 		t.Fatal(err)
 	}
-	cid, ans := fetchAndSolveCaptcha(t, c, h.Server.URL)
-	code, body := DoJSON(t, c, "POST", h.Server.URL+"/api/auth/login", []byte(`{"password":"old-pass","captchaId":"`+cid+`","captchaCode":"`+ans+`"}`), nil)
+	code, body := DoJSON(t, c, "POST", h.Server.URL+"/api/auth/login", []byte(`{"password":"old-pass"}`), nil)
 	if code != 200 || !strings.Contains(string(body), `"accessToken"`) {
 		t.Fatalf("MD5 旧密码登录失败: %d %s", code, body)
 	}
@@ -299,7 +304,7 @@ func TestAuthRateLimitLockout(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := 0; i < 5; i++ {
-		cid, ans := fetchAndSolveCaptcha(t, c, h.Server.URL)
+		cid, ans := fetchAndSolveCaptcha(t, h, c)
 		code, body := DoJSON(t, c, "POST", h.Server.URL+"/api/auth/login", []byte(`{"password":"bad","captchaId":"`+cid+`","captchaCode":"`+ans+`"}`), nil)
 		if code != 200 || !strings.Contains(string(body), "invalid_credentials") {
 			t.Fatalf("第 %d 次应 invalid_credentials: %d %s", i+1, code, body)

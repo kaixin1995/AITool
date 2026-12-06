@@ -1120,12 +1120,33 @@ func buildBuckets(start, end time.Time, bucketType string) []bucketRange {
 		}
 	}
 
-	var out []bucketRange
-	cursor := alignStart(start)
-	if cursor.Before(start) {
-		cursor = start
+	// 在循环分配前先按 maxBuckets 从 end 反向钳制起点，防止超大自定义跨度 + hour 粒度触发 OOM。
+	clampedStart := start
+	switch bucketType {
+	case "hour":
+		if minStart := end.Add(-time.Duration(maxBuckets) * time.Hour); clampedStart.Before(minStart) {
+			clampedStart = minStart
+		}
+	case "week":
+		if minStart := end.AddDate(0, 0, -7*maxBuckets); clampedStart.Before(minStart) {
+			clampedStart = minStart
+		}
+	case "month":
+		if minStart := end.AddDate(0, -maxBuckets, 0); clampedStart.Before(minStart) {
+			clampedStart = minStart
+		}
+	default:
+		if minStart := end.AddDate(0, 0, -maxBuckets); clampedStart.Before(minStart) {
+			clampedStart = minStart
+		}
 	}
-	for cursor.Before(end) {
+
+	var out []bucketRange
+	cursor := alignStart(clampedStart)
+	if cursor.Before(clampedStart) {
+		cursor = clampedStart
+	}
+	for cursor.Before(end) && len(out) < maxBuckets+2 {
 		next := addBucket(cursor)
 		out = append(out, bucketRange{Start: cursor, End: next, Label: formatLabel(cursor, next)})
 		cursor = next

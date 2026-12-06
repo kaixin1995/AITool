@@ -51,7 +51,12 @@ func (tr *toolRuntime) httpClient() *http.Client {
 	if tr.d.HTTPClient != nil {
 		return tr.d.HTTPClient
 	}
-	return &http.Client{Timeout: 60 * time.Second}
+	return &http.Client{
+		Timeout: 60 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 }
 
 func (tr *toolRuntime) authenticateAccessKey(ctx context.Context, r *http.Request) (*domain.ProxyAccessKey, string) {
@@ -407,8 +412,14 @@ func (tr *toolRuntime) handleMCPRpc(w http.ResponseWriter, r *http.Request) {
 				errRPC(-32000, msg)
 				return
 			}
+			var parsed map[string]any
+			if json.Unmarshal(raw, &parsed) != nil || parsed == nil {
+				errRPC(-32000, "上游搜索返回非 JSON 响应，已拒绝透传。")
+				return
+			}
+			safeJSON, _ := json.Marshal(parsed)
 			okRPC(map[string]any{
-				"content": []map[string]any{{"type": "text", "text": string(raw)}},
+				"content": []map[string]any{{"type": "text", "text": string(safeJSON)}},
 			})
 			return
 		}

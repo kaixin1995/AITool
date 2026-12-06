@@ -106,13 +106,13 @@ func TestTraceStoreCapRedactSummarizeAndAPI(t *testing.T) {
 			t.Fatalf("%s status=%d body=%s", path, w.Code, w.Body.String())
 		}
 		if strings.Contains(path, lastID) {
-			if strings.Contains(w.Body.String(), "[REDACTED]") ||
-				!strings.Contains(w.Body.String(), "Bearer secret") ||
+			if !strings.Contains(w.Body.String(), "[REDACTED]") ||
+				strings.Contains(w.Body.String(), "Bearer secret") ||
 				!strings.Contains(w.Body.String(), "codex_cli_rs") ||
 				!strings.Contains(w.Body.String(), "sess-123") ||
 				!strings.Contains(w.Body.String(), "win-9") ||
 				!strings.Contains(w.Body.String(), "省略") {
-				t.Fatalf("detail failed unredacted headers or summarize: %s", w.Body.String())
+				t.Fatalf("detail failed redacted headers or summarize: %s", w.Body.String())
 			}
 		}
 	}

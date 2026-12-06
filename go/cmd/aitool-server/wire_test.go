@@ -1032,8 +1032,8 @@ func TestDeveloperInvocationsStreamingTraceParity(t *testing.T) {
 			if att.ForwardingMode != "direct" || !strings.Contains(det.Data.ResponseBody, "response.completed") {
 				t.Fatalf("passthrough trace mismatch: mode=%q detail=%q", att.ForwardingMode, det.Data.ResponseBody)
 			}
-			if det.Data.RequestHeaders["Originator"] != "codex_cli_rs" || det.Data.RequestHeaders["Session-Id"] != "sess-parity-99" || det.Data.RequestHeaders["Authorization"] != "Bearer "+rawKey {
-				t.Fatalf("expected unredacted request headers for diagnostics, got %+v", det.Data.RequestHeaders)
+			if det.Data.RequestHeaders["Originator"] != "codex_cli_rs" || det.Data.RequestHeaders["Session-Id"] != "sess-parity-99" || det.Data.RequestHeaders["Authorization"] != "[REDACTED]" {
+				t.Fatalf("expected diagnostic headers preserved and Authorization redacted, got %+v", det.Data.RequestHeaders)
 			}
 		} else if it.RequestPath == "/v1/chat/completions" {
 			if att.ForwardingMode != "bridge" || !strings.Contains(det.Data.ResponseBody, "chat.completion.chunk") || !strings.Contains(att.ResponseBody, "response.completed") {

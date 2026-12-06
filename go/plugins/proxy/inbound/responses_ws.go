@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/coder/websocket"
 
@@ -44,8 +45,11 @@ func (p *ResponsesPlugin) handleResponsesWebSocket(w http.ResponseWriter, r *htt
 		ConnectionSeed:     newUUIDv7String(),
 	}
 
+	const wsIdleReadTimeout = 5 * time.Minute
 	for {
-		msgType, data, rerr := conn.Read(ctx)
+		readCtx, cancelRead := context.WithTimeout(ctx, wsIdleReadTimeout)
+		msgType, data, rerr := conn.Read(readCtx)
+		cancelRead()
 		if rerr != nil {
 			_ = conn.Close(websocket.StatusNormalClosure, "Session closed")
 			return
@@ -145,7 +149,11 @@ func (p *ResponsesPlugin) handleResponsesWebSocket(w http.ResponseWriter, r *htt
 			_ = writeWSErrorFrame(ctx, conn, http.StatusBadRequest, "请求体缺少 model 字段，请指定要调用的模型名称")
 			continue
 		}
-		if !pipe.checkAllowedRouteModel(w, ak, modelName, false) {
+		if len(normalizedReq) > maxInboundBodyBytes {
+			_ = writeWSErrorFrame(ctx, conn, http.StatusRequestEntityTooLarge, "Cumulative WebSocket request transcript exceeds maximum allowed size.")
+			continue
+		}
+		if !pipe.isAllowedRouteModel(ak, modelName) {
 			_ = writeWSErrorFrame(ctx, conn, http.StatusForbidden, "Model not allowed for this API key.")
 			continue
 		}

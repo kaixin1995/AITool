@@ -55,3 +55,45 @@ export interface ClearUsageLogsPayload {
 export async function clearUsageLogs(clearAll: boolean, payload: ClearUsageLogsPayload = {}): Promise<{ deletedCount: number }> {
   return httpPost<{ deletedCount: number }>(`/api/admin/system/clear-usage-logs?clearAll=${clearAll}`, payload)
 }
+
+export type TlsMode = 'http' | 'http_and_https' | 'force_https'
+
+export interface TlsSettings {
+  mode: TlsMode
+  domains: string
+  strictDomain: boolean
+  httpsPort: number
+  certFile: string
+  keyFile: string
+}
+
+export interface TlsCertInfo {
+  loaded: boolean
+  subject?: string
+  issuer?: string
+  dnsNames?: string[]
+  notBefore?: string
+  notAfter?: string
+  daysRemaining: number
+  loadedAt?: string
+  lastError?: string
+}
+
+export interface TlsStatus {
+  settings: TlsSettings
+  httpsListening: boolean
+  httpsAddr?: string
+  cert: TlsCertInfo
+}
+
+export async function getTlsStatus(): Promise<TlsStatus> {
+  return httpGet<TlsStatus>('/api/admin/system/tls')
+}
+
+export async function updateTlsSettings(payload: TlsSettings): Promise<TlsStatus> {
+  return httpPut<TlsStatus>('/api/admin/system/tls', payload)
+}
+
+export async function reloadTlsCert(): Promise<TlsStatus> {
+  return httpPost<TlsStatus>('/api/admin/system/tls/reload-cert', {})
+}

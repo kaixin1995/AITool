@@ -25,8 +25,8 @@
 
 ### 2.1 版本号与编译时间管理
 
-- 默认版本号定义于 [go/internal/config/version.go](../go/internal/config/version.go)（当前为纯语义版本号如 `2.0.3`，**不附加 `-<gitSHA>` 后缀**）。
-- 后续升版只需修改 `version.go` 中的 `Version`（或在调用 `.\build-go.ps1 -Version 2.0.4` 时传入），构建脚本会自动通过 `-ldflags` 注入 `Version` 与真实 UTC ISO-8601 `BuildTime`，供 `/api/auth/status` 返回并展示在管理后台左下角。
+- 默认版本号定义于 [go/internal/config/version.go](../go/internal/config/version.go)（当前为纯语义版本号如 `2.0.4`，**不附加 `-<gitSHA>` 后缀**）。
+- 后续升版只需修改 `version.go` 中的 `Version`（或在调用 `.\build-go.ps1 -Version 2.0.5` 时传入），构建脚本会自动通过 `-ldflags` 注入 `Version` 与真实 UTC ISO-8601 `BuildTime`，供 `/api/auth/status` 返回并展示在管理后台左下角。
 - 未注入 `BuildTime`（如直接 `go run`）时自动回退为可执行文件修改时间或当前 UTC 时间，避免页面显示 `Build dev`。
 
 ---
@@ -96,3 +96,20 @@
   go tool pprof -http=:0 http://127.0.0.1:6060/debug/pprof/goroutine
   ```
 - 若发现长连接闲置后 RSS 未迅速归还 OS，检查 `appsettings.json` 中 `NativeMemory.FreeOSMemoryIdleSeconds`（默认 `120` 秒）及环境变量 `GOMEMLIMIT`（推荐容器/VPS 设 `96MiB`）。
+
+---
+
+## 6. 公网部署：内置原生 HTTPS / 域名绑定与证书自动热重载（无需 Nginx）
+
+- 本地开发或内网部署默认保持 **仅 HTTP** 模式（配置文件为数据库同目录下的 `server-tls.json`，权限 `0600`）。
+- 公网直接部署时，可在管理后台 **系统设置 → 域名与 HTTPS 证书** 配置：
+  - **访问协议模式**：`仅 HTTP` / `同时启用 HTTP 与 HTTPS`（推荐先用此档验证证书）/ `强制 HTTPS`（HTTP 请求按 `GET→301`、`POST→308` 自动跳转 HTTPS 并下发 HSTS；本机 `127.0.0.1 /health` 豁免）。
+  - **绑定域名与严格域名校验**：填写允许访问的域名（逗号分隔）并勾选「仅允许绑定域名访问」后，直接扫公网 IP 或伪造 Host 的探测请求会直接返回 `421 Misdirected Request`。
+  - **HTTPS 监听端口**：默认 `443`。若以 Linux 非 `root` 用户监听 `443`，只需为二进制赋权一次即可：
+    ```bash
+    sudo setcap 'cap_net_bind_service=+ep' /opt/aitool-go/aitool-server
+    ```
+  - **证书零停机热重载（三重机制）**：
+    1. **自动轮询**：后台每 60 秒自动读取 `certFile` / `keyFile` 内容并计算 SHA-256（跟随 symlink，天然兼容 `certbot` / `acme.sh`），检测到证书更新后通过无锁 `tls.Config.GetCertificate` 原子切换，不中断存量连接；若续期瞬间文件半写入或损坏，自动保留内存旧证书不中断服务。
+    2. **信号秒级重载**：可在续期脚本的 `--deploy-hook` / `--reloadcmd` 中执行 `pkill -HUP aitool-server`（Linux/Unix）即时触发热重载。
+    3. **手动按钮 / API**：点击系统设置中的「立即重载证书」或调用 `POST /api/admin/system/tls/reload-cert`。

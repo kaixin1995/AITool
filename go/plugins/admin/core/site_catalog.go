@@ -86,9 +86,14 @@ func (p *Plugin) catalog() *siteCatalogStore {
 			limit = defaultCatalogTaskLimit
 		}
 		p.catalogStore = &siteCatalogStore{
-			tasks:  map[string]*FetchAllProgress{},
-			limit:  limit,
-			client: &http.Client{Timeout: defaultCatalogTimeout},
+			tasks: map[string]*FetchAllProgress{},
+			limit: limit,
+			client: &http.Client{
+				Timeout: defaultCatalogTimeout,
+				CheckRedirect: func(*http.Request, []*http.Request) error {
+					return http.ErrUseLastResponse
+				},
+			},
 		}
 	})
 	return p.catalogStore

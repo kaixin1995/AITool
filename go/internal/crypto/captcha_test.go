@@ -1,16 +1,15 @@
 package crypto
 
 import (
+	"bytes"
 	"encoding/base64"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
-	"regexp"
 	"strings"
 	"testing"
 	"time"
 )
-
-var reTextChar = regexp.MustCompile(`<text[^>]*>([^<]+)</text>`)
 
 func TestCaptchaGenerateVerifyAndOneTimeUse(t *testing.T) {
 	now := time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)
@@ -21,22 +20,29 @@ func TestCaptchaGenerateVerifyAndOneTimeUse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ch.ID == "" || !strings.HasPrefix(ch.ImageDataURL, "data:image/svg+xml;base64,") || ch.ExpiresInSeconds != 300 {
+	if ch.ID == "" || !strings.HasPrefix(ch.ImageDataURL, "data:image/png;base64,") || ch.ExpiresInSeconds != 300 {
 		t.Fatalf("unexpected captcha challenge: %+v", ch)
 	}
 
-	b64 := strings.TrimPrefix(ch.ImageDataURL, "data:image/svg+xml;base64,")
-	svgBytes, err := base64.StdEncoding.DecodeString(b64)
+	b64 := strings.TrimPrefix(ch.ImageDataURL, "data:image/png;base64,")
+	pngBytes, err := base64.StdEncoding.DecodeString(b64)
 	if err != nil {
 		t.Fatal(err)
 	}
-	matches := reTextChar.FindAllStringSubmatch(string(svgBytes), -1)
-	if len(matches) != captchaCodeLen {
-		t.Fatalf("expected %d text chars in SVG, got %d: %s", captchaCodeLen, len(matches), string(svgBytes))
+	img, err := png.Decode(bytes.NewReader(pngBytes))
+	if err != nil {
+		t.Fatalf("invalid PNG captcha payload: %v", err)
 	}
-	var code strings.Builder
-	for _, m := range matches {
-		code.WriteString(m[1])
+	if img.Bounds().Dx() != 132 || img.Bounds().Dy() != 44 {
+		t.Fatalf("unexpected captcha image size: %v", img.Bounds())
+	}
+	code := svc.PeekCodeForTest(ch.ID)
+	if len(code) != captchaCodeLen {
+		t.Fatalf("expected %d-char code, got %q", captchaCodeLen, code)
+	}
+	// 光栅 PNG 绝不得包含明文 <text> 或答案明文字符串
+	if bytes.Contains(pngBytes, []byte("<text")) || bytes.Contains(pngBytes, []byte(code)) {
+		t.Fatalf("captcha image payload must not leak plaintext answer")
 	}
 
 	// Wrong attempt must consume and invalidate challenge immediately (no replay).
@@ -44,25 +50,19 @@ func TestCaptchaGenerateVerifyAndOneTimeUse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	code2 := svc.PeekCodeForTest(ch2.ID)
 	if svc.Verify(ch2.ID, "ZZZZ") {
 		t.Fatalf("expected wrong captcha to fail")
 	}
-	// Even re-using wrong challenge ID cannot succeed twice.
-	b64_2 := strings.TrimPrefix(ch2.ImageDataURL, "data:image/svg+xml;base64,")
-	svg2, _ := base64.StdEncoding.DecodeString(b64_2)
-	var code2 strings.Builder
-	for _, m := range reTextChar.FindAllStringSubmatch(string(svg2), -1) {
-		code2.WriteString(m[1])
-	}
-	if svc.Verify(ch2.ID, code2.String()) {
+	if svc.Verify(ch2.ID, code2) {
 		t.Fatalf("captcha should be one-time-use after first failed attempt")
 	}
 
 	// Valid case-insensitive verification works once, then replay is rejected.
-	if !svc.Verify(ch.ID, strings.ToLower(code.String())) {
-		t.Fatalf("expected valid case-insensitive captcha %q to verify", code.String())
+	if !svc.Verify(ch.ID, strings.ToLower(code)) {
+		t.Fatalf("expected valid case-insensitive captcha %q to verify", code)
 	}
-	if svc.Verify(ch.ID, code.String()) {
+	if svc.Verify(ch.ID, code) {
 		t.Fatalf("replay of consumed captcha must be rejected")
 	}
 
@@ -71,32 +71,37 @@ func TestCaptchaGenerateVerifyAndOneTimeUse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	code3 := svc.PeekCodeForTest(ch3.ID)
 	now = now.Add(captchaTTL + time.Second)
-	b64_3 := strings.TrimPrefix(ch3.ImageDataURL, "data:image/svg+xml;base64,")
-	svg3, _ := base64.StdEncoding.DecodeString(b64_3)
-	var code3 strings.Builder
-	for _, m := range reTextChar.FindAllStringSubmatch(string(svg3), -1) {
-		code3.WriteString(m[1])
-	}
-	if svc.Verify(ch3.ID, code3.String()) {
+	if svc.Verify(ch3.ID, code3) {
 		t.Fatalf("expired captcha must fail")
 	}
 }
 
 func TestExtractClientIPLoopbackTrustAndSpoofDefense(t *testing.T) {
-	// Loopback reverse proxy -> trusts X-Forwarded-For / X-Real-IP
+	// 1. Loopback reverse proxy with X-Real-IP -> prefers X-Real-IP over client-spoofed XFF
 	r1 := httptest.NewRequest(http.MethodPost, "/api/auth/login", nil)
 	r1.RemoteAddr = "127.0.0.1:45678"
-	r1.Header.Set("X-Forwarded-For", "203.0.113.10, 10.0.0.1")
-	if got := ExtractClientIP(r1); got != "203.0.113.10" {
-		t.Fatalf("loopback XFF got %q, want 203.0.113.10", got)
+	r1.Header.Set("X-Real-IP", "203.0.113.99")
+	r1.Header.Set("X-Forwarded-For", "1.1.1.1, 203.0.113.99")
+	if got := ExtractClientIP(r1); got != "203.0.113.99" {
+		t.Fatalf("loopback X-Real-IP got %q, want 203.0.113.99", got)
 	}
 
-	// Non-loopback peer -> ignores X-Forwarded-For spoofing!
+	// 2. Loopback reverse proxy with multi-hop XFF (no X-Real-IP) -> takes RIGHTMOST IP (appended by proxy), ignoring spoofed leftmost IP
+	r1b := httptest.NewRequest(http.MethodPost, "/api/auth/login", nil)
+	r1b.RemoteAddr = "127.0.0.1:45678"
+	r1b.Header.Set("X-Forwarded-For", "1.2.3.4, 203.0.113.10")
+	if got := ExtractClientIP(r1b); got != "203.0.113.10" {
+		t.Fatalf("loopback rightmost XFF got %q, want 203.0.113.10", got)
+	}
+
+	// 3. Non-loopback peer -> ignores both X-Real-IP and X-Forwarded-For spoofing!
 	r2 := httptest.NewRequest(http.MethodPost, "/api/auth/login", nil)
 	r2.RemoteAddr = "198.51.100.22:55555"
+	r2.Header.Set("X-Real-IP", "1.2.3.4")
 	r2.Header.Set("X-Forwarded-For", "1.2.3.4")
 	if got := ExtractClientIP(r2); got != "198.51.100.22" {
-		t.Fatalf("non-loopback spoofed XFF got %q, want 198.51.100.22", got)
+		t.Fatalf("non-loopback spoofed headers got %q, want 198.51.100.22", got)
 	}
 }

@@ -30,12 +30,12 @@
 | 方法 | 端点 | 认证 | 说明 |
 |------|------|------|------|
 | GET | `/status` | 匿名（带 Bearer 时识别登录态） | 返回 `{hasPassword, isAuthenticated, captchaRequired, version, buildTime, features}`；`captchaRequired` 按客户端 IP 动态判定 |
-| GET | `/captcha` | 匿名（受 IP 防爆破限流） | 生成 SVG 图形验证码 `{captchaId, imageDataUrl}`（一次性校验，防重放） |
+| GET | `/captcha` | 匿名（受 IP 防爆破限流） | 生成栅格化 PNG 图形验证码 `{captchaId, imageDataUrl}`（一次性校验，不含任何明文 `<text>`，防重放与直接源码解析） |
 | POST | `/login` | 匿名 | 密码登录，签发 access + refresh token。**前两次失败免验证码；同一 IP 连续两次密码错误后 `captchaRequired` 置为 `true` 并持续强制校验验证码直至登录成功**；连续失败 5 次锁定 15 分钟 |
 | POST | `/refresh` | 匿名 | refresh token 换新 access（轮换语义，旧 token 失效） |
 | POST | `/logout` | 匿名 | 登出（吊销 refresh token） |
 | POST | `/setup` | 匿名（仅首次） | 首次设置管理密码（≥6 位） |
-| POST | `/change-password` | **JWT Bearer（须已登录）** | 修改管理密码：请求体 `{currentPassword, newPassword, confirmPassword}`；校验当前密码、新密码 ≥6 位、确认一致且与原密码不同，保存 PBKDF2 哈希并签发新令牌对 |
+| POST | `/change-password` | **JWT Bearer（须已登录）** | 修改管理密码（接入防爆破限流）：请求体 `{currentPassword, newPassword, confirmPassword}`；校验当前密码、新密码 ≥6 位、确认一致且与原密码不同，保存 PBKDF2 哈希，**吊销全部既有 Refresh Token** 后签发新令牌对 |
 
 ## 3. 仪表盘 `api/admin/dashboard`
 
@@ -183,6 +183,9 @@
 | GET | `/settings` | 读取运行时设置 |
 | PUT | `/settings` | 更新（边界钳制 + 缓存失效 + 熔断参数更新 + Codex 总开关联动） |
 | POST | `/clear-usage-logs?clearAll=` | 按来源/时间范围清空（或全部清空） |
+| GET | `/tls` | 读取内置原生 HTTPS / 域名绑定配置、HTTPS 监听状态与当前证书摘要（SAN 域名、到期天数、最近热加载时间） |
+| PUT | `/tls` | 更新并实时生效 HTTPS / 域名绑定配置（落盘 `server-tls.json` 权限 `0600`；校验证书与端口绑定失败自动回滚，不中断当前 HTTP 管理口） |
+| POST | `/tls/reload-cert` | 立即触发一次证书文件热重载（不中断现有连接） |
 
 ## 16. 开发者工具 `api/admin/developer/invocations`（需 DeveloperFeaturesEnabled）
 

@@ -11,6 +11,7 @@ import (
 	"github.com/kaixin1995/AITool/go/internal/kernel"
 	"github.com/kaixin1995/AITool/go/internal/metadata"
 	"github.com/kaixin1995/AITool/go/internal/pricing"
+	"github.com/kaixin1995/AITool/go/internal/tlsconfig"
 	"github.com/kaixin1995/AITool/go/internal/vendorcatalog"
 	"github.com/kaixin1995/AITool/go/pkg/pluginsdk"
 	admincore "github.com/kaixin1995/AITool/go/plugins/admin/core"
@@ -32,8 +33,31 @@ func setupFullOrMinimalStack(
 	metaCache *metadata.Cache,
 	pricingSvc *pricing.Service,
 	vendorSvc *vendorcatalog.Service,
+	localAuth *crypto.LocalAuthSettings,
+	loginLimiter *crypto.LoginRateLimitService,
+	circuits *coreproxy.CircuitStore,
+	limiter *coreproxy.ConcurrencyLimiter,
+	forwarder *coreproxy.Forwarder,
+	telemetry *coreproxy.UsageLogWriter,
+	logsDir, pluginsDir, sqlDir string,
+	logger *slog.Logger,
+) (func(context.Context), error) {
+	return setupFullOrMinimalStackWithTLS(ctx, k, dbFilePath, wwwrootDir, backend, metaCache, pricingSvc, vendorSvc,
+		localAuth, loginLimiter, nil, circuits, limiter, forwarder, telemetry, logsDir, pluginsDir, sqlDir, logger)
+}
+
+func setupFullOrMinimalStackWithTLS(
+	ctx context.Context,
+	k *kernel.Kernel,
+	dbFilePath string,
+	wwwrootDir string,
+	backend *sqlite.Backend,
+	metaCache *metadata.Cache,
+	pricingSvc *pricing.Service,
+	vendorSvc *vendorcatalog.Service,
 	_ *crypto.LocalAuthSettings,
 	_ *crypto.LoginRateLimitService,
+	tlsMgr *tlsconfig.Manager,
 	circuits *coreproxy.CircuitStore,
 	limiter *coreproxy.ConcurrencyLimiter,
 	forwarder *coreproxy.Forwarder,
@@ -52,6 +76,7 @@ func setupFullOrMinimalStack(
 		Pricing:       pricingSvc,
 		VendorCatalog: vendorSvc,
 		CatalogHTTP:   gw.egressAdapter.ResolveCatalogClient,
+		TLS:           tlsMgr,
 	})
 	inDeps := gw.wireCoreInboundDeps(inbound.Deps{
 		Cache: metaCache, Circuits: circuits, Concurrency: limiter, Forwarder: forwarder, Telemetry: telemetry,

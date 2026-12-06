@@ -478,16 +478,30 @@ func unpackBody(plain string, gz []byte) string {
 	return string(raw)
 }
 
-// RedactHeaders 拷贝非空请求头字典并返回原始键值（用于后台 /developer/invocations 完整排障展示，不再屏蔽为 [REDACTED]）。
+// RedactHeaders 拷贝请求头并对敏感鉴权/凭据头脱敏，防止 AccessKey、上游 API Key 或 OAuth Token 泄露。
 func RedactHeaders(headers map[string]string) map[string]string {
 	copied := make(map[string]string, len(headers))
 	for k, v := range headers {
 		if strings.TrimSpace(k) == "" {
 			continue
 		}
+		if isSensitiveHeaderName(k) {
+			copied[k] = "[REDACTED]"
+			continue
+		}
 		copied[k] = v
 	}
 	return copied
+}
+
+func isSensitiveHeaderName(name string) bool {
+	lk := strings.ToLower(strings.TrimSpace(name))
+	switch lk {
+	case "authorization", "proxy-authorization", "x-api-key", "x-goog-api-key",
+		"cookie", "set-cookie", "x-auth-token", "api-key", "x-access-token":
+		return true
+	}
+	return strings.Contains(lk, "secret") || strings.Contains(lk, "token") || strings.Contains(lk, "password") || strings.Contains(lk, "apikey") || strings.Contains(lk, "api-key")
 }
 
 // CapBody 截断超出 128K 的报文并附带完整截断说明（对齐 .NET CapBody）。

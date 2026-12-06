@@ -22,7 +22,9 @@ const (
 	captchaFailureThreshold = 2
 	maxFailedAttempts       = 5
 	lockDuration            = 15 * time.Minute
-	retainAfterUnlock       = time.Hour // 解锁后保留 1 小时供观测，随后清理
+	retainAfterUnlock       = time.Hour       // 解锁后保留 1 小时供观测，随后清理
+	captchaRetainTTL        = 24 * time.Hour  // 持续验证码标记最多保留 24 小时无活动后清理，防内存无限增长
+	maxTrackedIPs           = 10000           // 内存中最多跟踪 IP 数，超出淘汰最旧记录防 OOM
 )
 
 type failureRecord struct {
@@ -88,7 +90,24 @@ func (s *LoginRateLimitService) RecordFailure(ip string) {
 	if count >= maxFailedAttempts {
 		lockedUntil = now.Add(lockDuration)
 	}
+	if !ok && len(s.failures) >= maxTrackedIPs {
+		s.evictOldestLocked()
+	}
 	s.failures[ip] = &failureRecord{count: count, captchaRequired: needCaptcha, lastFailed: now, lockedUntil: lockedUntil}
+}
+
+func (s *LoginRateLimitService) evictOldestLocked() {
+	var oldestIP string
+	var oldestTime time.Time
+	for ip, rec := range s.failures {
+		if oldestIP == "" || rec.lastFailed.Before(oldestTime) {
+			oldestIP = ip
+			oldestTime = rec.lastFailed
+		}
+	}
+	if oldestIP != "" {
+		delete(s.failures, oldestIP)
+	}
 }
 
 // RecordSuccess 清除失败记录与验证码强制标记。
@@ -98,17 +117,28 @@ func (s *LoginRateLimitService) RecordSuccess(ip string) {
 	delete(s.failures, ip)
 }
 
-// cleanupIfDue 惰性清理过期记录（持续需要验证码的 IP 保留直到成功登录）。
+// cleanupIfDue 惰性清理过期记录（持续需要验证码的 IP 保留 24 小时无活动后清理，防内存无限膨胀）。
 func (s *LoginRateLimitService) cleanupIfDue() {
 	now := time.Now()
 	for ip, rec := range s.failures {
-		if !rec.captchaRequired && rec.lockedUntil.Before(now) && rec.lastFailed.Before(now.Add(-retainAfterUnlock)) {
+		if rec.lockedUntil.After(now) {
+			continue
+		}
+		if rec.captchaRequired {
+			if rec.lastFailed.Before(now.Add(-captchaRetainTTL)) {
+				delete(s.failures, ip)
+			}
+			continue
+		}
+		if rec.lastFailed.Before(now.Add(-retainAfterUnlock)) {
 			delete(s.failures, ip)
 		}
 	}
 }
 
-// ExtractClientIP 提取真实客户端 IP（剥离端口；仅直连为本地回环反代时才信任 X-Forwarded-For / X-Real-IP）。
+// ExtractClientIP 提取真实客户端 IP（剥离端口；仅直连为本地回环反代时才信任反代头）。
+// 优先信任 Nginx 覆写的 X-Real-IP；回退 X-Forwarded-For 时从右往左取最右侧合法 IP，
+// 防止攻击者在客户端伪造左侧 X-Forwarded-For 绕过限流与验证码。
 func ExtractClientIP(r *http.Request) string {
 	if r == nil {
 		return ""
@@ -123,17 +153,18 @@ func ExtractClientIP(r *http.Request) string {
 	}
 
 	if parsed := net.ParseIP(host); parsed != nil && parsed.IsLoopback() {
-		if xff := r.Header.Get("X-Forwarded-For"); strings.TrimSpace(xff) != "" {
-			for _, part := range strings.Split(xff, ",") {
-				cand := strings.Trim(strings.TrimSpace(part), "[]")
-				if ip := net.ParseIP(cand); ip != nil {
-					return ip.String()
-				}
-			}
-		}
 		if xri := strings.Trim(strings.TrimSpace(r.Header.Get("X-Real-IP")), "[]"); xri != "" {
 			if ip := net.ParseIP(xri); ip != nil {
 				return ip.String()
+			}
+		}
+		if xff := r.Header.Get("X-Forwarded-For"); strings.TrimSpace(xff) != "" {
+			parts := strings.Split(xff, ",")
+			for i := len(parts) - 1; i >= 0; i-- {
+				cand := strings.Trim(strings.TrimSpace(parts[i]), "[]")
+				if ip := net.ParseIP(cand); ip != nil {
+					return ip.String()
+				}
 			}
 		}
 	}

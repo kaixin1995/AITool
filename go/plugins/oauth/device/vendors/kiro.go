@@ -7,9 +7,16 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 )
+
+var reKiroAWSRegion = regexp.MustCompile(`^[a-z]{2}(?:-[a-z]+)+-\d+$`)
+
+func isValidKiroAWSRegion(region string) bool {
+	return len(region) <= 32 && reKiroAWSRegion.MatchString(region)
+}
 
 const (
 	kiroPortal              = "https://app.kiro.dev"
@@ -185,6 +192,9 @@ func (v *KiroVendor) CompleteWithCallback(ctx context.Context, sessionJSON, call
 		if issuer == "" || region == "" {
 			return PollResult{Error: strPtr("Kiro 页面未告知 AWS 登录位置（issuer_url/idc_region 缺失）")}, nil
 		}
+		if !isValidKiroAWSRegion(region) {
+			return PollResult{Error: strPtr("Kiro 回调中的 AWS 区域标识（idc_region）格式非法")}, nil
+		}
 		regResp, err := v.postJSON(ctx, fmt.Sprintf("https://oidc.%s.amazonaws.com/client/register", region), map[string]any{
 			"clientName":   "Kiro IDE",
 			"clientType":   "public",
@@ -273,6 +283,9 @@ func (v *KiroVendor) RefreshToken(ctx context.Context, current TokenSet, extraJS
 	region := tryGetExtraString(extraJSON, "region")
 	if region == "" {
 		region = kiroDefaultRegion
+	}
+	if !isValidKiroAWSRegion(region) {
+		return TokenSet{}, fmt.Errorf("Kiro 账号区域配置非法: %q", region)
 	}
 	clientID := tryGetExtraString(extraJSON, "clientId")
 	if method == "idc" && clientID != "" {
@@ -415,6 +428,9 @@ func (v *KiroVendor) FetchModels(ctx context.Context, token TokenSet, extraJSON 
 	if region == "" {
 		region = kiroDefaultRegion
 	}
+	if !isValidKiroAWSRegion(region) {
+		return nil, fmt.Errorf("Kiro 账号区域配置非法: %q", region)
+	}
 	if strings.TrimSpace(token.AccessToken) == "" {
 		return nil, errors.New("Kiro 模型目录请求缺少 access token")
 	}
@@ -517,6 +533,9 @@ func (v *KiroVendor) QueryQuota(ctx context.Context, token TokenSet, extraJSON *
 	region := tryGetExtraString(extraJSON, "region")
 	if region == "" {
 		region = kiroDefaultRegion
+	}
+	if !isValidKiroAWSRegion(region) {
+		return QuotaResult{Success: false, Error: strPtr(fmt.Sprintf("Kiro 账号区域配置非法: %q", region))}, nil
 	}
 	profileARN := tryGetExtraString(extraJSON, "profileArn")
 	if profileARN == kiroBuilderIDProfileARN {

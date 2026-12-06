@@ -36,7 +36,7 @@ func (a *AdminAPI) enabled(ctx context.Context) bool {
 	}
 	rt, err := a.meta.GetRuntimeSettings(ctx)
 	if err != nil || rt == nil {
-		return true
+		return false
 	}
 	return rt.DeveloperFeaturesEnabled && rt.DeveloperSqlMigrationsEnabled
 }
