@@ -4,7 +4,6 @@ package a2r
 // ChatToResponsesStreamState + BuildResponsesStreamFromAnthropic）。
 
 import (
-	"encoding/json"
 	"sort"
 	"strings"
 )
@@ -259,7 +258,11 @@ func ConvertAnthropicStreamChunkToResponses(eventName, payloadJSON string, state
 
 	process := func() {
 		var root map[string]any
-		if json.Unmarshal([]byte(payloadJSON), &root) != nil || root == nil {
+		if unmarshalJSON([]byte(payloadJSON), &root) != nil || root == nil {
+			state.ConversionFailed = true
+			return
+		}
+		if strings.EqualFold(strings.TrimSpace(eventName), "error") || strings.EqualFold(str(root["type"]), "error") {
 			state.ConversionFailed = true
 			return
 		}

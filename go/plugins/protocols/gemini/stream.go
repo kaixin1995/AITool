@@ -143,7 +143,7 @@ func ConvertGeminiSseChunkToAnthropic(dataPayload, modelName string, state *gemi
 				if isGeminiThoughtSignaturePlaceholder(part) {
 					continue
 				}
-				thinkingText := orDef(str(part["text"]), "")
+				thinkingText := str(part["text"])
 				signature := str(part["thoughtSignature"])
 				// 签名变化时切块。
 				if state.CurrentBlockType != "thinking" ||
@@ -174,7 +174,7 @@ func ConvertGeminiSseChunkToAnthropic(dataPayload, modelName string, state *gemi
 				if isGeminiThoughtSignaturePlaceholder(part) {
 					continue
 				}
-				text := orDef(str(part["text"]), "")
+				text := str(part["text"])
 				if text == "" {
 					continue
 				}
@@ -342,12 +342,12 @@ func ConvertGeminiSseChunkToOpenAi(dataPayload, modelName, responseID string, st
 			if isGeminiThoughtSignaturePlaceholder(part) {
 				continue
 			}
-			reasoningBuilder.WriteString(orDef(str(part["text"]), ""))
+			reasoningBuilder.WriteString(str(part["text"]))
 		} else if _, hasText := part["text"]; hasText {
 			if isGeminiThoughtSignaturePlaceholder(part) {
 				continue
 			}
-			textBuilder.WriteString(orDef(str(part["text"]), ""))
+			textBuilder.WriteString(str(part["text"]))
 		} else if functionCall, isFC := part["functionCall"].(map[string]any); isFC {
 			state.HasToolUse = true
 			id := str(functionCall["id"])

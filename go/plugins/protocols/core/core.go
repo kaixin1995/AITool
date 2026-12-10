@@ -6,13 +6,46 @@
 package core
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"sort"
 	"strings"
 
 	"github.com/kaixin1995/AITool/go/plugins/protocols/codextools"
 )
+
+func unmarshalJSON(data []byte, dst any) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		if err == nil {
+			return errors.New("unexpected trailing JSON token")
+		}
+		return err
+	}
+	return nil
+}
+
+func toFloat64(v any) (float64, bool) {
+	switch t := v.(type) {
+	case json.Number:
+		f, err := t.Float64()
+		return f, err == nil
+	case float64:
+		return t, true
+	case int:
+		return float64(t), true
+	case int64:
+		return float64(t), true
+	}
+	return 0, false
+}
 
 // CodexUnsupportedParameters Codex 目标剔除参数（对齐 .NET 常量顺序）。
 var CodexUnsupportedParameters = []string{
@@ -67,12 +100,21 @@ type TransformRequestInput struct {
 	EnableStreaming         bool
 	OverrideReasoningEffort string
 	TargetBaseURL           string
+	ManagedSource           string
 	CompatibilityRules      []CompatibilityRule
 	IsPassthrough           bool
 	IsCompact               bool
+	CodexResponsesLite      bool
 	GeminiProjectID         string
 	// Converters 桥接函数注册表（G4.2~G4.5 各桥接器注入；nil = 未实现桥 → 原样透传）。
 	Converters *ConverterRegistry
+}
+
+func isAntigravityInput(in *TransformRequestInput) bool {
+	if in == nil {
+		return false
+	}
+	return IsAntigravityTarget(in.TargetBaseURL) || strings.EqualFold(strings.TrimSpace(in.ManagedSource), "Google")
 }
 
 // ConverterRegistry 桥接函数注册表（各协议插件贡献）。
@@ -147,7 +189,7 @@ func PrepareRequestBodyE(in *TransformRequestInput) ([]byte, error) {
 	isCodex := IsCodexTarget(in.TargetBaseURL)
 
 	if strings.EqualFold(in.TargetProtocol, "Gemini") {
-		if IsAntigravityTarget(in.TargetBaseURL) {
+		if isAntigravityInput(in) {
 			if err := rejectUnsupportedAntigravityParams(body); err != nil {
 				return nil, err
 			}
@@ -209,6 +251,9 @@ func PrepareRequestBodyE(in *TransformRequestInput) ([]byte, error) {
 	}
 	if eq(in.TargetProtocol, "Responses") {
 		result = NormalizeResponsesBody(result, isCodex, in.IsCompact)
+		if isCodex && in.CodexResponsesLite {
+			result = EnsureCodexResponsesLiteParallelToolCallsFalse(result)
+		}
 	}
 	if len(in.CompatibilityRules) > 0 {
 		result = ApplyCompatibilityProfile(result, in.CompatibilityRules, in.IsPassthrough)
@@ -218,7 +263,7 @@ func PrepareRequestBodyE(in *TransformRequestInput) ([]byte, error) {
 
 func rejectUnsupportedAntigravityParams(body []byte) error {
 	var root map[string]any
-	if json.Unmarshal(body, &root) != nil || root == nil {
+	if unmarshalJSON(body, &root) != nil || root == nil {
 		return nil
 	}
 	for _, k := range []string{"stop", "stop_sequences", "presence_penalty", "frequency_penalty"} {
@@ -271,12 +316,13 @@ func transformToGeminiE(in *TransformRequestInput) ([]byte, error) {
 	if in.Converters.WrapGeminiUpstream == nil {
 		return inner, nil
 	}
-	result, err := in.Converters.WrapGeminiUpstream(inner, in.TargetModelName, in.GeminiProjectID, IsAntigravityTarget(in.TargetBaseURL))
+	isAntigravity := isAntigravityInput(in)
+	result, err := in.Converters.WrapGeminiUpstream(inner, in.TargetModelName, in.GeminiProjectID, isAntigravity)
 	if err != nil {
 		return nil, err
 	}
 	if len(in.CompatibilityRules) > 0 {
-		result = ApplyCompatibilityProfile(result, in.CompatibilityRules, false)
+		result = applyCompatibilityProfile(result, in.CompatibilityRules, false, isAntigravity)
 	}
 	return result, nil
 }
@@ -295,7 +341,7 @@ func ApplyReasoningEffort(body []byte, overrideEffort, targetProtocol string) []
 // ApplyReasoningEffortE 思考等级覆盖（Anthropic max_tokens <= 1024 返回错误，对齐 .NET）。
 func ApplyReasoningEffortE(body []byte, overrideEffort, targetProtocol string) ([]byte, error) {
 	var root map[string]any
-	if json.Unmarshal(body, &root) != nil {
+	if unmarshalJSON(body, &root) != nil {
 		return body, nil
 	}
 	normalized := strings.ToLower(strings.TrimSpace(overrideEffort))
@@ -319,13 +365,14 @@ func ApplyReasoningEffortE(body []byte, overrideEffort, targetProtocol string) (
 			case "xhigh":
 				anthEffort = "max"
 				budget = 8192
-			case "max":
+			case "max", "ultra":
+				anthEffort = "max"
 				budget = 16384
 			default:
 				anthEffort = "high"
 			}
 			root["output_config"] = map[string]any{"effort": anthEffort}
-			if limit, ok := root["max_tokens"].(float64); ok {
+			if limit, ok := toFloat64(root["max_tokens"]); ok {
 				if limit <= 1024 {
 					return nil, errors.New("Anthropic thinking budget requires max_tokens > 1024")
 				}
@@ -358,7 +405,7 @@ func ApplyReasoningEffortE(body []byte, overrideEffort, targetProtocol string) (
 // 强制 stream=true（compact 时移除 stream）。
 func NormalizeResponsesBody(body []byte, isCodex, isCompact bool) []byte {
 	var root map[string]any
-	if json.Unmarshal(body, &root) != nil {
+	if unmarshalJSON(body, &root) != nil {
 		return body
 	}
 	if _, has := root["store"]; !has {
@@ -382,15 +429,38 @@ func NormalizeResponsesBody(body []byte, isCodex, isCompact bool) []byte {
 	return out
 }
 
+// EnsureCodexResponsesLiteParallelToolCallsFalse 当请求携带 X-OpenAI-Internal-Codex-Responses-Lite 头时，
+// 强制确保请求体顶层 parallel_tool_calls 为 false（满足 Codex Lite 上游强约束）。
+func EnsureCodexResponsesLiteParallelToolCallsFalse(body []byte) []byte {
+	var root map[string]any
+	if unmarshalJSON(body, &root) != nil || root == nil {
+		return body
+	}
+	if v, ok := root["parallel_tool_calls"].(bool); ok && !v {
+		return body
+	}
+	root["parallel_tool_calls"] = false
+	out, err := json.Marshal(root)
+	if err != nil {
+		return body
+	}
+	return out
+}
+
 // ApplyCompatibilityProfile 兼容规则集（strip/rename/default；scope 过滤）。
 func ApplyCompatibilityProfile(body []byte, rules []CompatibilityRule, isPassthrough bool) []byte {
+	return applyCompatibilityProfile(body, rules, isPassthrough, false)
+}
+
+func applyCompatibilityProfile(body []byte, rules []CompatibilityRule, isPassthrough, preserveAntigravityOrder bool) []byte {
 	if len(rules) == 0 {
 		return body
 	}
 	var root map[string]any
-	if json.Unmarshal(body, &root) != nil {
+	if unmarshalJSON(body, &root) != nil || root == nil {
 		return body
 	}
+	changed := false
 	for _, rule := range rules {
 		scope := strings.ToLower(strings.TrimSpace(orEmpty(rule.Scope)))
 		if scope != "" && scope != "all" {
@@ -404,28 +474,93 @@ func ApplyCompatibilityProfile(body []byte, rules []CompatibilityRule, isPassthr
 		case "strip":
 			target := strings.TrimSpace(rule.Target)
 			if target != "" {
-				stripPath(root, target)
+				if stripPath(root, target) {
+					changed = true
+				}
 				if !strings.ContainsAny(target, ".[") {
-					stripPath(root, "messages[]."+target)
+					if stripPath(root, "messages[]."+target) {
+						changed = true
+					}
 				}
 			}
 		case "rename":
-			applyRename(root, rule.From, rule.To)
+			if applyRename(root, rule.From, rule.To) {
+				changed = true
+			}
 		case "default":
-			applyDefault(root, rule.Key, rule.Value)
+			if applyDefault(root, rule.Key, rule.Value) {
+				changed = true
+			}
 		}
 	}
-	out, err := json.Marshal(root)
+	if !changed {
+		return body
+	}
+	var out []byte
+	var err error
+	if preserveAntigravityOrder {
+		out, err = marshalAntigravityEnvelopeOrdered(root)
+	} else {
+		out, err = json.Marshal(root)
+	}
 	if err != nil {
 		return body
 	}
 	return out
 }
 
+func marshalAntigravityEnvelopeOrdered(root map[string]any) ([]byte, error) {
+	orderedKeys := []string{"project", "requestId", "model", "userAgent", "requestType", "request"}
+	emitted := make(map[string]bool, len(orderedKeys))
+	var buf bytes.Buffer
+	buf.WriteByte('{')
+	first := true
+	writeField := func(k string, v any) error {
+		kb, err := json.Marshal(k)
+		if err != nil {
+			return err
+		}
+		vb, err := json.Marshal(v)
+		if err != nil {
+			return err
+		}
+		if !first {
+			buf.WriteByte(',')
+		}
+		first = false
+		buf.Write(kb)
+		buf.WriteByte(':')
+		buf.Write(vb)
+		return nil
+	}
+	for _, k := range orderedKeys {
+		if v, ok := root[k]; ok {
+			if err := writeField(k, v); err != nil {
+				return nil, err
+			}
+			emitted[k] = true
+		}
+	}
+	var extra []string
+	for k := range root {
+		if !emitted[k] {
+			extra = append(extra, k)
+		}
+	}
+	sort.Strings(extra)
+	for _, k := range extra {
+		if err := writeField(k, root[k]); err != nil {
+			return nil, err
+		}
+	}
+	buf.WriteByte('}')
+	return buf.Bytes(), nil
+}
+
 // stripPath 路径剔除（a.b / a[].b / 裸字段=顶层+messages[] 双尝试；对齐 .NET）。
-func stripPath(root map[string]any, path string) {
+func stripPath(root map[string]any, path string) bool {
 	if strings.TrimSpace(path) == "" {
-		return
+		return false
 	}
 	var segments []string
 	for _, part := range strings.Split(path, ".") {
@@ -444,79 +579,88 @@ func stripPath(root map[string]any, path string) {
 		}
 	}
 	if len(segments) == 0 {
-		return
+		return false
 	}
-	stripSegments(root, segments)
+	return stripSegments(root, segments)
 }
 
-func stripSegments(node map[string]any, segments []string) {
+func stripSegments(node map[string]any, segments []string) bool {
 	if len(segments) == 0 {
-		return
+		return false
 	}
 	cur := segments[0]
 	if cur == "[]" {
-		// 对每个数组元素递归剩余段
-		// （数组在上一层处理；此处防御）
-		return
+		return false
 	}
 	if len(segments) == 1 {
-		delete(node, cur)
-		return
+		if _, exists := node[cur]; exists {
+			delete(node, cur)
+			return true
+		}
+		return false
 	}
 	next := segments[1:]
 	if next[0] == "[]" {
 		arr, ok := node[cur].([]any)
 		if !ok {
-			return
+			return false
 		}
 		rest := segments[2:]
 		if len(rest) == 0 {
 			delete(node, cur)
-			return
+			return true
 		}
+		changed := false
 		for _, item := range arr {
 			if obj, ok := item.(map[string]any); ok {
-				stripSegments(obj, rest)
+				if stripSegments(obj, rest) {
+					changed = true
+				}
 			}
 		}
-		return
+		return changed
 	}
 	if child, ok := node[cur].(map[string]any); ok {
-		stripSegments(child, next)
+		return stripSegments(child, next)
 	}
+	return false
 }
 
-func applyRename(root map[string]any, from, to string) {
-	if from == "" || to == "" {
-		return
+func applyRename(root map[string]any, from, to string) bool {
+	if from == "" || to == "" || from == to {
+		return false
 	}
 	if v, ok := root[from]; ok {
 		root[to] = v
 		delete(root, from)
+		return true
 	}
+	return false
 }
 
 // applyDefault 顶层缺省值（按字面推断类型：true/false/数字/字符串）。
-func applyDefault(root map[string]any, key, value string) {
+func applyDefault(root map[string]any, key, value string) bool {
 	if key == "" {
-		return
+		return false
 	}
 	if _, exists := root[key]; exists {
-		return
+		return false
 	}
-	switch strings.ToLower(strings.TrimSpace(value)) {
+	trimmed := strings.TrimSpace(value)
+	switch strings.ToLower(trimmed) {
 	case "true":
 		root[key] = true
 	case "false":
 		root[key] = false
 	default:
 		var num float64
-		if json.Unmarshal([]byte(value), &num) == nil {
-			root[key] = num
+		if json.Unmarshal([]byte(trimmed), &num) == nil {
+			root[key] = json.Number(trimmed)
 		} else {
 			root[key] = value
 		}
 	}
+	return true
 }
 
 // ---- 同协议直通 ----
@@ -525,7 +669,7 @@ func applyDefault(root map[string]any, key, value string) {
 // stream_options.include_usage + 补 messages 兜底。
 func replaceOpenAIModelAndEnsureStreamUsage(body []byte, model string, streaming bool) []byte {
 	var root map[string]any
-	if json.Unmarshal(body, &root) != nil {
+	if unmarshalJSON(body, &root) != nil {
 		return body
 	}
 	root["model"] = model
@@ -546,7 +690,7 @@ func replaceOpenAIModelAndEnsureStreamUsage(body []byte, model string, streaming
 
 func replaceModelName(body []byte, model string) []byte {
 	var root map[string]any
-	if json.Unmarshal(body, &root) != nil {
+	if unmarshalJSON(body, &root) != nil {
 		return body
 	}
 	root["model"] = model

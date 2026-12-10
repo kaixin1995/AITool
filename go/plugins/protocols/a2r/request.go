@@ -5,13 +5,14 @@ package a2r
 
 import (
 	"encoding/json"
+	"log/slog"
 	"strings"
 )
 
 // AnthropicToResponses Anthropic 请求 → Responses 请求（对齐 BuildResponsesRequestFromAnthropic）。
 func AnthropicToResponses(body []byte, model string, streaming bool) ([]byte, error) {
 	var root map[string]any
-	if json.Unmarshal(body, &root) != nil || root == nil {
+	if unmarshalJSON(body, &root) != nil || root == nil {
 		return body, nil
 	}
 	toolNameForwardMap, _ := buildResponsesToolNameMaps(extractAnthropicToolNames(root))
@@ -264,8 +265,10 @@ func AnthropicToResponses(body []byte, model string, streaming bool) ([]byte, er
 		}
 	}
 
-	convertAnthropicToolsToResponses(root, payload, toolNameForwardMap)
-	convertAnthropicToolChoiceToResponses(root, payload, toolNameForwardMap)
+	toolRes := convertAnthropicToolsToResponses(root, payload, toolNameForwardMap)
+	if err := convertAnthropicToolChoiceToResponses(root, payload, toolNameForwardMap, toolRes); err != nil {
+		return nil, err
+	}
 	return marshal(payload, body), nil
 }
 
@@ -347,7 +350,7 @@ func convertDocumentBlock(docSrc map[string]any, docTitle, role string, pendingP
 // ResponsesToAnthropic Responses 请求 → Anthropic 请求（对齐 BuildAnthropicRequestFromResponses）。
 func ResponsesToAnthropic(body []byte, model string, streaming bool) ([]byte, error) {
 	var root map[string]any
-	if json.Unmarshal(body, &root) != nil || root == nil {
+	if unmarshalJSON(body, &root) != nil || root == nil {
 		return body, nil
 	}
 	root, err := applyResponsesAllowedTools(root)
@@ -444,8 +447,11 @@ func ResponsesToAnthropic(body []byte, model string, streaming bool) ([]byte, er
 		case "xhigh":
 			anthEffort = "max"
 			budget = 8192
-		case "max":
+		case "max", "ultra":
+			anthEffort = "max"
 			budget = 16384
+		default:
+			anthEffort = "high"
 		}
 		payload["output_config"] = map[string]any{"effort": anthEffort}
 		thinking := map[string]any{"type": "enabled", "budget_tokens": budget}
@@ -535,7 +541,7 @@ func parseResponsesInputToAnthropicMessages(inputNode any, messages []any, syste
 			}
 			var toolInput any = arguments
 			var parsed any
-			if json.Unmarshal([]byte(arguments), &parsed) == nil {
+			if unmarshalJSON([]byte(arguments), &parsed) == nil {
 				toolInput = parsed
 			}
 			name := ""
@@ -822,12 +828,36 @@ func alignAnthropicToolResults(blocks []any, pendingToolUseIDs []string) []any {
 	return aligned
 }
 
+type anthropicToResponsesToolResult struct {
+	hasSourceTools bool
+	webSearchNames map[string]bool
+	keptNames      map[string]bool
+	filteredNames  map[string]bool
+}
+
+func isAnthropicCustomFunctionToolType(typ string) bool {
+	lt := strings.ToLower(strings.TrimSpace(typ))
+	return lt == "" || lt == "custom" || lt == "function"
+}
+
+func isAnthropicWebSearchToolType(typ string) bool {
+	lt := strings.ToLower(strings.TrimSpace(typ))
+	return lt == "web_search" || strings.HasPrefix(lt, "web_search_")
+}
+
 // convertAnthropicToolsToResponses 对齐 .NET ConvertAnthropicToolsToResponses：
-// function 直转（schema 清洗），web_search 服务端工具做类型级映射。
-func convertAnthropicToolsToResponses(root, payload map[string]any, toolNameForwardMap map[string]string) {
+// function 直转（schema 清洗），web_search 服务端工具做类型级映射，其余 Anthropic 内置服务端工具安全过滤。
+func convertAnthropicToolsToResponses(root, payload map[string]any, toolNameForwardMap map[string]string) anthropicToResponsesToolResult {
+	_, hasSourceTools := root["tools"]
+	res := anthropicToResponsesToolResult{
+		hasSourceTools: hasSourceTools,
+		webSearchNames: map[string]bool{},
+		keptNames:      map[string]bool{},
+		filteredNames:  map[string]bool{},
+	}
 	tools, isArr := root["tools"].([]any)
 	if !isArr {
-		return
+		return res
 	}
 	responsesTools := []any{}
 	for _, tool := range tools {
@@ -838,9 +868,7 @@ func convertAnthropicToolsToResponses(root, payload map[string]any, toolNameForw
 		typ := str(toolObj["type"])
 		name := str(toolObj["name"])
 
-		isWebSearch := typ == "web_search_20250305" || typ == "web_search_20260209" ||
-			(strings.HasPrefix(strings.ToLower(typ), "web_search") && strings.EqualFold(name, "web_search"))
-		if isWebSearch {
+		if isAnthropicWebSearchToolType(typ) {
 			webSearch := map[string]any{"type": "web_search"}
 			if allowedDomains, isArr := toolObj["allowed_domains"].([]any); isArr {
 				webSearch["filters"] = map[string]any{"allowed_domains": allowedDomains}
@@ -848,7 +876,30 @@ func convertAnthropicToolsToResponses(root, payload map[string]any, toolNameForw
 			if userLocation, isObj := toolObj["user_location"].(map[string]any); isObj {
 				webSearch["user_location"] = userLocation
 			}
+			wsKey := name
+			if strings.TrimSpace(wsKey) == "" {
+				wsKey = "web_search"
+			}
+			res.webSearchNames[wsKey] = true
+			slog.Default().Debug("a2r mapped anthropic builtin tool",
+				"direction", "anthropic_to_responses",
+				"source_type", typ,
+				"target_type", "web_search",
+				"tool_name", name,
+			)
 			responsesTools = append(responsesTools, webSearch)
+			continue
+		}
+		if !isAnthropicCustomFunctionToolType(typ) {
+			if strings.TrimSpace(name) != "" {
+				res.filteredNames[name] = true
+			}
+			slog.Default().Debug("a2r filtered unsupported anthropic builtin tool",
+				"direction", "anthropic_to_responses",
+				"tool_type", typ,
+				"tool_name", name,
+				"reason", "unsupported_server_tool",
+			)
 			continue
 		}
 		if strings.TrimSpace(name) == "" {
@@ -858,6 +909,7 @@ func convertAnthropicToolsToResponses(root, payload map[string]any, toolNameForw
 		if sv, isBool := toolObj["strict"].(bool); isBool {
 			strict = sv
 		}
+		res.keptNames[name] = true
 		responsesTools = append(responsesTools, map[string]any{
 			"type":        "function",
 			"name":        mapShortToolName(name, toolNameForwardMap),
@@ -869,27 +921,40 @@ func convertAnthropicToolsToResponses(root, payload map[string]any, toolNameForw
 	if len(responsesTools) > 0 {
 		payload["tools"] = responsesTools
 	}
+	return res
 }
 
 // convertAnthropicToolChoiceToResponses 对齐 .NET ConvertAnthropicToolChoiceToResponses。
-func convertAnthropicToolChoiceToResponses(root, payload map[string]any, toolNameForwardMap map[string]string) {
+// 当客户端显式 tool_choice 强制指定被过滤的不支持内置工具时返回转换错误，以触发多候选路由回退。
+func convertAnthropicToolChoiceToResponses(root, payload map[string]any, toolNameForwardMap map[string]string, toolRes anthropicToResponsesToolResult) error {
 	tc, has := root["tool_choice"]
 	if !has || tc == nil {
-		return
+		return nil
 	}
-	webSearchNames := map[string]bool{}
-	if srcTools, isArr := root["tools"].([]any); isArr {
-		for _, tool := range srcTools {
-			toolObj := mapOf(tool)
-			if toolObj == nil {
-				continue
-			}
-			tt := str(toolObj["type"])
-			tn := str(toolObj["name"])
-			if tn != "" && (tt == "web_search_20250305" || tt == "web_search_20260209") {
-				webSearchNames[tn] = true
+	if tcObj, isObj := tc.(map[string]any); isObj {
+		typ := str(tcObj["type"])
+		if strings.EqualFold(typ, "tool") {
+			rawChoiceName := str(tcObj["name"])
+			choiceName := strings.TrimSpace(rawChoiceName)
+			if choiceName != "" &&
+				!toolRes.webSearchNames[rawChoiceName] && !toolRes.webSearchNames[choiceName] &&
+				(toolRes.filteredNames[rawChoiceName] || toolRes.filteredNames[choiceName]) &&
+				!toolRes.keptNames[rawChoiceName] && !toolRes.keptNames[choiceName] {
+				slog.Default().Debug("a2r rejected tool_choice forcing filtered builtin tool",
+					"direction", "anthropic_to_responses",
+					"tool_name", rawChoiceName,
+				)
+				return convErr("tool_choice forces unsupported Anthropic builtin tool %s", rawChoiceName)
 			}
 		}
+	}
+	if toolRes.hasSourceTools && len(arrOf(payload["tools"])) == 0 {
+		slog.Default().Debug("a2r omitted tool_choice after tool filtering",
+			"direction", "anthropic_to_responses",
+			"reason", "no_remaining_tools",
+			"filtered_count", len(toolRes.filteredNames),
+		)
+		return nil
 	}
 	if tcStr, isStr := tc.(string); isStr {
 		switch tcStr {
@@ -902,26 +967,38 @@ func convertAnthropicToolChoiceToResponses(root, payload map[string]any, toolNam
 		default:
 			payload["tool_choice"] = "auto"
 		}
-		return
+		return nil
 	}
 	tcObj, isObj := tc.(map[string]any)
 	if !isObj {
-		return
+		return nil
 	}
 	typ := str(tcObj["type"])
-	if strings.EqualFold(typ, "tool") && tcObj["name"] != nil {
-		choiceName := str(tcObj["name"])
-		if webSearchNames[choiceName] {
+	if strings.EqualFold(typ, "tool") {
+		rawChoiceName := str(tcObj["name"])
+		choiceName := strings.TrimSpace(rawChoiceName)
+		if choiceName == "" {
+			if len(arrOf(payload["tools"])) > 0 {
+				payload["tool_choice"] = "auto"
+				slog.Default().Debug("a2r downgraded tool_choice with empty name",
+					"direction", "anthropic_to_responses",
+					"fallback_tool_choice", "auto",
+				)
+			} else {
+				slog.Default().Debug("a2r omitted tool_choice with empty name",
+					"direction", "anthropic_to_responses",
+					"reason", "empty_tool_name_without_tools",
+				)
+				return nil
+			}
+		} else if toolRes.webSearchNames[rawChoiceName] || toolRes.webSearchNames[choiceName] {
 			payload["tool_choice"] = map[string]any{"type": "web_search"}
 		} else {
-			nameVal := mapShortToolName(choiceName, toolNameForwardMap)
-			if choiceName == "" {
-				nameVal = choiceName
-			}
+			nameVal := mapShortToolName(rawChoiceName, toolNameForwardMap)
 			payload["tool_choice"] = map[string]any{"type": "function", "name": nameVal}
 		}
 	} else {
-		switch typ {
+		switch strings.ToLower(strings.TrimSpace(typ)) {
 		case "auto":
 			payload["tool_choice"] = "auto"
 		case "any":
@@ -932,9 +1009,10 @@ func convertAnthropicToolChoiceToResponses(root, payload map[string]any, toolNam
 			payload["tool_choice"] = "auto"
 		}
 	}
-	if dptu, isBool := tcObj["disable_parallel_tool_use"].(bool); isBool {
+	if dptu, isBool := tcObj["disable_parallel_tool_use"].(bool); isBool && payload["tool_choice"] != "none" {
 		payload["parallel_tool_calls"] = !dptu
 	}
+	return nil
 }
 
 // ---- R2A 方向辅助 ----
@@ -989,8 +1067,20 @@ func convertResponsesToolsToAnthropic(root, payload map[string]any) error {
 // convertResponsesToolChoiceToAnthropic 对齐 .NET ConvertResponsesToolChoiceToAnthropic：
 // tool_choice / parallel_tool_calls → Anthropic tool_choice + disable_parallel_tool_use。
 func convertResponsesToolChoiceToAnthropic(root, payload map[string]any) {
+	tools, _ := payload["tools"].([]any)
 	tc, hasTC := root["tool_choice"]
 	parallel, hasParallel := root["parallel_tool_calls"]
+	_, hasParallelBool := parallel.(bool)
+	if len(tools) == 0 {
+		if (hasTC && tc != nil) || hasParallelBool {
+			slog.Default().Debug("a2r suppressed tool_choice without tools",
+				"direction", "responses_to_anthropic",
+				"had_tool_choice", hasTC && tc != nil,
+				"had_parallel_tool_calls", hasParallelBool,
+			)
+		}
+		return
+	}
 	if !hasTC && (!hasParallel || parallel == nil) {
 		return
 	}
@@ -1012,10 +1102,20 @@ func convertResponsesToolChoiceToAnthropic(root, payload map[string]any) {
 		}
 	} else if tcObj, isObj := tc.(map[string]any); isObj {
 		typ := str(tcObj["type"])
-		if (typ == "function" || typ == "custom") && tcObj["name"] != nil {
-			claudeTC = map[string]any{
-				"type": "tool",
-				"name": flatToolName(str(tcObj["namespace"]), str(tcObj["name"])),
+		if typ == "function" || typ == "custom" {
+			choiceName := strings.TrimSpace(str(tcObj["name"]))
+			if choiceName == "" {
+				claudeTC = map[string]any{"type": "auto"}
+				slog.Default().Debug("a2r downgraded tool_choice with empty name",
+					"direction", "responses_to_anthropic",
+					"tool_type", typ,
+					"fallback_tool_choice", "auto",
+				)
+			} else {
+				claudeTC = map[string]any{
+					"type": "tool",
+					"name": flatToolName(str(tcObj["namespace"]), str(tcObj["name"])),
+				}
 			}
 		}
 	}

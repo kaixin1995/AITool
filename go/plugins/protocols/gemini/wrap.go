@@ -9,6 +9,7 @@ import (
 	crand "crypto/rand"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 )
@@ -28,7 +29,7 @@ func MapAntigravityModelEnum(modelSlug string) string {
 // WrapGeminiUpstreamBody 内层请求 → 最终上游请求体（{model, project, request} 封套）。
 func WrapGeminiUpstreamBody(body []byte, model, projectID string, isAntigravity bool) ([]byte, error) {
 	var inner map[string]any
-	if json.Unmarshal(body, &inner) != nil || inner == nil {
+	if unmarshalJSON(body, &inner) != nil || inner == nil {
 		return body, nil
 	}
 	return wrapGeminiUpstreamBodyNode(inner, model, projectID, isAntigravity)
@@ -96,6 +97,7 @@ func wrapGeminiUpstreamBodyNode(inner map[string]any, model, projectID string, i
 	}
 
 	// 非 Antigravity 历史上游保持纯封套（.NET 插入序 model → request → project）。
+	stripOrphanGeminiToolConfig(inner, "upstream_wrap", upstreamModel)
 	var sb strings.Builder
 	sb.WriteString(`{"model":`)
 	sb.Write(mustJSON(upstreamModel))
@@ -169,11 +171,19 @@ func applyAntigravityCliWrap(inner map[string]any, model, trajectoryID string, s
 		"used_non_gemini_model":    usedNonGemini,
 	}
 
-	// toolConfig：客户端显式 tool_choice 映射出的配置保留，缺 mode 时补 VALIDATED。
-	if toolConfig, isObj := inner["toolConfig"].(map[string]any); isObj {
-		if functionConfig, fcObj := toolConfig["functionCallingConfig"].(map[string]any); fcObj {
-			if _, has := functionConfig["mode"]; !has {
-				functionConfig["mode"] = "VALIDATED"
+	// toolConfig：无有效 tools 时清理孤儿 toolConfig；否则客户端显式 tool_choice 映射出的配置保留，缺 mode 时补 VALIDATED。
+	if !stripOrphanGeminiToolConfig(inner, "antigravity_wrap", model) {
+		if toolConfig, isObj := inner["toolConfig"].(map[string]any); isObj {
+			if functionConfig, fcObj := toolConfig["functionCallingConfig"].(map[string]any); fcObj {
+				if _, has := functionConfig["mode"]; !has {
+					functionConfig["mode"] = "VALIDATED"
+					slog.Default().Debug("gemini: applied default toolConfig mode",
+						"protocol", "gemini",
+						"stage", "antigravity_wrap",
+						"model", model,
+						"mode", "VALIDATED",
+					)
+				}
 			}
 		}
 	}
@@ -341,5 +351,5 @@ func mustJSON(v any) []byte {
 }
 
 func jsonUnmarshalInto(data []byte, target *map[string]any) error {
-	return json.Unmarshal(data, target)
+	return unmarshalJSON(data, target)
 }

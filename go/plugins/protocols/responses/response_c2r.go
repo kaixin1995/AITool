@@ -13,7 +13,7 @@ import (
 // ConvertChatResponseToResponses Chat 非流式响应 → Responses 格式。
 func ConvertChatResponseToResponses(chatBody []byte, requestBody []byte) ([]byte, error) {
 	var root map[string]any
-	if json.Unmarshal(chatBody, &root) != nil || root == nil {
+	if unmarshalJSON(chatBody, &root) != nil || root == nil {
 		return nil, nil
 	}
 	choices, isArr := root["choices"].([]any)
@@ -288,6 +288,13 @@ func buildResponsesFunctionCall(source map[string]any) map[string]any {
 // int64Of 数值提取。
 func int64Of(v any) (int64, bool) {
 	switch t := v.(type) {
+	case json.Number:
+		if i, err := t.Int64(); err == nil {
+			return i, true
+		}
+		if f, err := t.Float64(); err == nil {
+			return int64(f), true
+		}
 	case float64:
 		return int64(t), true
 	case int:

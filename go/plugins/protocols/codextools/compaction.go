@@ -27,7 +27,7 @@ const (
 // （aitool-compact-v1: 与 magpie1: 双前缀；其他前缀不动）。
 func ExpandLocalCompactions(requestBody []byte) []byte {
 	var root map[string]any
-	if json.Unmarshal(requestBody, &root) != nil {
+	if unmarshalJSON(requestBody, &root) != nil {
 		return requestBody
 	}
 	input, isArr := root["input"].([]any)
@@ -73,10 +73,11 @@ func ExpandLocalCompactions(requestBody []byte) []byte {
 	return out
 }
 
-// ContainsOpaqueCompaction 请求是否携带未展开的压缩项（重试不可复用）。
+// ContainsOpaqueCompaction 请求是否携带未展开的不透明压缩项（重试不可复用）。
+// 本地可展开容器（aitool-compact-v1: / magpie1:）不属于不透明压缩项，豁免判定。
 func ContainsOpaqueCompaction(requestBody []byte) bool {
 	var root map[string]any
-	if json.Unmarshal(requestBody, &root) != nil {
+	if unmarshalJSON(requestBody, &root) != nil {
 		return false
 	}
 	input, isArr := root["input"].([]any)
@@ -90,6 +91,10 @@ func ContainsOpaqueCompaction(requestBody []byte) bool {
 		}
 		itemType := str(item["type"])
 		if itemType == "compaction" || itemType == "compaction_summary" {
+			encrypted := str(item["encrypted_content"])
+			if strings.HasPrefix(encrypted, CompactPrefix) || strings.HasPrefix(encrypted, "magpie1:") {
+				continue
+			}
 			return true
 		}
 	}
@@ -99,7 +104,7 @@ func ContainsOpaqueCompaction(requestBody []byte) bool {
 // HasCompactionTrigger 请求是否携带 compaction_trigger 触发项。
 func HasCompactionTrigger(requestBody []byte) bool {
 	var root map[string]any
-	if json.Unmarshal(requestBody, &root) != nil {
+	if unmarshalJSON(requestBody, &root) != nil {
 		return false
 	}
 	input, isArr := root["input"].([]any)
@@ -119,7 +124,7 @@ func HasCompactionTrigger(requestBody []byte) bool {
 // 剔 compaction_trigger/additional_tools 项、追加摘要指令。
 func PrepareCompactSummaryRequest(requestBody []byte) ([]byte, error) {
 	var root map[string]any
-	if json.Unmarshal(requestBody, &root) != nil || root == nil {
+	if unmarshalJSON(requestBody, &root) != nil || root == nil {
 		return nil, fmt.Errorf("codextools: 摘要请求解析失败")
 	}
 	delete(root, "tools")
@@ -155,7 +160,7 @@ func PreparePlainCompactSummaryRequest(requestBody []byte) ([]byte, error) {
 		return nil, err
 	}
 	var root map[string]any
-	if json.Unmarshal(prepared, &root) != nil {
+	if unmarshalJSON(prepared, &root) != nil {
 		return nil, fmt.Errorf("codextools: 摘要请求二次解析失败")
 	}
 	transcript := compactTranscript(root, CompactTranscriptMaximum, CompactTranscriptPerItem)
@@ -272,7 +277,7 @@ func truncateText(text string, maxLen int) string {
 // BuildLocalCompactResponse 本地兜底压缩响应：转录节选直接作为摘要（无模型参与）。
 func BuildLocalCompactResponse(requestBody []byte) ([]byte, error) {
 	var root map[string]any
-	if json.Unmarshal(requestBody, &root) != nil || root == nil {
+	if unmarshalJSON(requestBody, &root) != nil || root == nil {
 		return nil, fmt.Errorf("codextools: 本地压缩解析失败")
 	}
 	transcript := compactTranscript(root, LocalCompactMaximum, LocalCompactPerItem)
@@ -294,7 +299,7 @@ func BuildLocalCompactResponse(requestBody []byte) ([]byte, error) {
 // CompactResponseAsSse 压缩响应包装为 SSE 事件序列（created/added/done/completed）。
 func CompactResponseAsSse(responseBody []byte) ([]byte, error) {
 	var response map[string]any
-	if json.Unmarshal(responseBody, &response) != nil || response == nil {
+	if unmarshalJSON(responseBody, &response) != nil || response == nil {
 		return nil, fmt.Errorf("codextools: SSE 包装解析失败")
 	}
 	output, _ := response["output"].([]any)
@@ -323,7 +328,7 @@ func CompactResponseAsSse(responseBody []byte) ([]byte, error) {
 // BuildCompactResponse 模型响应 → 压缩容器响应（output 折叠为 compaction 项）。
 func BuildCompactResponse(responseBody []byte) ([]byte, error) {
 	var root map[string]any
-	if json.Unmarshal(responseBody, &root) != nil || root == nil {
+	if unmarshalJSON(responseBody, &root) != nil || root == nil {
 		return nil, nil // .NET null 约定
 	}
 	if str(root["status"]) != "completed" {

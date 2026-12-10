@@ -21,7 +21,7 @@ type pendingChatCall struct {
 // ConvertChatRequestToResponses 将 Chat Completions 请求转换为 Responses API 请求。
 func ConvertChatRequestToResponses(body []byte, model string, streaming bool) ([]byte, error) {
 	var root map[string]any
-	if json.Unmarshal(body, &root) != nil || root == nil {
+	if unmarshalJSON(body, &root) != nil || root == nil {
 		return body, nil
 	}
 
@@ -351,7 +351,7 @@ func ConvertChatRequestToResponses(body []byte, model string, streaming bool) ([
 // ConvertResponsesRequestToChat 将 Responses API 请求转换为 Chat Completions 请求。
 func ConvertResponsesRequestToChat(body []byte, model string, streaming bool, keepReasoning bool) ([]byte, error) {
 	var root map[string]any
-	if json.Unmarshal(body, &root) != nil || root == nil {
+	if unmarshalJSON(body, &root) != nil || root == nil {
 		return body, nil
 	}
 	var err error
@@ -487,7 +487,7 @@ func ConvertResponsesResponseToChat(body []byte, model string, in, cached, out i
 // ConvertResponsesResponseToChatWithTools Responses 非流式响应 -> Chat 格式（支持工具名逆向恢复）。
 func ConvertResponsesResponseToChatWithTools(body []byte, model string, in, cached, out int64, reverseToolNames map[string]string) ([]byte, error) {
 	var root map[string]any
-	if json.Unmarshal(body, &root) != nil || root == nil {
+	if unmarshalJSON(body, &root) != nil || root == nil {
 		return nil, nil
 	}
 	output, isArr := root["output"].([]any)
@@ -694,7 +694,7 @@ func BuildChatReverseToolNames(originalChatRequest []byte) map[string]string {
 		return nil
 	}
 	var root map[string]any
-	if json.Unmarshal(originalChatRequest, &root) != nil || root == nil {
+	if unmarshalJSON(originalChatRequest, &root) != nil || root == nil {
 		return nil
 	}
 	_, reverse := a2r.BuildResponsesToolNameMaps(extractChatToolNames(root))

@@ -90,7 +90,7 @@ func sseEvent(event, data string) string {
 
 func mustJSON(v any) string { b, _ := json.Marshal(v); return string(b) }
 
-func fnum(v any) float64 { f, _ := v.(float64); return f }
+func fnum(v any) float64 { return num(v) }
 
 func (s *ChatToResponsesStreamState) ensureInitMaps() {
 	if s.ToolDefinitions == nil {
@@ -276,7 +276,7 @@ func (s *ChatToResponsesStreamState) ConvertChunk(chunkJSON string) string {
 	}
 
 	var root map[string]any
-	if json.Unmarshal([]byte(trimmed), &root) != nil || root == nil {
+	if unmarshalJSON([]byte(trimmed), &root) != nil || root == nil {
 		s.ConversionFailed = true
 		return ""
 	}
@@ -399,8 +399,8 @@ func (s *ChatToResponsesStreamState) ConvertChunk(chunkJSON string) string {
 			s.closeReasoningIfNeeded(&out)
 			callID := str(tc["id"])
 			idx := s.ToolCallIndex
-			if fIdx, ok := tc["index"].(float64); ok {
-				idx = int(fIdx)
+			if iIdx, ok := intOf(tc["index"]); ok {
+				idx = iIdx
 			}
 			fn := mapOf(tc["function"])
 			fnName, fnArgs := "", ""

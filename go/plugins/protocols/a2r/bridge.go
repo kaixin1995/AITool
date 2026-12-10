@@ -53,7 +53,7 @@ func tryDecodeAnthropicThinkingBridge(value string) (thinking string, signature 
 		return "", nil, false
 	}
 	var node map[string]any
-	if json.Unmarshal(raw, &node) != nil {
+	if unmarshalJSON(raw, &node) != nil {
 		return "", nil, false
 	}
 	t, isStr := node["thinking"].(string)
@@ -86,7 +86,7 @@ func tryDecodeAnthropicRedactedThinking(value string) (map[string]any, bool) {
 		return nil, false
 	}
 	var block map[string]any
-	if json.Unmarshal(raw, &block) != nil {
+	if unmarshalJSON(raw, &block) != nil {
 		return nil, false
 	}
 	if str(block["type"]) != "redacted_thinking" {
@@ -228,12 +228,16 @@ func buildResponsesToolNameMaps(names []string) (forward, reverse map[string]str
 	return forward, reverse
 }
 
-// extractAnthropicToolNames 对齐 .NET ExtractAnthropicToolNames：仅顶层 tools。
+// extractAnthropicToolNames 对齐 .NET ExtractAnthropicToolNames：仅提取顶层可转为 function 的自定义工具名。
 func extractAnthropicToolNames(root map[string]any) []string {
 	var names []string
 	for _, t := range arrOf(root["tools"]) {
 		tool := mapOf(t)
 		if tool == nil {
+			continue
+		}
+		typ := str(tool["type"])
+		if isAnthropicWebSearchToolType(typ) || !isAnthropicCustomFunctionToolType(typ) {
 			continue
 		}
 		if n := str(tool["name"]); n != "" {
@@ -745,6 +749,11 @@ func deepCopyAny(v any) any {
 // numOr 对齐 .NET GetValue<int>() ?? fallback 语义（缺失取 fallback，存在但非数值取 0）。
 func numOr(v any, fallback float64) float64 {
 	switch t := v.(type) {
+	case json.Number:
+		if f, err := t.Float64(); err == nil {
+			return f
+		}
+		return 0
 	case float64:
 		return t
 	case int:

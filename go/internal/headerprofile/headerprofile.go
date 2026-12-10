@@ -20,6 +20,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/kaixin1995/AITool/go/internal/clientversion"
 )
 
 // CatalogFileName 目录文件名。
@@ -380,8 +382,13 @@ func (c *Catalog) loadInternal() ([]Profile, error) {
 		if len(strings.TrimSpace(string(raw))) > 0 {
 			var list []Profile
 			if json.Unmarshal(raw, &list) == nil && len(list) > 0 {
-				// 确保全部内置预设均存在（新版本新增预设时自动补齐，并清理由旧版本下线的预设）。
-				list = ensureBuiltInDefaults(list)
+				// 确保全部内置预设均存在（新版本新增预设时自动补齐，并清理由旧版本下线的预设）；
+				// 若读取的是已存在的运行时文件且发生变更则立即落盘，仅从只读模板加载时不写运行时文件。
+				var changed bool
+				list, changed = ensureBuiltInDefaultsTracked(list)
+				if changed && target == c.catalogPath {
+					_ = c.saveInternal(list)
+				}
 				return list, nil
 			}
 		}
@@ -462,10 +469,27 @@ func fileExists(path string) bool {
 //
 // 注意：补齐会 append（可能重分配底层数组），调用方必须使用返回值。
 func ensureBuiltInDefaults(list []Profile) []Profile {
+	out, _ := ensureBuiltInDefaultsTracked(list)
+	return out
+}
+
+func strPtrEqual(a, b *string) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return *a == *b
+}
+
+func ensureBuiltInDefaultsTracked(list []Profile) ([]Profile, bool) {
+	changed := false
 	// GeminiCLI 接入方式已移除。
 	kept := list[:0]
 	for _, p := range list {
 		if p.IsBuiltIn && strings.EqualFold(p.Key, "GeminiCli") {
+			changed = true
 			continue
 		}
 		kept = append(kept, p)
@@ -474,7 +498,7 @@ func ensureBuiltInDefaults(list []Profile) []Profile {
 
 	defaults, err := DefaultBuiltInProfiles()
 	if err != nil {
-		return list
+		return list, changed
 	}
 	for _, def := range defaults {
 		var existing *Profile
@@ -486,47 +510,83 @@ func ensureBuiltInDefaults(list []Profile) []Profile {
 		}
 		if existing == nil {
 			list = append(list, def)
+			changed = true
 			continue
 		}
 		if !existing.IsBuiltIn {
 			continue
 		}
 		// 同步内置预设的名称、排序与描述。
-		existing.Name = def.Name
-		existing.Description = def.Description
-		existing.SortOrder = def.SortOrder
+		if existing.Name != def.Name {
+			existing.Name = def.Name
+			changed = true
+		}
+		if !strPtrEqual(existing.Description, def.Description) {
+			existing.Description = def.Description
+			changed = true
+		}
+		if existing.SortOrder != def.SortOrder {
+			existing.SortOrder = def.SortOrder
+			changed = true
+		}
 
+		prevHeaders := existing.HeadersJson
 		switch {
 		case strings.EqualFold(existing.Key, KeyAntigravity):
-			// CLI's old release had only a UA. Upgrade only that exact known default;
+			// CLI's old release had only a UA. Upgrade only that exact known default
+			// or an untouched built-in profile whose version lags behind the embedded default;
 			// 通用旧版子串启发式不得覆盖用户编辑过的 CLI 档案。
 			if existing.HeadersJson == nil || strings.TrimSpace(*existing.HeadersJson) == "" ||
-				(existing.UpdatedAt == nil && isLegacyAntigravityCliDefault(*existing.HeadersJson)) {
+				(existing.UpdatedAt == nil && isLegacyAntigravityCliDefault(*existing.HeadersJson)) ||
+				shouldAutoUpgradeUntouchedBuiltIn(existing, def) {
 				existing.HeadersJson = def.HeadersJson
 			}
 		case strings.EqualFold(existing.Key, KeyAntigravityDesktop):
-			// Desktop 同样可由用户编辑；头为空才补默认。
-			if existing.HeadersJson == nil || strings.TrimSpace(*existing.HeadersJson) == "" {
+			// Desktop 同样可由用户编辑；头为空或未手动编辑且版本落后内置默认值时同步最新。
+			if existing.HeadersJson == nil || strings.TrimSpace(*existing.HeadersJson) == "" ||
+				shouldAutoUpgradeUntouchedBuiltIn(existing, def) {
 				existing.HeadersJson = def.HeadersJson
 			}
 		default:
-			// 内置请求头升级且用户未修改过 → 同步最新（各标记为对应预设旧版本的特征值）。
+			// 内置请求头升级且用户未修改过 → 同步最新：
+			// 1) 空头或命中历史旧版本特征标记；
+			// 2) 未被用户手动编辑（UpdatedAt == nil）且当前 UA 版本低于新内置默认值。
 			if existing.HeadersJson == nil || strings.TrimSpace(*existing.HeadersJson) == "" ||
 				containsAny(*existing.HeadersJson,
 					"codex_cli_rs", "opencode/1.15.0", "antigravity/1.10.4", "x-goog-api-client",
-					"claude-cli/2.1.161", "Codex Desktop/0.149.0") {
+					"claude-cli/2.1.161", "Codex Desktop/0.149.0") ||
+				shouldAutoUpgradeUntouchedBuiltIn(existing, def) {
 				existing.HeadersJson = def.HeadersJson
 			}
+		}
+		if !strPtrEqual(prevHeaders, existing.HeadersJson) {
+			changed = true
 		}
 
 		// WorkBuddy 内置预设存量回填：补齐缺失的强制流式、Accept 与 X-Stainless-Timeout，保留用户已编辑的其他头。
 		if strings.EqualFold(existing.Key, KeyWorkBuddy) || strings.EqualFold(existing.Key, KeyWorkBuddyGlobal) {
-			ensureBuiltInHeaderPresent(existing, ForceStreamHeader, "true")
-			ensureBuiltInHeaderPresent(existing, "Accept", "application/json")
-			ensureBuiltInHeaderPresent(existing, "X-Stainless-Timeout", "1200")
+			if ensureBuiltInHeaderPresent(existing, ForceStreamHeader, "true") {
+				changed = true
+			}
+			if ensureBuiltInHeaderPresent(existing, "Accept", "application/json") {
+				changed = true
+			}
+			if ensureBuiltInHeaderPresent(existing, "X-Stainless-Timeout", "1200") {
+				changed = true
+			}
+		}
+		// ClaudeCodeDesktop 内置预设存量回填：补齐缺失的 beta flags，保留用户自定义 token 与显式空值。
+		if strings.EqualFold(existing.Key, KeyClaudeCodeDesktop) {
+			if defMap, merr := def.HeaderMap(); merr == nil {
+				if defBeta := strings.TrimSpace(defMap["Anthropic-Beta"]); defBeta != "" {
+					if ensureBuiltInBetaFlagsPresent(existing, "Anthropic-Beta", strings.Split(defBeta, ",")...) {
+						changed = true
+					}
+				}
+			}
 		}
 	}
-	return list
+	return list, changed
 }
 
 func containsAny(s string, markers ...string) bool {
@@ -547,6 +607,56 @@ func isLegacyAntigravityCliDefault(headersJSON string) bool {
 		return false
 	}
 	return m["User-Agent"] == legacyAntigravityCliUA
+}
+
+// shouldAutoUpgradeUntouchedBuiltIn 判断未手动编辑过的内置档案是否版本落后于最新内嵌默认值。
+// 约束：仅当 IsBuiltIn && UpdatedAt == nil、两端均能从 User-Agent 提取出相同产品前缀的版本号、
+// 且默认版本严格高于现存版本时才返回 true，绝不覆盖用户手动编辑过的档案或自定义 UA。
+func shouldAutoUpgradeUntouchedBuiltIn(existing *Profile, def Profile) bool {
+	if existing == nil || !existing.IsBuiltIn || existing.UpdatedAt != nil {
+		return false
+	}
+	curMap, err := existing.HeaderMap()
+	if err != nil {
+		return false
+	}
+	defMap, err := def.HeaderMap()
+	if err != nil {
+		return false
+	}
+	curUA := findHeaderValueCI(curMap, "User-Agent")
+	defUA := findHeaderValueCI(defMap, "User-Agent")
+	curVer := clientversion.ExtractVersion(curUA)
+	defVer := clientversion.ExtractVersion(defUA)
+	if curVer == "" || defVer == "" {
+		return false
+	}
+	curPrefix := strings.TrimSpace(uaProductPrefix(curUA, curVer))
+	defPrefix := strings.TrimSpace(uaProductPrefix(defUA, defVer))
+	if curPrefix == "" || !strings.EqualFold(curPrefix, defPrefix) {
+		return false
+	}
+	return clientversion.CompareVersions(defVer, curVer) > 0
+}
+
+func findHeaderValueCI(headers map[string]string, name string) string {
+	if v, ok := headers[name]; ok {
+		return v
+	}
+	for k, v := range headers {
+		if strings.EqualFold(k, name) {
+			return v
+		}
+	}
+	return ""
+}
+
+func uaProductPrefix(ua, ver string) string {
+	idx := strings.Index(ua, ver)
+	if idx <= 0 {
+		return ""
+	}
+	return ua[:idx]
 }
 
 // ensureBuiltInHeaderPresent 为内置方案的 HeadersJson 补充缺失的头键值对。
@@ -571,6 +681,95 @@ func ensureBuiltInHeaderPresent(profile *Profile, name, value string) bool {
 		merged[key] = val
 	}
 	merged[name] = value
+	raw, err := marshalIndent(merged)
+	if err != nil {
+		return false
+	}
+	s := string(raw)
+	profile.HeadersJson = &s
+	return true
+}
+
+// ensureBuiltInBetaFlagsPresent 为内置方案的 Anthropic-Beta 增量补全缺失的 beta flags：
+// - 键不存在时按 defaultKey 写入完整默认 flags；
+// - 键已存在但值为空白（用户显式置空）时不改并返回 false；
+// - 键已存在且非空时保留原有顺序与自定义 token，仅追加缺失的 requiredFlags（大小写不敏感去重）。
+func ensureBuiltInBetaFlagsPresent(profile *Profile, defaultKey string, requiredFlags ...string) bool {
+	if profile == nil || strings.TrimSpace(defaultKey) == "" || profile.HeadersJson == nil ||
+		strings.TrimSpace(*profile.HeadersJson) == "" {
+		return false
+	}
+	var cleanFlags []string
+	cleanSeen := make(map[string]struct{}, len(requiredFlags))
+	for _, f := range requiredFlags {
+		tok := strings.TrimSpace(f)
+		if tok == "" {
+			continue
+		}
+		lk := strings.ToLower(tok)
+		if _, dup := cleanSeen[lk]; dup {
+			continue
+		}
+		cleanSeen[lk] = struct{}{}
+		cleanFlags = append(cleanFlags, tok)
+	}
+	if len(cleanFlags) == 0 {
+		return false
+	}
+
+	var headers map[string]string
+	if err := json.Unmarshal([]byte(*profile.HeadersJson), &headers); err != nil || headers == nil {
+		return false
+	}
+	actualKey := ""
+	for key := range headers {
+		if strings.EqualFold(key, defaultKey) {
+			actualKey = key
+			break
+		}
+	}
+	if actualKey == "" {
+		return ensureBuiltInHeaderPresent(profile, defaultKey, strings.Join(cleanFlags, ","))
+	}
+	existingVal := strings.TrimSpace(headers[actualKey])
+	if existingVal == "" {
+		// 用户显式将 Anthropic-Beta 置空时尊重不回填。
+		return false
+	}
+
+	var mergedTokens []string
+	seen := make(map[string]struct{})
+	for _, part := range strings.Split(existingVal, ",") {
+		tok := strings.TrimSpace(part)
+		if tok == "" {
+			continue
+		}
+		lk := strings.ToLower(tok)
+		if _, dup := seen[lk]; dup {
+			continue
+		}
+		seen[lk] = struct{}{}
+		mergedTokens = append(mergedTokens, tok)
+	}
+	added := false
+	for _, flag := range cleanFlags {
+		lk := strings.ToLower(flag)
+		if _, exists := seen[lk]; exists {
+			continue
+		}
+		seen[lk] = struct{}{}
+		mergedTokens = append(mergedTokens, flag)
+		added = true
+	}
+	if !added {
+		return false
+	}
+
+	merged := make(map[string]string, len(headers))
+	for key, val := range headers {
+		merged[key] = val
+	}
+	merged[actualKey] = strings.Join(mergedTokens, ",")
 	raw, err := marshalIndent(merged)
 	if err != nil {
 		return false

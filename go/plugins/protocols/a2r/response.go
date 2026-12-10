@@ -28,7 +28,7 @@ func configureResponsesTools(requestBody []byte) map[string]responsesToolDef {
 		return defs
 	}
 	var root map[string]any
-	if json.Unmarshal(requestBody, &root) != nil {
+	if unmarshalJSON(requestBody, &root) != nil {
 		return defs
 	}
 	for _, entry := range responsesToolsIter(root) {
@@ -83,7 +83,7 @@ func responsesCall(id, callID, name, arguments string, defs map[string]responses
 
 func parseJSONOrEmptyObj(s string) any {
 	var v any
-	if json.Unmarshal([]byte(s), &v) != nil || v == nil {
+	if unmarshalJSON([]byte(s), &v) != nil || v == nil {
 		return map[string]any{}
 	}
 	return v
@@ -93,7 +93,7 @@ func parseJSONOrEmptyObj(s string) any {
 // （对齐 BuildResponsesResponseFromAnthropic；thinking 块带签名桥接载体）。
 func ConvertAnthropicResponseToResponses(body []byte, requestBody []byte, model string) ([]byte, error) {
 	var root map[string]any
-	if json.Unmarshal(body, &root) != nil || root == nil {
+	if unmarshalJSON(body, &root) != nil || root == nil {
 		return nil, errConvFailed
 	}
 	content, isArr := root["content"].([]any)
@@ -211,7 +211,7 @@ func ConvertAnthropicResponseToResponses(body []byte, requestBody []byte, model 
 // （对齐 BuildAnthropicResponseFromResponses；status=failed/cancelled 或 error 对象 → 失败回退）。
 func ConvertResponsesResponseToAnthropic(body []byte, model string, in, cached, out int64, reverseToolNames map[string]string) ([]byte, error) {
 	var root map[string]any
-	if json.Unmarshal(body, &root) != nil || root == nil {
+	if unmarshalJSON(body, &root) != nil || root == nil {
 		return nil, errConvFailed
 	}
 	output, isArr := root["output"].([]any)
@@ -420,6 +420,13 @@ func concatSummaryText(v any) string {
 // int64Of 数值提取（缺失 → false）。
 func int64Of(v any) (int64, bool) {
 	switch t := v.(type) {
+	case json.Number:
+		if i, err := t.Int64(); err == nil {
+			return i, true
+		}
+		if f, err := t.Float64(); err == nil {
+			return int64(f), true
+		}
 	case float64:
 		return int64(t), true
 	case int:

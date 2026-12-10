@@ -114,7 +114,7 @@ func ConvertResponsesSseEventToAnthropic(eventName, payloadJSON string, state *r
 			return
 		}
 		var root map[string]any
-		if json.Unmarshal([]byte(evPayload), &root) != nil || root == nil {
+		if unmarshalJSON([]byte(evPayload), &root) != nil || root == nil {
 			core.ConversionFailed = true
 			return
 		}
@@ -491,6 +491,13 @@ func (state *responsesToAnthropicStreamState) shouldDeferForActiveTool(evName st
 // intOf int 提取（仅接受数值）。
 func intOf(v any) (int, bool) {
 	switch t := v.(type) {
+	case json.Number:
+		if i, err := t.Int64(); err == nil {
+			return int(i), true
+		}
+		if f, err := t.Float64(); err == nil {
+			return int(f), true
+		}
 	case float64:
 		return int(t), true
 	case int:
@@ -759,7 +766,7 @@ func (state *responsesToAnthropicStreamState) processCompleted(
 	}
 	extractQueuedOutputIndex := func(queuedName, queuedPayload string) int {
 		var qRoot map[string]any
-		if json.Unmarshal([]byte(queuedPayload), &qRoot) == nil && qRoot != nil {
+		if unmarshalJSON([]byte(queuedPayload), &qRoot) == nil && qRoot != nil {
 			if v, ok := intOf(qRoot["output_index"]); ok {
 				return v
 			}
@@ -940,7 +947,7 @@ func BuildAnthropicStreamFromResponses(sseBody, modelName string, in, cached, ou
 			return
 		}
 		var node map[string]any
-		if json.Unmarshal([]byte(payload), &node) != nil || node == nil {
+		if unmarshalJSON([]byte(payload), &node) != nil || node == nil {
 			currentEvent = ""
 			return
 		}
@@ -1023,7 +1030,7 @@ func sortInts(keys []int) {
 // Anthropic 非流式响应 JSON → 完整 Anthropic SSE 事件流。
 func rebuildAnthropicSseFromResponse(anthropicBody []byte) string {
 	var root map[string]any
-	if json.Unmarshal(anthropicBody, &root) != nil || root == nil {
+	if unmarshalJSON(anthropicBody, &root) != nil || root == nil {
 		return ""
 	}
 	usage := mapOf(root["usage"])
@@ -1086,7 +1093,7 @@ func rebuildAnthropicSseFromResponse(anthropicBody []byte) string {
 					"type": "content_block_delta", "index": index,
 					"delta": map[string]any{
 						"type":     "thinking_delta",
-						"thinking": orDef(str(block["thinking"]), ""),
+						"thinking": str(block["thinking"]),
 					},
 				})
 			} else if blockType == "tool_use" {
@@ -1107,7 +1114,7 @@ func rebuildAnthropicSseFromResponse(anthropicBody []byte) string {
 				appendSseEvent(&builder, "content_block_delta", map[string]any{
 					"type": "content_block_delta", "index": index,
 					"delta": map[string]any{
-						"type": "text_delta", "text": orDef(str(block["text"]), ""),
+						"type": "text_delta", "text": str(block["text"]),
 					},
 				})
 			}

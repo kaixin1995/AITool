@@ -53,7 +53,7 @@ func sseEvent(event, data string) string {
 
 func mustJSON(v any) string { b, _ := json.Marshal(v); return string(b) }
 
-func fnum(v any) float64 { f, _ := v.(float64); return f }
+func fnum(v any) float64 { return num(v) }
 
 // BuildStreamStart 惰性 message_start（空内容不启动，对齐 .NET 惰性首写）。
 func (s *AnthropicStreamState) BuildStreamStart(modelName string) string {
@@ -133,7 +133,11 @@ func (s *AnthropicStreamState) openBlock(kind string) string {
 func (s *AnthropicStreamState) ConvertChunk(chunkJSON string) string {
 	var out strings.Builder
 	var root map[string]any
-	if json.Unmarshal([]byte(chunkJSON), &root) != nil {
+	if unmarshalJSON([]byte(chunkJSON), &root) != nil || root == nil {
+		s.ConversionFailed = true
+		return ""
+	}
+	if errVal, has := root["error"]; has && errVal != nil {
 		s.ConversionFailed = true
 		return ""
 	}
@@ -219,8 +223,8 @@ func (s *AnthropicStreamState) ConvertChunk(chunkJSON string) string {
 			}
 			fn := obj(tcObj["function"])
 			tIdx := 0
-			if idxF, hasIdx := tcObj["index"].(float64); hasIdx {
-				tIdx = int(idxF)
+			if idxI, hasIdx := intVal(tcObj["index"]); hasIdx {
+				tIdx = idxI
 				if tIdx >= s.toolNext {
 					s.toolNext = tIdx + 1
 				}
@@ -294,7 +298,11 @@ func mapFinish(fr string) string {
 }
 
 // Complete 收尾：关闭开启块 + message_delta(usage) + message_stop（对齐 .NET CompleteAnthropicStream）。
+// 若已失败或从未观测到任何有效内容/终态，绝不伪造正常 end_turn / message_stop。
 func (s *AnthropicStreamState) Complete() string {
+	if s.ConversionFailed || (!s.sawMeaningful && s.StopReason == "") {
+		return ""
+	}
 	var out strings.Builder
 	if !s.started {
 		out.WriteString(s.BuildStreamStart("claude"))

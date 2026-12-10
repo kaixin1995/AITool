@@ -1,8 +1,10 @@
 package workbuddy
 
 import (
+	"encoding/json"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -440,6 +442,14 @@ func jsonValueType(v any) string {
 		return "string"
 	case bool:
 		return "boolean"
+	case json.Number:
+		s := strings.TrimSpace(x.String())
+		if !strings.ContainsAny(s, ".eE") {
+			if _, err := strconv.ParseInt(s, 10, 64); err == nil {
+				return "integer"
+			}
+		}
+		return "number"
 	case float64:
 		if x == float64(int64(x)) {
 			return "integer"

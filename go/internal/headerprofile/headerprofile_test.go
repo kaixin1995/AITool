@@ -80,7 +80,7 @@ func TestFirstRunInitializesDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(hm["User-Agent"], "Codex Desktop/0.153.3") {
+	if !strings.HasPrefix(hm["User-Agent"], "Codex Desktop/0.174.0") {
 		t.Fatalf("CodexCli UA 不符: %q", hm["User-Agent"])
 	}
 	if _, err := c.GetByKey(""); err != nil || c != nil {
@@ -169,6 +169,38 @@ func TestEnsureBuiltInDefaultsRules(t *testing.T) {
 			t.Fatal("用户编辑过的头不得被覆盖")
 		}
 	})
+	t.Run("未编辑的旧内置版本自动升级且不降级新版", func(t *testing.T) {
+		oldCodex := base("CodexCli", `{"User-Agent":"Codex Desktop/0.153.3 (Windows 10.0.19045; x86_64) unknown (Codex Desktop; 26.818.61809)"}`, true, nil)
+		oldDesk := base("AntigravityDesktop", `{"User-Agent":"antigravity/hub/2.34.0 (aidev_client; os_type=windows; arch=amd64; cl=1026637980)"}`, true, nil)
+		oldWB := base("WorkBuddy", `{"User-Agent":"WorkBuddy/5.9.3 WorkBuddy/5.9.3 CLI/2.165.0","X-IDE-Version":"5.9.3"}`, true, nil)
+		list, changed := ensureBuiltInDefaultsTracked([]Profile{oldCodex, oldDesk, oldWB})
+		if !changed {
+			t.Fatal("旧版未编辑内置预设应标记 changed=true")
+		}
+		byKey := map[string]Profile{}
+		for _, item := range list {
+			byKey[item.Key] = item
+		}
+		codexHM, _ := byKey["CodexCli"].HeaderMap()
+		if !strings.HasPrefix(codexHM["User-Agent"], "Codex Desktop/0.174.0") {
+			t.Fatalf("未编辑的旧 CodexCli 应自动升级到 0.174.0，实际: %q", codexHM["User-Agent"])
+		}
+		deskHM, _ := byKey["AntigravityDesktop"].HeaderMap()
+		if !strings.HasPrefix(deskHM["User-Agent"], "antigravity/hub/2.38.0") {
+			t.Fatalf("未编辑的旧 AntigravityDesktop 应自动升级到 2.38.0，实际: %q", deskHM["User-Agent"])
+		}
+		wbHM, _ := byKey["WorkBuddy"].HeaderMap()
+		if !strings.HasPrefix(wbHM["User-Agent"], "WorkBuddy/5.12.3") || wbHM["X-IDE-Version"] != "5.12.3" {
+			t.Fatalf("未编辑的旧 WorkBuddy 应自动升级到 5.12.3，实际: %+v", wbHM)
+		}
+
+		// 若现存版本已高于内嵌默认值（如自动升级到的预发布版），绝不降级。
+		newer := `{"User-Agent":"Codex Desktop/0.176.0-alpha.16 (Windows 10.0.19045; x86_64)"}`
+		newerList := ensureBuiltInDefaults([]Profile{base("CodexCli", newer, true, nil)})
+		if *newerList[0].HeadersJson != newer {
+			t.Fatalf("更高版本的内置档案不得被降级: %q", *newerList[0].HeadersJson)
+		}
+	})
 	t.Run("用户自定义同Key不受影响", func(t *testing.T) {
 		// 对齐 .NET：同 Key 已存在（即便是用户自定义）则不补内置默认，自定义方案原样保留。
 		p := base("codexcli", `{"User-Agent":"mine/1.0"}`, false, nil)
@@ -214,7 +246,7 @@ func TestEnsureBuiltInDefaultsRules(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.HasPrefix(hm["User-Agent"], "antigravity/cli/1.5.14") {
+		if !strings.HasPrefix(hm["User-Agent"], "antigravity/cli/1.5.16") {
 			t.Fatalf("旧版单 UA 应升级: %q", hm["User-Agent"])
 		}
 		// 已编辑过（UpdatedAt 非空）的旧 UA 不升级。
@@ -406,5 +438,119 @@ func TestEmbeddedDefaultsParse(t *testing.T) {
 		if _, err := d.HeaderMap(); err != nil {
 			t.Fatalf("%s HeadersJson 非法: %v", d.Key, err)
 		}
+	}
+}
+
+func TestEnsureBuiltInDefaultsClaudeCodeDesktopBackfill(t *testing.T) {
+	wantFlags := []string{
+		"claude-code-20250219",
+		"context-1m-2025-08-07",
+		"interleaved-thinking-2025-05-14",
+		"thinking-token-count-2026-05-13",
+		"context-management-2025-06-27",
+		"prompt-caching-scope-2026-01-05",
+		"mid-conversation-system-2026-04-07",
+		"advanced-tool-use-2025-11-20",
+		"tool-search-tool-2025-10-19",
+		"effort-2025-11-24",
+	}
+
+	t.Run("defaults.json ClaudeCodeDesktop 包含全部目标 beta flags", func(t *testing.T) {
+		defaults, err := DefaultBuiltInProfiles()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var desktop *Profile
+		for i := range defaults {
+			if defaults[i].Key == KeyClaudeCodeDesktop {
+				desktop = &defaults[i]
+				break
+			}
+		}
+		if desktop == nil {
+			t.Fatal("missing ClaudeCodeDesktop default")
+		}
+		hm, err := desktop.HeaderMap()
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := hm["Anthropic-Beta"]
+		if got != strings.Join(wantFlags, ",") {
+			t.Fatalf("ClaudeCodeDesktop Anthropic-Beta = %q, want %q", got, strings.Join(wantFlags, ","))
+		}
+	})
+
+	cases := []struct {
+		name         string
+		headersJSON  string
+		updatedAt    *time.Time
+		wantContains []string
+		wantExact    string
+		wantAbsent   bool
+	}{
+		{
+			name:         "旧4flag配置(UpdatedAt非空)自动补全并保留自定义token与UA",
+			headersJSON:  `{"User-Agent":"custom-desktop/1.0","Anthropic-Beta":"claude-code-20250219,custom-beta,tool-search-tool-2025-10-19"}`,
+			updatedAt:    timePtr(time.Now()),
+			wantContains: append(append([]string{}, wantFlags...), "custom-beta"),
+		},
+		{
+			name:         "缺少Anthropic-Beta键时自动补全",
+			headersJSON:  `{"User-Agent":"claude-cli/2.1.326 (external, local-agent, agent-sdk/0.3.326)"}`,
+			updatedAt:    timePtr(time.Now()),
+			wantContains: wantFlags,
+		},
+		{
+			name:        "显式置空Anthropic-Beta时不覆盖",
+			headersJSON: `{"User-Agent":"custom-desktop/1.0","Anthropic-Beta":""}`,
+			updatedAt:   timePtr(time.Now()),
+			wantExact:   "",
+			wantAbsent:  false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := Profile{
+				Id:          newGUID(),
+				Key:         KeyClaudeCodeDesktop,
+				Name:        "Claude Code Desktop",
+				HeadersJson: strPtr(tc.headersJSON),
+				IsBuiltIn:   true,
+				IsEnabled:   true,
+				SortOrder:   2,
+				UpdatedAt:   tc.updatedAt,
+			}
+			list := ensureBuiltInDefaults([]Profile{p})
+			var got *Profile
+			for i := range list {
+				if list[i].Key == KeyClaudeCodeDesktop {
+					got = &list[i]
+					break
+				}
+			}
+			if got == nil {
+				t.Fatal("ClaudeCodeDesktop missing after ensureBuiltInDefaults")
+			}
+			hm, err := got.HeaderMap()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.wantExact == "" && len(tc.wantContains) == 0 {
+				if v, ok := hm["Anthropic-Beta"]; !ok || v != "" {
+					t.Fatalf("expected explicit empty Anthropic-Beta preserved, got ok=%v val=%q", ok, v)
+				}
+				return
+			}
+			beta := hm["Anthropic-Beta"]
+			for _, f := range tc.wantContains {
+				if !strings.Contains(beta, f) {
+					t.Fatalf("missing flag %q in %q", f, beta)
+				}
+			}
+			if strings.Contains(tc.headersJSON, "custom-desktop/1.0") && hm["User-Agent"] != "custom-desktop/1.0" {
+				t.Fatalf("custom User-Agent overwritten: %q", hm["User-Agent"])
+			}
+		})
 	}
 }

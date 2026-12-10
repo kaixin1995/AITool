@@ -1,17 +1,48 @@
 package responses
 
 import (
+	"bytes"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"io"
 	"strings"
 	"time"
 )
+
+func unmarshalJSON(data []byte, dst any) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		if err == nil {
+			return errors.New("unexpected trailing JSON token")
+		}
+		return err
+	}
+	return nil
+}
 
 func arrOf(v any) []any          { a, _ := v.([]any); return a }
 func arr(v any) []any            { return arrOf(v) }
 func mapOf(v any) map[string]any { m, _ := v.(map[string]any); return m }
 func str(v any) string           { s, _ := v.(string); return s }
-func num(v any) float64          { f, _ := v.(float64); return f }
+func num(v any) float64 {
+	switch t := v.(type) {
+	case json.Number:
+		f, _ := t.Float64()
+		return f
+	case float64:
+		return t
+	case int:
+		return float64(t)
+	case int64:
+		return float64(t)
+	}
+	return 0
+}
 
 func orDef(v, d string) string {
 	if strings.TrimSpace(v) == "" {

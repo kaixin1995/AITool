@@ -76,11 +76,12 @@ func EvaluatePlaceholders(template, modelName, projectID string) string {
 	})
 }
 
-// NewGuidD .NET Guid.ToString("D") 小写连字符形态（v4 随机）。
+// NewGuidD .NET Guid.ToString("D") 小写连字符形态（RFC 4122 v4 随机）。
+// 注意第 3 段按小端序先输出 b[7] 再输出 b[6]，故版本号 4 必须写入 b[7] 高四位。
 func NewGuidD() string {
 	var b [16]byte
 	_, _ = rand.Read(b[:])
-	b[6] = (b[6] & 0x0f) | 0x40
+	b[7] = (b[7] & 0x0f) | 0x40
 	b[8] = (b[8] & 0x3f) | 0x80
 	const hexd = "0123456789abcdef"
 	out := make([]byte, 0, 36)

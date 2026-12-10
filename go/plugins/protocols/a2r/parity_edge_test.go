@@ -43,4 +43,23 @@ func TestResponsesToAnthropicEffortNormalizationAndNone(t *testing.T) {
 	if _, has := mX["top_p"]; has {
 		t.Fatalf("expected top_p stripped when thinking enabled: %s", xhighOut)
 	}
+
+	// 3. reasoning.effort="ultra" maps to output_config.effort="max" and budget_tokens=16384 (never raw "ultra").
+	ultraReq := `{"model":"claude","input":"deepest","max_output_tokens":32768,"reasoning":{"effort":"ultra"}}`
+	ultraOut, err := ResponsesToAnthropic([]byte(ultraReq), "claude", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mU map[string]any
+	if err := json.Unmarshal(ultraOut, &mU); err != nil {
+		t.Fatal(err)
+	}
+	ocU, _ := mU["output_config"].(map[string]any)
+	thU, _ := mU["thinking"].(map[string]any)
+	if ocU == nil || ocU["effort"] != "max" {
+		t.Fatalf("expected ultra mapped to output_config.effort=max, got %+v", mU["output_config"])
+	}
+	if thU == nil || int(thU["budget_tokens"].(float64)) != 16384 {
+		t.Fatalf("expected ultra mapped to budget_tokens=16384, got %+v", mU["thinking"])
+	}
 }

@@ -36,13 +36,31 @@ func IsPortableIDChar(ch rune) bool {
 		(ch >= '0' && ch <= '9') || ch == '_' || ch == '-'
 }
 
-// NormalizeCodexInputAndRequest Codex /responses 请求归一（对齐 .NET 全链）。
+// NormalizeCodexInputAndRequest Codex /responses 请求归一（对齐 .NET 全链，并兼容字符串 input 与 Responses-Lite additional_tools）。
 func NormalizeCodexInputAndRequest(root map[string]any) {
+	if inputStr, isStr := root["input"].(string); isStr {
+		root["input"] = []any{
+			map[string]any{
+				"type": "message",
+				"role": "user",
+				"content": []any{
+					map[string]any{
+						"type": "input_text",
+						"text": inputStr,
+					},
+				},
+			},
+		}
+	}
+
 	NormalizeCodexBuiltinTools(root)
 	NormalizeCodexToolsSchemas(root)
 
-	if tools, isArr := root["tools"].([]any); !isArr || len(tools) == 0 {
-		delete(root, "parallel_tool_calls")
+	if !hasCodexTools(root) {
+		// Responses-Lite 等模式下客户端会显式传 parallel_tool_calls: false，不得删除。
+		if ptc, isBool := root["parallel_tool_calls"].(bool); !isBool || ptc {
+			delete(root, "parallel_tool_calls")
+		}
 	}
 
 	if tierNode, has := root["service_tier"]; has {
@@ -57,6 +75,13 @@ func NormalizeCodexInputAndRequest(root map[string]any) {
 			root["service_tier"] = "ultrafast"
 		default:
 			delete(root, "service_tier")
+		}
+	}
+
+	// Codex 上游（chatgpt.com/backend-api）最高仅接受 reasoning.effort="max"，收到 "ultra" 会直接 400 拒绝。
+	if reasoning, ok := root["reasoning"].(map[string]any); ok && reasoning != nil {
+		if effort, isStr := reasoning["effort"].(string); isStr && strings.EqualFold(strings.TrimSpace(effort), "ultra") {
+			reasoning["effort"] = "max"
 		}
 	}
 
@@ -99,9 +124,33 @@ func NormalizeCodexInputAndRequest(root map[string]any) {
 	root["input"] = input
 }
 
-// NormalizeCodexBuiltinTools web_search_preview 系列别名归一（tools + tool_choice）。
+// hasCodexTools 判断请求是否携带有效工具定义（含顶层 tools 及 input 内 additional_tools / tool_search_output）。
+func hasCodexTools(root map[string]any) bool {
+	if tools, isArr := root["tools"].([]any); isArr && len(tools) > 0 {
+		return true
+	}
+	if input, isArr := root["input"].([]any); isArr {
+		for _, item := range input {
+			itemObj, isObj := item.(map[string]any)
+			if !isObj {
+				continue
+			}
+			typ := str(itemObj["type"])
+			if typ != "additional_tools" && typ != "tool_search_output" {
+				continue
+			}
+			if nested, ok := itemObj["tools"].([]any); ok && len(nested) > 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// NormalizeCodexBuiltinTools web_search_preview 系列别名归一（tools + namespace + input.additional_tools + tool_choice）。
 func NormalizeCodexBuiltinTools(root map[string]any) {
-	normalizeToolArray := func(tools any) {
+	var normalizeToolArray func(tools any)
+	normalizeToolArray = func(tools any) {
 		arr, isArr := tools.([]any)
 		if !isArr {
 			return
@@ -111,12 +160,29 @@ func NormalizeCodexBuiltinTools(root map[string]any) {
 			if !isObj {
 				continue
 			}
-			if normalized := normalizeCodexBuiltinWebSearchType(str(tool["type"])); normalized != "" {
+			toolType := str(tool["type"])
+			if toolType == "namespace" {
+				normalizeToolArray(tool["tools"])
+				continue
+			}
+			if normalized := normalizeCodexBuiltinWebSearchType(toolType); normalized != "" {
 				tool["type"] = normalized
 			}
 		}
 	}
 	normalizeToolArray(root["tools"])
+	if input, isArr := root["input"].([]any); isArr {
+		for _, item := range input {
+			itemObj, isObj := item.(map[string]any)
+			if !isObj {
+				continue
+			}
+			typ := str(itemObj["type"])
+			if typ == "additional_tools" || typ == "tool_search_output" {
+				normalizeToolArray(itemObj["tools"])
+			}
+		}
+	}
 	if choice, isObj := root["tool_choice"].(map[string]any); isObj {
 		if normalized := normalizeCodexBuiltinWebSearchType(str(choice["type"])); normalized != "" {
 			choice["type"] = normalized

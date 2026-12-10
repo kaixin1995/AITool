@@ -7,11 +7,29 @@ package codextools
 // Schema 清洗家族（自 a2r 迁入共享：CodexTools 归一与 A2R 桥接共用同一实现）。
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
+	"io"
 	"math"
 	"strconv"
 	"strings"
 )
+
+func unmarshalJSON(data []byte, dst any) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		if err == nil {
+			return errors.New("unexpected trailing JSON token")
+		}
+		return err
+	}
+	return nil
+}
 
 var (
 	codexSchemaMapKeywords     = []string{"properties", "$defs", "definitions", "patternProperties", "dependentSchemas", "dependencies"}
@@ -119,7 +137,28 @@ func HasUnsupportedRegexEscape(pattern string) bool {
 }
 
 // isNumericBoundOutOfInt64 非字符串数值超出 int64 范围时剔除（Codex 上游拒绝越界边界）。
+// 优先精确处理 json.Number，保留合法边界 9223372036854775807 不被 float64 舍入误删。
 func isNumericBoundOutOfInt64(node any) bool {
+	switch t := node.(type) {
+	case string, nil:
+		return false
+	case int, int64:
+		return false
+	case json.Number:
+		s := strings.TrimSpace(t.String())
+		if s == "" {
+			return false
+		}
+		if !strings.ContainsAny(s, ".eE") {
+			_, err := strconv.ParseInt(s, 10, 64)
+			return err != nil
+		}
+		f, err := strconv.ParseFloat(s, 64)
+		if err != nil {
+			return true
+		}
+		return math.IsInf(f, 0) || f < math.MinInt64 || f > math.MaxInt64
+	}
 	raw, err := json.Marshal(node)
 	if err != nil {
 		return false
@@ -221,7 +260,7 @@ func tryCanonicalSchemaConstKey(val any) (string, bool) {
 			return "b:true", true
 		}
 		return "b:false", true
-	case float64, int, int64:
+	case float64, int, int64, json.Number:
 		b, _ := json.Marshal(t)
 		return "n:" + string(b), true
 	default:

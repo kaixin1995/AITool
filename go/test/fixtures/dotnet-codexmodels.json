@@ -288,9 +288,14 @@
   "kind": "catalog_plan",
   "input": "pro",
   "output": [
-   "gpt-5.3-codex-spark",
-   "gpt-5.5",
+   "gpt-6.2-astra",
+   "gpt-6.2-sol",
    "gpt-6-astra",
+   "gpt-6-sol",
+   "gpt-6.1-sol",
+   "gpt-6.1-terra",
+   "gpt-6-luna",
+   "gpt-6-chat-thinking",
    "gpt-5.6-sol",
    "gpt-5.6-terra",
    "gpt-5.6-luna",
@@ -304,9 +309,14 @@
   "kind": "catalog_plan",
   "input": "plus",
   "output": [
-   "gpt-5.3-codex-spark",
-   "gpt-5.5",
+   "gpt-6.2-astra",
+   "gpt-6.2-sol",
    "gpt-6-astra",
+   "gpt-6-sol",
+   "gpt-6.1-sol",
+   "gpt-6.1-terra",
+   "gpt-6-luna",
+   "gpt-6-chat-thinking",
    "gpt-5.6-sol",
    "gpt-5.6-terra",
    "gpt-5.6-luna",
@@ -320,8 +330,14 @@
   "kind": "catalog_plan",
   "input": "team",
   "output": [
-   "gpt-5.5",
+   "gpt-6.2-astra",
+   "gpt-6.2-sol",
    "gpt-6-astra",
+   "gpt-6-sol",
+   "gpt-6.1-sol",
+   "gpt-6.1-terra",
+   "gpt-6-luna",
+   "gpt-6-chat-thinking",
    "gpt-5.6-sol",
    "gpt-5.6-terra",
    "gpt-5.6-luna",
@@ -335,8 +351,14 @@
   "kind": "catalog_plan",
   "input": "business",
   "output": [
-   "gpt-5.5",
+   "gpt-6.2-astra",
+   "gpt-6.2-sol",
    "gpt-6-astra",
+   "gpt-6-sol",
+   "gpt-6.1-sol",
+   "gpt-6.1-terra",
+   "gpt-6-luna",
+   "gpt-6-chat-thinking",
    "gpt-5.6-sol",
    "gpt-5.6-terra",
    "gpt-5.6-luna",
@@ -350,8 +372,14 @@
   "kind": "catalog_plan",
   "input": "go",
   "output": [
-   "gpt-5.5",
+   "gpt-6.2-astra",
+   "gpt-6.2-sol",
    "gpt-6-astra",
+   "gpt-6-sol",
+   "gpt-6.1-sol",
+   "gpt-6.1-terra",
+   "gpt-6-luna",
+   "gpt-6-chat-thinking",
    "gpt-5.6-sol",
    "gpt-5.6-terra",
    "gpt-5.6-luna",
@@ -365,7 +393,8 @@
   "kind": "catalog_plan",
   "input": "free",
   "output": [
-   "gpt-5.5",
+   "gpt-6-chat-thinking",
+   "gpt-6-luna",
    "gpt-5.6-terra",
    "gpt-5.6-luna",
    "codex-auto-review",
@@ -378,9 +407,14 @@
   "kind": "catalog_plan",
   "input": "Pro",
   "output": [
-   "gpt-5.3-codex-spark",
-   "gpt-5.5",
+   "gpt-6.2-astra",
+   "gpt-6.2-sol",
    "gpt-6-astra",
+   "gpt-6-sol",
+   "gpt-6.1-sol",
+   "gpt-6.1-terra",
+   "gpt-6-luna",
+   "gpt-6-chat-thinking",
    "gpt-5.6-sol",
    "gpt-5.6-terra",
    "gpt-5.6-luna",
@@ -394,7 +428,8 @@
   "kind": "catalog_plan",
   "input": "FREE",
   "output": [
-   "gpt-5.5",
+   "gpt-6-chat-thinking",
+   "gpt-6-luna",
    "gpt-5.6-terra",
    "gpt-5.6-luna",
    "codex-auto-review",
@@ -407,9 +442,14 @@
   "kind": "catalog_plan",
   "input": "",
   "output": [
-   "gpt-5.3-codex-spark",
-   "gpt-5.5",
+   "gpt-6.2-astra",
+   "gpt-6.2-sol",
    "gpt-6-astra",
+   "gpt-6-sol",
+   "gpt-6.1-sol",
+   "gpt-6.1-terra",
+   "gpt-6-luna",
+   "gpt-6-chat-thinking",
    "gpt-5.6-sol",
    "gpt-5.6-terra",
    "gpt-5.6-luna",
@@ -423,9 +463,14 @@
   "kind": "catalog_plan",
   "input": null,
   "output": [
-   "gpt-5.3-codex-spark",
-   "gpt-5.5",
+   "gpt-6.2-astra",
+   "gpt-6.2-sol",
    "gpt-6-astra",
+   "gpt-6-sol",
+   "gpt-6.1-sol",
+   "gpt-6.1-terra",
+   "gpt-6-luna",
+   "gpt-6-chat-thinking",
    "gpt-5.6-sol",
    "gpt-5.6-terra",
    "gpt-5.6-luna",
@@ -439,9 +484,14 @@
   "kind": "catalog_plan",
   "input": "unknown",
   "output": [
-   "gpt-5.3-codex-spark",
-   "gpt-5.5",
+   "gpt-6.2-astra",
+   "gpt-6.2-sol",
    "gpt-6-astra",
+   "gpt-6-sol",
+   "gpt-6.1-sol",
+   "gpt-6.1-terra",
+   "gpt-6-luna",
+   "gpt-6-chat-thinking",
    "gpt-5.6-sol",
    "gpt-5.6-terra",
    "gpt-5.6-luna",
@@ -455,9 +505,14 @@
   "kind": "catalog_plan",
   "input": "enterprise",
   "output": [
-   "gpt-5.3-codex-spark",
-   "gpt-5.5",
+   "gpt-6.2-astra",
+   "gpt-6.2-sol",
    "gpt-6-astra",
+   "gpt-6-sol",
+   "gpt-6.1-sol",
+   "gpt-6.1-terra",
+   "gpt-6-luna",
+   "gpt-6-chat-thinking",
    "gpt-5.6-sol",
    "gpt-5.6-terra",
    "gpt-5.6-luna",
@@ -952,8 +1007,8 @@
    "configured": ""
   },
   "output": {
-   "clientVersion": "0.153.3",
-   "userAgent": "Codex Desktop/0.153.3 (Windows 10.0.19045; x86_64) unknown (Codex Desktop; 26.818.61809)",
+   "clientVersion": "0.174.0",
+   "userAgent": "Codex Desktop/0.174.0 (Windows 10.0.19045; x86_64) unknown (Codex Desktop; 26.818.61809)",
    "source": "fallback"
   }
  },
@@ -978,8 +1033,8 @@
    "configured": ""
   },
   "output": {
-   "clientVersion": "0.153.3",
-   "userAgent": "Codex Desktop/0.153.3 (Windows 10.0.19045; x86_64) unknown (Codex Desktop; 26.818.61809)",
+   "clientVersion": "0.174.0",
+   "userAgent": "Codex Desktop/0.174.0 (Windows 10.0.19045; x86_64) unknown (Codex Desktop; 26.818.61809)",
    "source": "fallback"
   }
  },
@@ -991,8 +1046,8 @@
    "configured": ""
   },
   "output": {
-   "clientVersion": "0.153.3",
-   "userAgent": "Codex Desktop/0.153.3 (Windows 10.0.19045; x86_64) unknown (Codex Desktop; 26.818.61809)",
+   "clientVersion": "0.174.0",
+   "userAgent": "Codex Desktop/0.174.0 (Windows 10.0.19045; x86_64) unknown (Codex Desktop; 26.818.61809)",
    "source": "fallback"
   }
  },
@@ -1004,8 +1059,8 @@
    "configured": ""
   },
   "output": {
-   "clientVersion": "0.153.3",
-   "userAgent": "Codex Desktop/0.153.3 (Windows 10.0.19045; x86_64) unknown (Codex Desktop; 26.818.61809)",
+   "clientVersion": "0.174.0",
+   "userAgent": "Codex Desktop/0.174.0 (Windows 10.0.19045; x86_64) unknown (Codex Desktop; 26.818.61809)",
    "source": "fallback"
   }
  },
@@ -1030,8 +1085,8 @@
    "configured": ""
   },
   "output": {
-   "clientVersion": "0.153.3",
-   "userAgent": "Codex Desktop/0.153.3 (Windows 10.0.19045; x86_64) unknown (Codex Desktop; 26.818.61809)",
+   "clientVersion": "0.174.0",
+   "userAgent": "Codex Desktop/0.174.0 (Windows 10.0.19045; x86_64) unknown (Codex Desktop; 26.818.61809)",
    "source": "fallback"
   }
  },
@@ -1069,8 +1124,8 @@
    "configured": ""
   },
   "output": {
-   "clientVersion": "0.153.3",
-   "userAgent": "Codex Desktop/0.153.3 (Windows 10.0.19045; x86_64) unknown (Codex Desktop; 26.818.61809)",
+   "clientVersion": "0.174.0",
+   "userAgent": "Codex Desktop/0.174.0 (Windows 10.0.19045; x86_64) unknown (Codex Desktop; 26.818.61809)",
    "source": "fallback"
   }
  },
@@ -1082,8 +1137,8 @@
    "configured": ""
   },
   "output": {
-   "clientVersion": "0.153.3",
-   "userAgent": "Codex Desktop/0.153.3 (Windows 10.0.19045; x86_64) unknown (Codex Desktop; 26.818.61809)",
+   "clientVersion": "0.174.0",
+   "userAgent": "Codex Desktop/0.174.0 (Windows 10.0.19045; x86_64) unknown (Codex Desktop; 26.818.61809)",
    "source": "fallback"
   }
  },

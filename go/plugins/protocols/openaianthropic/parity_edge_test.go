@@ -115,4 +115,19 @@ func TestMergedSameRoleMessagesAndParallelToolCalls(t *testing.T) {
 	if strings.Contains(nestedStr, `"temperature"`) {
 		t.Fatalf("temperature must be removed when thinking is enabled: %s", nestedStr)
 	}
+
+	// 5. OpenAI -> Anthropic maps reasoning_effort="ultra" to max thinking budget (16384).
+	ultraReq := `{"model":"claude-sonnet","max_tokens":32768,"reasoning_effort":"ultra","messages":[{"role":"user","content":"think hard"}]}`
+	ultraOut, err := OpenAIToAnthropic([]byte(ultraReq), "claude-sonnet", false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ultraObj map[string]any
+	if err := json.Unmarshal(ultraOut, &ultraObj); err != nil {
+		t.Fatal(err)
+	}
+	thObj, _ := ultraObj["thinking"].(map[string]any)
+	if thObj == nil || int(num(thObj["budget_tokens"])) != 16384 {
+		t.Fatalf("expected ultra mapped to budget_tokens=16384, got %+v (%s)", ultraObj["thinking"], string(ultraOut))
+	}
 }

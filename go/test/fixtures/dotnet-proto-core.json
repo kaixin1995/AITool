@@ -70,7 +70,7 @@
     "streaming": false,
     "baseUrl": "https://chatgpt.com/backend-api/codex",
     "input": "{\u0022model\u0022:\u0022m\u0022,\u0022input\u0022:\u0022x\u0022,\u0022temperature\u0022:0.7,\u0022metadata\u0022:{\u0022a\u0022:1},\u0022previous_response_id\u0022:\u0022r1\u0022}",
-    "output": "{\u0022model\u0022:\u0022m\u0022,\u0022input\u0022:\u0022x\u0022,\u0022store\u0022:false,\u0022stream\u0022:true}"
+    "output": "{\u0022model\u0022:\u0022m\u0022,\u0022input\u0022:[{\u0022type\u0022:\u0022message\u0022,\u0022role\u0022:\u0022user\u0022,\u0022content\u0022:[{\u0022type\u0022:\u0022input_text\u0022,\u0022text\u0022:\u0022x\u0022}]}],\u0022store\u0022:false,\u0022stream\u0022:true}"
   },
   {
     "name": "compat_rules_mixed",
