@@ -30,14 +30,9 @@ func NewSecretService(vault SecretVault) *SecretService {
 	return &SecretService{vault: vault}
 }
 
-// profilePurpose 对齐 .NET ForProfile：基础 purpose + profile GUID（"N" 无连字符格式）。
+// profilePurpose 对齐 .NET ForProfile：基础 purpose + profile GUID（"N" 小写无连字符格式）。
 func profilePurpose(profileID, field string) string {
-	compact := ""
-	for _, ch := range profileID {
-		if ch != '-' {
-			compact += string(ch)
-		}
-	}
+	compact := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(profileID)), "-", "")
 	return vaultPurposeBase + "." + compact + "." + field
 }
 

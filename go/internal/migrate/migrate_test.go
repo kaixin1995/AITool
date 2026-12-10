@@ -60,21 +60,18 @@ func TestImportSecretsEndToEnd(t *testing.T) {
 		t.Fatalf("报告异常: %+v", rep)
 	}
 
-	// 回读解密
+	// 回读解密（与 egress/secrets.go 保持完全一致的分字段 purpose + 原始密文字节）
 	var back domain.ProxyProfile
-	if _, err := storage.QueryFirst(ctx, b.Reader(), &back, `Id = ?`, ppID); err != nil {
+	if _, err := storage.QueryFirst(ctx, b.Reader(), &back, `Id = ? COLLATE NOCASE`, ppID); err != nil {
 		t.Fatal(err)
 	}
-	dec, err := base64.StdEncoding.DecodeString(deref(back.ProtectedPassword))
-	if err != nil {
-		t.Fatal(err)
-	}
-	plain, err := vault.Decrypt("proxy_profile", dec)
+	dec := []byte(deref(back.ProtectedPassword))
+	plain, err := vault.Decrypt("egress-proxy-profile-credentials.99999999888877776666555555555555.password", dec)
 	if err != nil || string(plain) != "p@ssw0rd-中文" {
 		t.Fatalf("密码解密不符: %v %s", err, plain)
 	}
 	// 跨 purpose 拒绝
-	if _, err := vault.Decrypt("session_isolation", dec); err == nil {
+	if _, err := vault.Decrypt("egress-proxy-profile-credentials.99999999888877776666555555555555.username", dec); err == nil {
 		t.Fatal("跨用途解密未被拒绝")
 	}
 

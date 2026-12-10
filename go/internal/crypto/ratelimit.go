@@ -22,7 +22,9 @@ const (
 	captchaFailureThreshold = 2
 	maxFailedAttempts       = 5
 	lockDuration            = 15 * time.Minute
-	retainAfterUnlock       = time.Hour // 解锁后保留 1 小时供观测，随后清理
+	retainAfterUnlock       = time.Hour      // 普通失败解锁后保留 1 小时供观测
+	retainCaptchaAfterIdle  = 24 * time.Hour // 触发验证码的 IP 静默 24 小时后回收，防字典无限增长
+	maxTrackedIPs           = 10000          // 字典上限保护
 )
 
 type failureRecord struct {
@@ -98,13 +100,38 @@ func (s *LoginRateLimitService) RecordSuccess(ip string) {
 	delete(s.failures, ip)
 }
 
-// cleanupIfDue 惰性清理过期记录（持续需要验证码的 IP 保留直到成功登录）。
+// cleanupIfDue 惰性清理过期记录与字典容量上限保护。
 func (s *LoginRateLimitService) cleanupIfDue() {
 	now := time.Now()
 	for ip, rec := range s.failures {
-		if !rec.captchaRequired && rec.lockedUntil.Before(now) && rec.lastFailed.Before(now.Add(-retainAfterUnlock)) {
+		if rec.lockedUntil.After(now) {
+			continue
+		}
+		if !rec.captchaRequired && rec.lastFailed.Before(now.Add(-retainAfterUnlock)) {
+			delete(s.failures, ip)
+			continue
+		}
+		if rec.captchaRequired && rec.lastFailed.Before(now.Add(-retainCaptchaAfterIdle)) {
 			delete(s.failures, ip)
 		}
+	}
+	// 超容量保护：优先驱逐最早的未锁定条目，防止分布式扫描打爆内存。
+	for len(s.failures) >= maxTrackedIPs {
+		var oldestIP string
+		var oldestTime time.Time
+		for ip, rec := range s.failures {
+			if rec.lockedUntil.After(now) {
+				continue
+			}
+			if oldestIP == "" || rec.lastFailed.Before(oldestTime) {
+				oldestIP = ip
+				oldestTime = rec.lastFailed
+			}
+		}
+		if oldestIP == "" {
+			break
+		}
+		delete(s.failures, oldestIP)
 	}
 }
 

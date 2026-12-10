@@ -28,6 +28,7 @@ type Cache struct {
 	g      singleflight.Group
 
 	mu         sync.Mutex
+	gen        uint64
 	accessKeys map[string]domain.ProxyAccessKey // 大写 hash → key
 	routeIndex map[string][]*RouteTarget        // externalModel → 已排序候选
 	entries    map[string]domain.ProxyRouteEntry
@@ -114,6 +115,7 @@ func AttachInvalidations(bus InvalidationBus, c *Cache) func() {
 }
 
 func (c *Cache) resetLocked(expiry time.Time) {
+	c.gen++
 	c.accessKeys = nil
 	c.routeIndex = nil
 	c.entries = nil
@@ -144,6 +146,9 @@ func (c *Cache) GetAccessKeys(ctx context.Context) (map[string]domain.ProxyAcces
 	c.mu.Unlock()
 
 	v, err, _ := c.g.Do("access_keys", func() (any, error) {
+		c.mu.Lock()
+		startGen := c.gen
+		c.mu.Unlock()
 		var keys []domain.ProxyAccessKey
 		if err := storage.QueryAll(ctx, c.reader, &keys, `IsEnabled = 1`); err != nil {
 			return nil, err
@@ -153,8 +158,10 @@ func (c *Cache) GetAccessKeys(ctx context.Context) (map[string]domain.ProxyAcces
 			m[strings.ToUpper(k.AccessKeyHash)] = k // 双侧归一大写（.NET ToHexString 存储）
 		}
 		c.mu.Lock()
-		c.accessKeys = m
-		c.ensureExpiryLocked()
+		if c.gen == startGen {
+			c.accessKeys = m
+			c.ensureExpiryLocked()
+		}
 		c.mu.Unlock()
 		return m, nil
 	})
@@ -190,6 +197,9 @@ func (c *Cache) GetRuntimeSettings(ctx context.Context) (*domain.SystemRuntimeSe
 	c.mu.Unlock()
 
 	v, err, _ := c.g.Do("settings", func() (any, error) {
+		c.mu.Lock()
+		startGen := c.gen
+		c.mu.Unlock()
 		var s domain.SystemRuntimeSettings
 		found, err := storage.QueryFirst(ctx, c.reader, &s, `Id = 1`)
 		if err != nil {
@@ -200,8 +210,10 @@ func (c *Cache) GetRuntimeSettings(ctx context.Context) (*domain.SystemRuntimeSe
 		}
 		s.NormalizeDefaults()
 		c.mu.Lock()
-		c.settings = &s
-		c.ensureExpiryLocked()
+		if c.gen == startGen {
+			c.settings = &s
+			c.ensureExpiryLocked()
+		}
 		c.mu.Unlock()
 		return &s, nil
 	})
@@ -312,7 +324,7 @@ func (c *Cache) GetModelConcurrencyLimit(ctx context.Context, siteID, siteKeyID,
 	return limits[strings.ToLower(id)+"|"+strings.ToLower(siteModel)], nil
 }
 
-// buildRouteIndex 构建全量路由索引（singleflight 包裹）。
+// buildRouteIndex 构建全量路由索引（singleflight + 代际防脏写）。
 func (c *Cache) buildRouteIndex(ctx context.Context) (map[string][]*RouteTarget, map[string]domain.ProxyRouteEntry, error) {
 	c.mu.Lock()
 	if c.routeIndex != nil && !c.expiredLocked() {
@@ -322,27 +334,33 @@ func (c *Cache) buildRouteIndex(ctx context.Context) (map[string][]*RouteTarget,
 	}
 	c.mu.Unlock()
 
+	type routeSnap struct {
+		idx     map[string][]*RouteTarget
+		entries map[string]domain.ProxyRouteEntry
+	}
 	v, err, _ := c.g.Do("routes", func() (any, error) {
+		c.mu.Lock()
+		startGen := c.gen
+		c.mu.Unlock()
 		idx, entries, limits, err := c.expandAll(ctx)
 		if err != nil {
 			return nil, err
 		}
 		c.mu.Lock()
-		c.routeIndex = idx
-		c.entries = entries
-		c.limits = limits
-		c.ensureExpiryLocked()
+		if c.gen == startGen {
+			c.routeIndex = idx
+			c.entries = entries
+			c.limits = limits
+			c.ensureExpiryLocked()
+		}
 		c.mu.Unlock()
-		return idx, nil
+		return routeSnap{idx: idx, entries: entries}, nil
 	})
 	if err != nil {
 		return nil, nil, err
 	}
-	_ = v
-	c.mu.Lock()
-	idx, entries := c.routeIndex, c.entries
-	c.mu.Unlock()
-	return idx, entries, nil
+	snap := v.(routeSnap)
+	return snap.idx, snap.entries, nil
 }
 
 // expandAll 展开核心（对齐 .NET 两阶段：物理叶 → 有效候选）。
@@ -649,17 +667,30 @@ func resolveSiteKeyCandidates(fallbackAPIKey string, keys []domain.SiteKey) []ke
 	return []keyCandidate{{id: "", apiKey: fallbackAPIKey}}
 }
 
+// NormalizeEmulationPreservingCustom 归一化已知客户端模拟预设；
+// 空串、"none" 及历史哨兵 "default" 归为 None；其余自定义请求头档案 Key 保留原值（仅去首尾空白）。
+func NormalizeEmulationPreservingCustom(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return domain.EmulationNone
+	}
+	cleaned := strings.ToLower(strings.NewReplacer("-", "", "_", "").Replace(trimmed))
+	if cleaned == "" || cleaned == "none" || cleaned == "default" {
+		return domain.EmulationNone
+	}
+	if norm := domain.NormalizeEmulation(trimmed); norm != domain.EmulationNone {
+		return norm
+	}
+	return trimmed
+}
+
 // ResolveClientEmulation 三层解析（映射 > 模型 > 站点；Google 托管强制 Antigravity；Codex 托管默认 CodexCli）。
 func ResolveClientEmulation(mappingEmulation, modelEmulation, siteEmulation, managedSource string) string {
 	if useLiveGoogleHeaders(managedSource) {
 		return domain.EmulationAntigravity
 	}
 	for _, cand := range []string{mappingEmulation, modelEmulation, siteEmulation} {
-		trimmed := strings.TrimSpace(cand)
-		if trimmed == "" {
-			continue
-		}
-		normalized := domain.NormalizeEmulation(trimmed)
+		normalized := NormalizeEmulationPreservingCustom(cand)
 		if normalized == domain.EmulationNone {
 			continue
 		}
@@ -685,25 +716,40 @@ func selectEgress(mappingEgress, keyEgress, siteEgress *string) string {
 	return ""
 }
 
-// MergeExtraHeaders 三层合并（站点 → 模型 → 映射，后者覆盖前者）。
+// MergeExtraHeaders 三层合并（站点 → 模型 → 映射，后者覆盖前者，跳过非字符串历史脏值）。
 func MergeExtraHeaders(siteHeaders *string, model *domain.ModelLibraryItem, mapping domain.SiteModelMapping) string {
-	merged := map[string]any{}
+	merged := map[string]string{}
 	for _, raw := range []string{derefS(siteHeaders), modelExtraHeaders(model), derefS(mapping.ExtraHeadersJson)} {
 		if strings.TrimSpace(raw) == "" {
 			continue
 		}
 		var obj map[string]any
-		if json.Unmarshal([]byte(raw), &obj) != nil {
-			continue // 非法 JSON 跳过（管理面已校验；防御历史脏数据）
+		if json.Unmarshal([]byte(raw), &obj) != nil || len(obj) == 0 {
+			continue // 非法 JSON 或空对象跳过（管理面已校验；防御历史脏数据）
 		}
 		for k, v := range obj {
-			merged[k] = v
+			if strings.TrimSpace(k) == "" {
+				continue
+			}
+			s, ok := v.(string)
+			if !ok {
+				continue // 跳过非字符串历史脏值，避免污染整份 JSON 或误删低层合法头
+			}
+			for ek := range merged {
+				if strings.EqualFold(ek, k) {
+					delete(merged, ek)
+				}
+			}
+			merged[k] = s
 		}
 	}
 	if len(merged) == 0 {
 		return ""
 	}
-	out, _ := json.Marshal(merged)
+	out, err := json.Marshal(merged)
+	if err != nil {
+		return ""
+	}
 	return string(out)
 }
 

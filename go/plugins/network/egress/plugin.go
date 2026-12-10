@@ -354,11 +354,13 @@ func (p *Plugin) updateProfile(w http.ResponseWriter, r *http.Request) {
 		row.Key, row.Name, row.ProxyURL, row.Revision, row.ProtectedUsername, row.ProtectedPassword,
 		row.ConfigurationError, row.Description, row.IsEnabled, row.SortOrder, row.UpdatedAt,
 		row.ID, oldRevision)
-	if err == nil {
-		if affected, aerr := res.RowsAffected(); aerr == nil && affected == 0 {
-			fail(w, http.StatusConflict, "代理方案已修改，请刷新后重试", "proxy_revision_conflict")
-			return
-		}
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "更新代理方案失败", "storage_error")
+		return
+	}
+	if affected, aerr := res.RowsAffected(); aerr == nil && affected == 0 {
+		fail(w, http.StatusConflict, "代理方案已修改，请刷新后重试", "proxy_revision_conflict")
+		return
 	}
 	okMsg(w, profileToResponse(*row), "代理方案已更新")
 }
@@ -563,28 +565,39 @@ func (p *Plugin) loadProfileRowByKey(ctx context.Context, key string) *ProxyProf
 	return nil
 }
 
-// buildProbeTransport 探测专用传输（凭据不进代理地址）。
+// buildProbeTransport 探测专用传输（Fail-Closed：非法地址直接报错不回退直连；凭据隔离绑定至本次探测传输）。
 func (p *Plugin) buildProbeTransport(endpoint string, credentials *ProxyCredentials) http.RoundTripper {
 	u, err := urlParseAbsolute(endpoint)
 	if err != nil {
-		return http.DefaultTransport
+		return probeErrorRoundTripper{err: policyErr("invalid_proxy_url", "代理地址格式无效")}
 	}
+	proxyURL := *u
+	proxyURL.User = nil
 	transport := &http.Transport{TLSHandshakeTimeout: 10 * time.Second}
-	switch strings.ToLower(u.Scheme) {
+	switch strings.ToLower(proxyURL.Scheme) {
 	case "socks4", "socks4a":
-		transport.DialContext = newSocks4Dialer(u.Host, strings.EqualFold(u.Scheme, "socks4a"),
+		transport.DialContext = newSocks4Dialer(proxyURL.Host, strings.EqualFold(proxyURL.Scheme, "socks4a"),
 			func() string {
 				if credentials != nil {
 					return credentials.UserName
 				}
 				return ""
 			}()).DialContext
-	case "socks5":
-		transport.Proxy = http.ProxyURL(u)
+	case "socks5", "http", "https":
+		if credentials != nil {
+			proxyURL.User = url.UserPassword(credentials.UserName, credentials.Password)
+		}
+		transport.Proxy = http.ProxyURL(&proxyURL)
 	default:
-		transport.Proxy = http.ProxyURL(u)
+		return probeErrorRoundTripper{err: policyErr("invalid_proxy_url", "不支持的代理协议")}
 	}
 	return transport
+}
+
+type probeErrorRoundTripper struct{ err error }
+
+func (e probeErrorRoundTripper) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, e.err
 }
 
 func validateTestTarget(target string) error {

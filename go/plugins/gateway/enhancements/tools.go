@@ -384,7 +384,11 @@ func (tr *toolRuntime) handleMCPRpc(w http.ResponseWriter, r *http.Request) {
 		if argsMap == nil {
 			argsMap = map[string]any{}
 		}
-		if builtinAllowed && toolName == pluginsdk.ToolDescribeImage && len(opts.VisionRoute) > 0 {
+		if builtinAllowed && toolName == pluginsdk.ToolDescribeImage {
+			if len(opts.VisionRoute) == 0 {
+				errRPC(-32602, "工具不存在或当前密钥无权访问。")
+				return
+			}
 			argBytes, _ := json.Marshal(argsMap)
 			reqHTTP, _ := http.NewRequestWithContext(ctx, http.MethodPost, "/v1/tools/describe-image", bytes.NewReader(argBytes))
 			reqHTTP.Header.Set("Authorization", authHeader)
@@ -396,7 +400,11 @@ func (tr *toolRuntime) handleMCPRpc(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
-		if builtinAllowed && toolName == pluginsdk.ToolWebSearch && len(opts.SearchEndpoint) > 0 {
+		if builtinAllowed && toolName == pluginsdk.ToolWebSearch {
+			if len(opts.SearchEndpoint) == 0 {
+				errRPC(-32602, "工具不存在或当前密钥无权访问。")
+				return
+			}
 			q, _ := argsMap["query"].(string)
 			if len([]rune(q)) < 1 || len([]rune(q)) > 4000 {
 				errRPC(-32602, "搜索内容长度无效。")

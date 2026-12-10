@@ -13,11 +13,11 @@ type CircuitKey [16]byte
 
 // BuildCircuitKey 派生熔断键（siteKeyId 空串 = 无 Key 维度，补零）。
 func BuildCircuitKey(siteID, siteKeyID, siteModelName string) CircuitKey {
-	sid := mustParseGUID(siteID)
+	sid := parseGUIDOrHash(siteID)
 	buf := make([]byte, 32+len(siteModelName))
 	copy(buf[0:16], sid[:])
-	if siteKeyID != "" {
-		kid := mustParseGUID(siteKeyID)
+	if strings.TrimSpace(siteKeyID) != "" {
+		kid := parseGUIDOrHash(siteKeyID)
 		copy(buf[16:32], kid[:])
 	}
 	copy(buf[32:], []byte(siteModelName))
@@ -52,15 +52,14 @@ func (k CircuitKey) NETGuidString() string {
 
 func (k CircuitKey) String() string { return k.NETGuidString() }
 
-// mustParseGUID 解析 .NET Guid 文本（含/不含连字符；与 Guid.TryWriteBytes 同布局）。
-func mustParseGUID(s string) [16]byte {
+// tryParseGUID 解析 .NET Guid 文本（含/不含连字符；与 Guid.TryWriteBytes 同布局）。
+func tryParseGUID(s string) ([16]byte, bool) {
 	var b [16]byte
-	hexStr := strings.ReplaceAll(strings.ReplaceAll(s, "-", ""), "{", "")
+	hexStr := strings.ReplaceAll(strings.ReplaceAll(strings.TrimSpace(s), "-", ""), "{", "")
 	hexStr = strings.ReplaceAll(hexStr, "}", "")
 	raw, err := hex.DecodeString(hexStr)
 	if err != nil || len(raw) != 16 {
-		// 非法 Guid：全零（与 .NET Guid.Empty 一致；管理面已前置校验）
-		return b
+		return b, false
 	}
 	// D/N 格式文本按 .NET 显示序：组1(4B)/组2(2B)/组3(2B) 为小端显示，
 	// TryWriteBytes 输出 = ToByteArray = 各组字节反序（组4 保持原序）。
@@ -68,10 +67,30 @@ func mustParseGUID(s string) [16]byte {
 	b[4], b[5] = raw[5], raw[4]
 	b[6], b[7] = raw[7], raw[6]
 	copy(b[8:], raw[8:16])
-	return b
+	return b, true
 }
 
-// GUIDEquals 大小写不敏感 Guid 比较。
+// parseGUIDOrHash 合法 GUID 保持 .NET mixed-endian 字节序；非空非 GUID ID 取小写 SHA256 前 16 字节，避免坍缩成全零撞车。
+func parseGUIDOrHash(s string) [16]byte {
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" {
+		return [16]byte{}
+	}
+	if b, ok := tryParseGUID(trimmed); ok {
+		return b
+	}
+	sum := sha256.Sum256([]byte(strings.ToLower(trimmed)))
+	var out [16]byte
+	copy(out[:], sum[:16])
+	return out
+}
+
+// GUIDEquals 大小写不敏感 ID 比较（合法 GUID 按语义比较，非 GUID 回退大小写无关字符串比较）。
 func GUIDEquals(a, b string) bool {
-	return mustParseGUID(a) == mustParseGUID(b)
+	ga, oka := tryParseGUID(a)
+	gb, okb := tryParseGUID(b)
+	if oka && okb {
+		return ga == gb
+	}
+	return strings.EqualFold(strings.TrimSpace(a), strings.TrimSpace(b))
 }

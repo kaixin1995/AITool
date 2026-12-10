@@ -1,5 +1,7 @@
 package domain
 
+import "strings"
+
 // 领域常量（对齐 .NET Domain 层常量族；跨协议/厂商指纹共享）。
 
 // 客户端模拟预设名（Sites.ClientEmulation / ModelLibraryItems.ClientEmulation / 映射三层）。
@@ -21,41 +23,37 @@ const (
 
 // NormalizeEmulation 归一化（去 -/_ 后大小写不敏感匹配；无效值回退 None）。
 func NormalizeEmulation(s string) string {
-	cleaned := ""
-	for _, r := range s {
-		switch r {
-		case '-', '_':
-			continue
-		default:
-			cleaned += string(r)
-		}
-	}
-	switch cleaned {
-	case "None":
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" {
 		return EmulationNone
-	case "OpenCode":
+	}
+	cleaned := strings.ToLower(strings.NewReplacer("-", "", "_", "").Replace(trimmed))
+	switch cleaned {
+	case "", "none", "default":
+		return EmulationNone
+	case "opencode":
 		return EmulationOpenCode
-	case "ClaudeCode":
+	case "claudecode":
 		return EmulationClaudeCode
-	case "ClaudeCodeDesktop":
+	case "claudecodedesktop":
 		return EmulationClaudeCodeDesktop
-	case "CodexCli":
+	case "codexcli", "codex":
 		return EmulationCodexCli
-	case "CodexVsCode":
+	case "codexvscode":
 		return EmulationCodexVsCode
-	case "ZCode":
+	case "zcode":
 		return EmulationZCode
-	case "Antigravity":
+	case "antigravity":
 		return EmulationAntigravity
-	case "AntigravityDesktop":
+	case "antigravitydesktop":
 		return EmulationAntigravityDesktop
-	case "Kimi":
+	case "kimi":
 		return EmulationKimi
-	case "WorkBuddy":
+	case "workbuddy":
 		return EmulationWorkBuddy
-	case "WorkBuddyGlobal", "WorkBuddyAI", "workbuddyglobal", "workbuddyai":
+	case "workbuddyglobal", "workbuddyai":
 		return EmulationWorkBuddyGlobal
-	case "Custom":
+	case "custom":
 		return EmulationCustom
 	default:
 		return EmulationNone

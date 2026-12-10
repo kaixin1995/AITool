@@ -169,11 +169,16 @@ func (s *TaskScheduler) ExecuteTask(ctx context.Context, taskID string) error {
 	var mappings []domain.SiteModelMapping
 	switch {
 	case task.SiteModelMappingId != nil && strings.TrimSpace(*task.SiteModelMappingId) != "":
-		err = storage.QueryAll(ctx, s.Reader, &mappings, "LOWER(Id) = LOWER(?)", *task.SiteModelMappingId)
+		err = storage.QueryAll(ctx, s.Reader, &mappings,
+			"IsEnabled = 1 AND LOWER(Id) = LOWER(?) AND EXISTS (SELECT 1 FROM ModelLibraryItems ml WHERE LOWER(ml.Id) = LOWER(SiteModelMappings.ModelLibraryItemId) AND ml.IsEnabled = 1)",
+			*task.SiteModelMappingId)
 	case task.ModelLibraryItemId != nil && strings.TrimSpace(*task.ModelLibraryItemId) != "":
-		err = storage.QueryAll(ctx, s.Reader, &mappings, "LOWER(ModelLibraryItemId) = LOWER(?)", *task.ModelLibraryItemId)
+		err = storage.QueryAll(ctx, s.Reader, &mappings,
+			"IsEnabled = 1 AND LOWER(ModelLibraryItemId) = LOWER(?) AND EXISTS (SELECT 1 FROM ModelLibraryItems ml WHERE LOWER(ml.Id) = LOWER(SiteModelMappings.ModelLibraryItemId) AND ml.IsEnabled = 1)",
+			*task.ModelLibraryItemId)
 	default:
-		err = storage.QueryAll(ctx, s.Reader, &mappings, "1=1")
+		err = storage.QueryAll(ctx, s.Reader, &mappings,
+			"IsEnabled = 1 AND EXISTS (SELECT 1 FROM ModelLibraryItems ml WHERE LOWER(ml.Id) = LOWER(SiteModelMappings.ModelLibraryItemId) AND ml.IsEnabled = 1)")
 	}
 	if err != nil {
 		return err

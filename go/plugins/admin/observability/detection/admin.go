@@ -315,7 +315,9 @@ func (a *AdminAPI) handleProbeModel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var mappings []domain.SiteModelMapping
-	if err := storage.QueryAll(r.Context(), a.Reader, &mappings, "LOWER(ModelLibraryItemId) = LOWER(?)", modelID); err != nil {
+	if err := storage.QueryAll(r.Context(), a.Reader, &mappings,
+		"IsEnabled = 1 AND LOWER(ModelLibraryItemId) = LOWER(?) AND EXISTS (SELECT 1 FROM ModelLibraryItems ml WHERE LOWER(ml.Id) = LOWER(SiteModelMappings.ModelLibraryItemId) AND ml.IsEnabled = 1)",
+		modelID); err != nil {
 		mvcbind.WriteInternalError(w)
 		return
 	}
@@ -324,7 +326,8 @@ func (a *AdminAPI) handleProbeModel(w http.ResponseWriter, r *http.Request) {
 
 func (a *AdminAPI) handleProbeAll(w http.ResponseWriter, r *http.Request) {
 	var mappings []domain.SiteModelMapping
-	if err := storage.QueryAll(r.Context(), a.Reader, &mappings, "1=1"); err != nil {
+	if err := storage.QueryAll(r.Context(), a.Reader, &mappings,
+		"IsEnabled = 1 AND EXISTS (SELECT 1 FROM ModelLibraryItems ml WHERE LOWER(ml.Id) = LOWER(SiteModelMappings.ModelLibraryItemId) AND ml.IsEnabled = 1)"); err != nil {
 		mvcbind.WriteInternalError(w)
 		return
 	}

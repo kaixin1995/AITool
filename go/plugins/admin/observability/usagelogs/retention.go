@@ -58,12 +58,28 @@ func (s *RetentionService) Prune(ctx context.Context) (PruneResult, error) {
 		days = 1
 	}
 	cutoff := domain.FormatDbTime(now.AddDate(0, 0, -days))
-	res, err := s.Writer.ExecContext(ctx, `DELETE FROM ProxyUsageLogs WHERE RequestedAt < ?`, cutoff)
-	if err != nil {
-		return PruneResult{}, err
+	const pruneBatchSize = 500
+	pruned := 0
+	for {
+		if err := ctx.Err(); err != nil {
+			return PruneResult{UsageLogPrunedCount: pruned}, err
+		}
+		res, err := s.Writer.ExecContext(ctx,
+			`DELETE FROM ProxyUsageLogs WHERE rowid IN (SELECT rowid FROM ProxyUsageLogs WHERE RequestedAt < ? LIMIT ?)`,
+			cutoff, pruneBatchSize,
+		)
+		if err != nil {
+			return PruneResult{UsageLogPrunedCount: pruned}, err
+		}
+		n, _ := res.RowsAffected()
+		if n <= 0 {
+			break
+		}
+		pruned += int(n)
+		if n < pruneBatchSize {
+			break
+		}
 	}
-	pruned64, _ := res.RowsAffected()
-	pruned := int(pruned64)
 	if _, err := s.Writer.ExecContext(ctx,
 		`UPDATE SystemRuntimeSettings SET LastUsageLogPrunedAt=?, LastUsageLogPrunedCount=? WHERE Id=1`,
 		nowStr, pruned,

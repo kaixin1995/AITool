@@ -1199,6 +1199,8 @@ func resolveSourceLabel(k string) string {
 		return "手动检测"
 	case "detection-task":
 		return "定时检测"
+	case "ai-assistant":
+		return "AI 助手"
 	default:
 		return normalizeLabel(k)
 	}

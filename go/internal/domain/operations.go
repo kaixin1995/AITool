@@ -1,5 +1,7 @@
 package domain
 
+import "strings"
+
 // SystemRuntimeSettings 全局运行参数（单例行 Id=1）。
 // 字段名保持 .NET Codex* 旧列名（DB 列即 Codex*，JSON/属性语义已泛化为 OAuth——
 // SQLite 历史列名不可改，红线：不许改已有列名）。
@@ -40,6 +42,32 @@ type SystemRuntimeSettings struct {
 	CodexInspectionCacheEnabled         bool    `db:"CodexInspectionCacheEnabled"     json:"oauthInspectionCacheEnabled"`
 	ResponsesUnknownItemPolicy          *string `db:"ResponsesUnknownItemPolicy"      json:"responsesUnknownItemPolicy"`
 	DefaultAiTargetMappingId            *string `db:"DefaultAiTargetMappingId"       json:"defaultAiTargetMappingId"`
+	DefaultAiReasoningEffort            *string `db:"DefaultAiReasoningEffort"       json:"defaultAiReasoningEffort"`
+}
+
+// NormalizeAiReasoningEffort 校验并归一化 AI 助手思考等级白名单；空串/default 归一为 ""（跟随模型/上游默认）。
+func NormalizeAiReasoningEffort(raw string) (string, bool) {
+	v := strings.ToLower(strings.TrimSpace(raw))
+	switch v {
+	case "", "default":
+		return "", true
+	case "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra":
+		return v, true
+	default:
+		return "", false
+	}
+}
+
+// EffectiveDefaultAiReasoningEffort 返回有效的默认 AI 助手思考等级（未配置或无法识别返回 ""）。
+func (s *SystemRuntimeSettings) EffectiveDefaultAiReasoningEffort() string {
+	if s == nil || s.DefaultAiReasoningEffort == nil {
+		return ""
+	}
+	v, ok := NormalizeAiReasoningEffort(*s.DefaultAiReasoningEffort)
+	if !ok {
+		return ""
+	}
+	return v
 }
 
 // EffectiveResponsesUnknownItemPolicy 返回有效的 Responses 未知条目家族策略（缺省/无法识别按 "warn" 处理）。

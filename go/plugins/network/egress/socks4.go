@@ -48,10 +48,13 @@ func (d *socks4Dialer) DialContext(ctx context.Context, network, addr string) (n
 	_ = conn.SetDeadline(deadline)
 
 	// 请求：VER(4) CMD(1) DSTPORT(2) DSTIP(4) USERID(nul) [DOMAIN(nul) for 4a]
-	req := []byte{0x04, 0x01, 0x00, 0x00}
+	req := make([]byte, 8, 64)
+	req[0] = 0x04
+	req[1] = 0x01
 	binary.BigEndian.PutUint16(req[2:4], uint16(port))
 	ip := net.IPv4(0, 0, 0, 1).To4() // 占位；4a 约定 IP 1-3 字节非零表示走域名
-	if !d.socks4a {
+	use4a := d.socks4a
+	if !use4a {
 		resolved, resErr := resolveHost(ctx, host)
 		if resErr != nil {
 			_ = conn.Close()
@@ -59,8 +62,8 @@ func (d *socks4Dialer) DialContext(ctx context.Context, network, addr string) (n
 		}
 		parsed := net.ParseIP(resolved).To4()
 		if parsed == nil {
-			// 域名解析出的不是 IPv4 → 升级 4a 语义交由代理解析。
-			d.socks4a = true
+			// 域名解析出的不是 IPv4 → 仅本次拨号升级 4a 语义，不修改共享拨号器字段。
+			use4a = true
 		} else {
 			ip = parsed
 		}
@@ -69,7 +72,7 @@ func (d *socks4Dialer) DialContext(ctx context.Context, network, addr string) (n
 	userID := []byte(d.userID)
 	req = append(req, userID...)
 	req = append(req, 0x00) // userID 终止
-	if d.socks4a {
+	if use4a {
 		req = append(req, []byte(host)...)
 		req = append(req, 0x00) // 域名终止
 	}

@@ -13,6 +13,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 
 	"github.com/kaixin1995/AITool/go/internal/crypto"
 )
@@ -24,6 +26,8 @@ type ExportPackage struct {
 	ProxyProfiles []ProxyProfileSecrets `json:"proxyProfiles"`
 	// SessionIsolationKeys v1 会话隔离主密钥明文（Base64 原始字节）。
 	SessionIsolationKeys []SessionKeySecret `json:"sessionIsolationKeys"`
+	// GatewayEnhancementsJson 可选：.NET gateway-enhancements.json 解密后的明文 JSON。
+	GatewayEnhancementsJson *string `json:"gatewayEnhancementsJson,omitempty"`
 }
 
 type ProxyProfileSecrets struct {
@@ -51,26 +55,36 @@ func ImportSecrets(ctx context.Context, db *sql.DB, vault *crypto.Vault, exportP
 	}
 
 	for _, pp := range pkg.ProxyProfiles {
+		compactID := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(pp.ID)), "-", "")
 		if pp.Username != nil && *pp.Username != "" {
-			if err := encryptInto(ctx, db, "ProxyProfiles", "ProtectedUsername", "Id = ?", pp.ID,
-				vault, "proxy_profile", []byte(*pp.Username)); err != nil {
+			affected, err := encryptInto(ctx, db, "ProxyProfiles", "ProtectedUsername", `"Id" = ? COLLATE NOCASE`, pp.ID,
+				vault, "egress-proxy-profile-credentials."+compactID+".username", []byte(*pp.Username))
+			if err != nil {
 				return rep, err
 			}
-			rep.ProxyProfileFields++
+			if affected > 0 {
+				rep.ProxyProfileFields++
+			}
 		}
 		if pp.Password != nil && *pp.Password != "" {
-			if err := encryptInto(ctx, db, "ProxyProfiles", "ProtectedPassword", "Id = ?", pp.ID,
-				vault, "proxy_profile", []byte(*pp.Password)); err != nil {
+			affected, err := encryptInto(ctx, db, "ProxyProfiles", "ProtectedPassword", `"Id" = ? COLLATE NOCASE`, pp.ID,
+				vault, "egress-proxy-profile-credentials."+compactID+".password", []byte(*pp.Password))
+			if err != nil {
 				return rep, err
 			}
-			rep.ProxyProfileFields++
+			if affected > 0 {
+				rep.ProxyProfileFields++
+			}
 		}
 		if pp.LegacyConfig != nil && *pp.LegacyConfig != "" {
-			if err := encryptInto(ctx, db, "ProxyProfiles", "ProtectedLegacyConfiguration", "Id = ?", pp.ID,
-				vault, "proxy_profile", []byte(*pp.LegacyConfig)); err != nil {
+			affected, err := encryptInto(ctx, db, "ProxyProfiles", "ProtectedLegacyConfiguration", `"Id" = ? COLLATE NOCASE`, pp.ID,
+				vault, "egress-proxy-profile-credentials."+compactID+".legacy", []byte(*pp.LegacyConfig))
+			if err != nil {
 				return rep, err
 			}
-			rep.ProxyProfileFields++
+			if affected > 0 {
+				rep.ProxyProfileFields++
+			}
 		}
 	}
 
@@ -81,54 +95,67 @@ func ImportSecrets(ctx context.Context, db *sql.DB, vault *crypto.Vault, exportP
 		}
 		// v2 Raw 语义：Base64(原始 32 字节) 随库保存（.NET SessionIsolation:EnableRawV2 同构）
 		rawStored := base64.StdEncoding.EncodeToString(plain)
-		res, err := db.ExecContext(ctx,
-			`UPDATE "SessionIsolationKeys" SET "Version" = 2, "ProtectedKey" = ? WHERE "Id" = ?`,
-			rawStored, sk.ID)
-		if err != nil {
+		fp := sha256Hex(rawStored)
+		if _, err := db.ExecContext(ctx,
+			`INSERT INTO "SessionIsolationKeys" ("Id","Version","ProtectedKey") VALUES (?,2,?)
+			 ON CONFLICT("Id") DO UPDATE SET "Version"=2, "ProtectedKey"=excluded."ProtectedKey"`,
+			sk.ID, rawStored); err != nil {
 			return rep, fmt.Errorf("migrate: 写会话密钥失败: %w", err)
 		}
-		if n, _ := res.RowsAffected(); n == 0 {
-			// 老库无此行：插入（元数据同步补指纹）
-			fp := sha256Hex(rawStored)
-			if _, err := db.ExecContext(ctx,
-				`INSERT INTO "SessionIsolationKeys" ("Id","Version","ProtectedKey") VALUES (?,2,?)
-				 ON CONFLICT("Id") DO UPDATE SET "Version"=2, "ProtectedKey"=excluded."ProtectedKey"`,
-				sk.ID, rawStored); err != nil {
-				return rep, fmt.Errorf("migrate: 插入会话密钥失败: %w", err)
-			}
-			_, _ = db.ExecContext(ctx,
-				`INSERT INTO "SessionIsolationKeyMetadata" ("Id","Version","ProtectedKeyFingerprint") VALUES (?,2,?)
-				 ON CONFLICT("Id") DO UPDATE SET "Version"=2, "ProtectedKeyFingerprint"=excluded."ProtectedKeyFingerprint"`,
-				sk.ID, fp)
-		} else {
-			fp := sha256Hex(rawStored)
-			_, _ = db.ExecContext(ctx,
-				`UPDATE "SessionIsolationKeyMetadata" SET "Version" = 2, "ProtectedKeyFingerprint" = ? WHERE "Id" = ?`,
-				fp, sk.ID)
+		if _, err := db.ExecContext(ctx,
+			`INSERT INTO "SessionIsolationKeyMetadata" ("Id","Version","ProtectedKeyFingerprint") VALUES (?,2,?)
+			 ON CONFLICT("Id") DO UPDATE SET "Version"=2, "ProtectedKeyFingerprint"=excluded."ProtectedKeyFingerprint"`,
+			sk.ID, fp); err != nil {
+			return rep, fmt.Errorf("migrate: 写会话密钥元数据失败: %w", err)
 		}
 		rep.SessionKeys++
+	}
+	if pkg.GatewayEnhancementsJson != nil && strings.TrimSpace(*pkg.GatewayEnhancementsJson) != "" {
+		enhPath := filepath.Join(filepath.Dir(exportPath), "gateway-enhancements.migrated.json")
+		if err := EncryptGatewayEnhancements(vault, []byte(*pkg.GatewayEnhancementsJson), enhPath); err != nil {
+			return rep, err
+		}
+		rep.GatewayEnhancementsFile = enhPath
 	}
 	return rep, nil
 }
 
+// EncryptGatewayEnhancements 用 Go 运行时 Vault purpose 加密网关增强配置文件并写出（权限 0600）。
+func EncryptGatewayEnhancements(vault *crypto.Vault, plaintext []byte, outPath string) error {
+	sealed, err := vault.Encrypt("AITool.GatewayEnhancements.v1", plaintext)
+	if err != nil {
+		return fmt.Errorf("migrate: 加密 gateway-enhancements 失败: %w", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(outPath), 0o700); err != nil {
+		return fmt.Errorf("migrate: 创建输出目录失败: %w", err)
+	}
+	if err := os.WriteFile(outPath, []byte(base64.StdEncoding.EncodeToString(sealed)), 0o600); err != nil {
+		return fmt.Errorf("migrate: 写出 gateway-enhancements 失败: %w", err)
+	}
+	return nil
+}
+
 // ImportReport 导入结果。
 type ImportReport struct {
-	ProxyProfileFields int
-	SessionKeys        int
+	ProxyProfileFields      int
+	SessionKeys             int
+	GatewayEnhancementsFile string `json:"gatewayEnhancementsFile,omitempty"`
 }
 
 func encryptInto(ctx context.Context, db *sql.DB, table, col, where string, whereArg string,
-	vault *crypto.Vault, purpose string, plaintext []byte) error {
+	vault *crypto.Vault, purpose string, plaintext []byte) (int64, error) {
 	sealed, err := vault.Encrypt(purpose, plaintext)
 	if err != nil {
-		return fmt.Errorf("migrate: 加密失败（%s.%s）: %w", table, col, err)
+		return 0, fmt.Errorf("migrate: 加密失败（%s.%s）: %w", table, col, err)
 	}
-	sealedB64 := base64.StdEncoding.EncodeToString(sealed)
+	// 对齐 egress/secrets.go ProtectCredentials/ReadCredentials：直接存原始密文字节串（不额外套 Base64）。
 	q := fmt.Sprintf(`UPDATE "%s" SET "%s" = ? WHERE %s`, table, col, where)
-	if _, err := db.ExecContext(ctx, q, sealedB64, whereArg); err != nil {
-		return fmt.Errorf("migrate: 写回失败（%s.%s）: %w", table, col, err)
+	res, err := db.ExecContext(ctx, q, string(sealed), whereArg)
+	if err != nil {
+		return 0, fmt.Errorf("migrate: 写回失败（%s.%s）: %w", table, col, err)
 	}
-	return nil
+	n, _ := res.RowsAffected()
+	return n, nil
 }
 
 // VerifyReport 老库校验报告。

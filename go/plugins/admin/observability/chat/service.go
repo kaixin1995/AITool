@@ -523,9 +523,13 @@ func (s *Service) forwardStreamTarget(
 	}
 	defer h.Resp.Body.Close()
 
+	idleSec := rt.ProxyStreamIdleTimeoutSeconds
+	if idleSec <= 0 {
+		idleSec = rt.ProxyRequestTimeoutSeconds
+	}
 	parsed := consumeUpstreamStream(
 		ctx, h.Resp, h.ActualProtocol, target.SiteModelName, reqSent,
-		rt.ProxyRequestTimeoutSeconds, s.SessionFactory, cb.OnToken, cb.OnReasoning,
+		idleSec, s.SessionFactory, cb.OnToken, cb.OnReasoning,
 	)
 	return parsed, reqSent, false
 }

@@ -39,7 +39,7 @@ type streamParseResult struct {
 
 type sseIdleReader struct {
 	ctx  context.Context
-	r    io.Reader
+	r    io.ReadCloser
 	idle time.Duration
 	hit  atomic.Bool
 }
@@ -63,9 +63,11 @@ func (s *sseIdleReader) Read(p []byte) (int, error) {
 	case res := <-ch:
 		return res.n, res.err
 	case <-s.ctx.Done():
+		_ = s.r.Close()
 		return 0, s.ctx.Err()
 	case <-timer.C:
 		s.hit.Store(true)
+		_ = s.r.Close()
 		return 0, errors.New("upstream stream idle timeout")
 	}
 }
@@ -245,16 +247,22 @@ func consumeUpstreamStream(
 }
 
 func readSSELine(r *bufio.Reader, limit int) ([]byte, bool, error) {
-	line, isPrefix, err := r.ReadLine()
-	if isPrefix {
-		return nil, true, nil
+	var buf []byte
+	for {
+		part, isPrefix, err := r.ReadLine()
+		if len(part) > 0 {
+			if len(buf)+len(part) > limit {
+				return nil, true, nil
+			}
+			buf = append(buf, part...)
+		}
+		if err != nil {
+			return buf, false, err
+		}
+		if !isPrefix {
+			return buf, false, nil
+		}
 	}
-	if len(line) > limit {
-		return nil, true, nil
-	}
-	cp := make([]byte, len(line))
-	copy(cp, line)
-	return cp, false, err
 }
 
 func processSSEBlock(

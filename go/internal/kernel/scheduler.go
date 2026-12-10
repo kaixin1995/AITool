@@ -17,6 +17,7 @@ import (
 type jobState struct {
 	spec     pluginsdk.JobSpec
 	pluginID string
+	ctx      context.Context
 	cancel   context.CancelFunc
 	status   pluginsdk.JobStatus
 	running  atomic.Bool
@@ -118,11 +119,13 @@ func (s *JobScheduler) Add(pluginID string, spec pluginsdk.JobSpec) error {
 		status:   pluginsdk.JobStatus{Key: key, PluginID: pluginID, Kind: spec.Kind, Interval: spec.Interval.String(), CronSpec: spec.CronSpec},
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	js.ctx = ctx
 	js.cancel = cancel
 
 	switch spec.Kind {
 	case pluginsdk.JobInterval:
 		if spec.Interval < minJobInterval {
+			cancel()
 			return fmt.Errorf("kernel: 任务 %s 间隔低于下限 %s", key, minJobInterval)
 		}
 		s.jobs[key] = js
@@ -247,13 +250,17 @@ func (s *JobScheduler) runOnce(js *jobState) {
 
 func (s *JobScheduler) execute(js *jobState) {
 	start := time.Now()
+	runCtx := js.ctx
+	if runCtx == nil {
+		runCtx = context.Background()
+	}
 	err := func() (err error) {
 		defer func() {
 			if r := recover(); r != nil {
 				err = fmt.Errorf("panic: %v", r)
 			}
 		}()
-		return js.spec.Run(context.Background())
+		return js.spec.Run(runCtx)
 	}()
 	dur := time.Since(start)
 	s.mu.Lock()

@@ -76,14 +76,14 @@ func Load(path string) (*Settings, error) {
 	return s, nil
 }
 
-// applyEnvOverrides 兼容 .NET 分节环境变量：Server__Port / ASPNETCORE_URLS。
+// applyEnvOverrides 兼容 .NET 分节环境变量：Server__Port / ASPNETCORE_URLS / Logging__* / NativeMemory__* / Jwt__SigningKey。
 func applyEnvOverrides(s *Settings) {
-	if v := os.Getenv("Server__Port"); v != "" {
+	if v := strings.TrimSpace(os.Getenv("Server__Port")); v != "" {
 		if p, err := strconv.Atoi(v); err == nil {
 			s.Server.Port = p
 		}
 	}
-	if v := os.Getenv("Server__Bind"); v != "" {
+	if v := strings.TrimSpace(os.Getenv("Server__Bind")); v != "" {
 		s.Server.Bind = v
 	}
 	if v := os.Getenv("ASPNETCORE_URLS"); v != "" {
@@ -97,8 +97,29 @@ func applyEnvOverrides(s *Settings) {
 			}
 		}
 	}
-	if v := os.Getenv("Logging__Level"); v != "" {
+	if v := strings.TrimSpace(os.Getenv("Logging__Dir")); v != "" {
+		s.Logging.Dir = v
+	}
+	if v := strings.TrimSpace(os.Getenv("Logging__Level")); v != "" {
 		s.Logging.Level = v
+	}
+	if v := os.Getenv("Jwt__SigningKey"); v != "" {
+		s.Jwt.SigningKey = v
+	}
+	if v := strings.TrimSpace(os.Getenv("NativeMemory__GCMemoryLimitBytes")); v != "" {
+		if n, err := strconv.ParseInt(v, 10, 64); err == nil && n >= 0 {
+			s.NativeMemory.GCMemoryLimitBytes = n
+		}
+	}
+	if v := strings.TrimSpace(os.Getenv("NativeMemory__GOGC")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+			s.NativeMemory.GOGC = n
+		}
+	}
+	if v := strings.TrimSpace(os.Getenv("NativeMemory__FreeOSMemoryIdleSeconds")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+			s.NativeMemory.FreeOSMemoryIdleSeconds = n
+		}
 	}
 }
 

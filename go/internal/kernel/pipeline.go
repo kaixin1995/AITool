@@ -110,27 +110,28 @@ func (k *Kernel) rebuildPipelineAndRouter() {
 
 // SafeCall 单插件隔离执行：recover + 超时包裹，非关键插件故障绝不拖垮调用方。
 // 供热路径钩子、事件处理器与任务执行复用。
-func SafeCall(ctx context.Context, logger *slog.Logger, name string, timeout time.Duration, fn func(ctx context.Context) error) (err error) {
+func SafeCall(ctx context.Context, logger *slog.Logger, name string, timeout time.Duration, fn func(ctx context.Context) error) error {
 	if timeout <= 0 {
 		timeout = 30 * time.Second
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	done := make(chan struct{})
+	resCh := make(chan error, 1)
 	go func() {
-		defer close(done)
+		var callErr error
 		defer func() {
 			if r := recover(); r != nil {
-				err = fmtPanic(name, r)
+				callErr = fmtPanic(name, r)
 				if logger != nil {
 					logger.Error("kernel: 插件调用 panic", "component", name, "panic", r)
 				}
 			}
+			resCh <- callErr
 		}()
-		err = fn(ctx)
+		callErr = fn(ctx)
 	}()
 	select {
-	case <-done:
+	case err := <-resCh:
 		return err
 	case <-ctx.Done():
 		if logger != nil {

@@ -5,7 +5,9 @@ package egress
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
+	"encoding/hex"
 	"errors"
 	"net"
 	"net/http"
@@ -14,18 +16,21 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/kaixin1995/AITool/go/internal/netpolicy"
 )
 
 // DefaultTransportCapacity 默认池容量（.NET 64 池）。
 const DefaultTransportCapacity = 64
 
-// poolKey 池键：Scope/Purpose/Mode/ProfileId/Revision（不含凭据）。
+// poolKey 池键：Scope/Purpose/Mode/ProfileId/Revision/CredDigest（仅存哈希不含明文，凭据变动自动隔离新池）。
 type poolKey struct {
-	scope     string
-	purpose   string
-	mode      int
-	profileID string
-	revision  int64
+	scope      string
+	purpose    string
+	mode       int
+	profileID  string
+	revision   int64
+	credDigest string
 }
 
 type poolEntry struct {
@@ -102,12 +107,18 @@ func (p *TransportPool) Acquire(ctx context.Context, cfg ResolvedConfiguration, 
 	if err := validateResolved(cfg); err != nil {
 		return nil, err
 	}
+	credDigest := ""
+	if cfg.Credentials != nil {
+		sum := sha256.Sum256([]byte(cfg.Credentials.UserName + "\x00" + cfg.Credentials.Password))
+		credDigest = hex.EncodeToString(sum[:])
+	}
 	key := poolKey{
-		scope:     scope,
-		purpose:   purpose,
-		mode:      cfg.Mode,
-		profileID: normalizeGUIDLower(cfg.ProxyProfileID),
-		revision:  cfg.ProfileRevision,
+		scope:      scope,
+		purpose:    purpose,
+		mode:       cfg.Mode,
+		profileID:  normalizeGUIDLower(cfg.ProxyProfileID),
+		revision:   cfg.ProfileRevision,
+		credDigest: credDigest,
 	}
 
 	var toDispose []*http.Client
@@ -269,11 +280,19 @@ func (p *TransportPool) createClient(cfg ResolvedConfiguration) *http.Client {
 		p.configureTLS(tlsCfg)
 		transport.TLSClientConfig = tlsCfg
 	}
-	if cfg.Mode == ModeProxyProfile && cfg.ProxyEndpoint != nil {
+	if cfg.Mode == ModeLegacy {
+		// Legacy 模式显式继承系统/环境代理（Windows 自动感知注册表 Internet Settings），与强制直连 Direct (Proxy: nil) 严格区分。
+		transport.Proxy = netpolicy.SystemProxy
+	} else if cfg.Mode == ModeProxyProfile && cfg.ProxyEndpoint != nil {
 		proxyURL := *cfg.ProxyEndpoint
 		proxyURL.User = nil
 		switch strings.ToLower(proxyURL.Scheme) {
 		case "http", "https":
+			// 凭据放进 proxyURL.User：Go http.Transport 仅在 HTTPS CONNECT 握手或明文代理转发时发送 Proxy-Authorization，
+			// 绝不透传进 TLS 隧道泄露给远端 AI 上游，且同时覆盖主转发、目录抓取与 OAuth 全部链路。
+			if cfg.Credentials != nil {
+				proxyURL.User = url.UserPassword(cfg.Credentials.UserName, cfg.Credentials.Password)
+			}
 			transport.Proxy = http.ProxyURL(&proxyURL)
 		case "socks5":
 			if cfg.Credentials != nil {
@@ -285,7 +304,6 @@ func (p *TransportPool) createClient(cfg ResolvedConfiguration) *http.Client {
 			dialer := newSocks4Dialer(proxyURL.Host, strings.EqualFold(proxyURL.Scheme, "socks4a"), proxyCredentialsUser(cfg))
 			transport.DialContext = dialer.DialContext
 		}
-		// http/https 代理的显式凭据由 per-send 包装注入 Proxy-Authorization（见 RoundTrip）。
 	}
 	return &http.Client{
 		Transport: transport,

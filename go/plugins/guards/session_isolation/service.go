@@ -4,6 +4,7 @@ package session_isolation
 // 身份/设备指纹头不重写；亲和仅路由提示，绝非所有权证明。
 
 import (
+	"bytes"
 	"context"
 	crand "crypto/rand"
 	"crypto/sha256"
@@ -12,10 +13,83 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"sort"
 	"strings"
 	"time"
 )
+
+func unmarshalJSON(data []byte, dst any) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		if err == nil {
+			return errors.New("unexpected trailing JSON token")
+		}
+		return err
+	}
+	return nil
+}
+
+func findHeaderKeyCI(headers map[string]string, name string) (string, bool) {
+	for k := range headers {
+		if strings.EqualFold(k, name) {
+			return k, true
+		}
+	}
+	return "", false
+}
+
+func marshalAntigravityOrdered(root map[string]any) ([]byte, error) {
+	orderedKeys := []string{"project", "requestId", "model", "userAgent", "requestType", "request"}
+	emitted := make(map[string]bool, len(orderedKeys))
+	var buf bytes.Buffer
+	buf.WriteByte('{')
+	first := true
+	writeField := func(k string, v any) error {
+		kb, err := json.Marshal(k)
+		if err != nil {
+			return err
+		}
+		vb, err := json.Marshal(v)
+		if err != nil {
+			return err
+		}
+		if !first {
+			buf.WriteByte(',')
+		}
+		first = false
+		buf.Write(kb)
+		buf.WriteByte(':')
+		buf.Write(vb)
+		return nil
+	}
+	for _, k := range orderedKeys {
+		if v, ok := root[k]; ok {
+			if err := writeField(k, v); err != nil {
+				return nil, err
+			}
+			emitted[k] = true
+		}
+	}
+	var extra []string
+	for k := range root {
+		if !emitted[k] {
+			extra = append(extra, k)
+		}
+	}
+	sort.Strings(extra)
+	for _, k := range extra {
+		if err := writeField(k, root[k]); err != nil {
+			return nil, err
+		}
+	}
+	buf.WriteByte('}')
+	return buf.Bytes(), nil
+}
 
 // SessionHeaders 会话种子捕获头集合。
 var sessionHeaders = []string{
@@ -80,7 +154,7 @@ func Capture(clientScope string, headers map[string]string, originalRequestBody 
 		}
 	}
 	var root map[string]any
-	_ = json.Unmarshal([]byte(originalRequestBody), &root)
+	_ = unmarshalJSON([]byte(originalRequestBody), &root)
 	if root == nil {
 		root = map[string]any{}
 	}
@@ -93,12 +167,12 @@ func Capture(clientScope string, headers map[string]string, originalRequestBody 
 		codexMetadataRaw = "{}"
 	}
 	var codexMetadata map[string]any
-	_ = json.Unmarshal([]byte(codexMetadataRaw), &codexMetadata)
+	_ = unmarshalJSON([]byte(codexMetadataRaw), &codexMetadata)
 
 	metadata, _ := root["metadata"].(map[string]any)
 	rawAnthropicUserID := textOf(metadata["user_id"])
 	var anthropicUser map[string]any
-	_ = json.Unmarshal([]byte(orDefaultStr(rawAnthropicUserID, "{}")), &anthropicUser)
+	_ = unmarshalJSON([]byte(orDefaultStr(rawAnthropicUserID, "{}")), &anthropicUser)
 
 	session := firstNonEmpty(
 		textOf(root["prompt_cache_key"]),
@@ -173,15 +247,16 @@ func (svc *Service) Apply(ctx context.Context, context IsolationContext, account
 		return svc.Deriver.Derive(ctx, context.ClientScope, account.ProviderKey, account.AccountID, domain, seed)
 	}
 	var root map[string]any
-	_ = json.Unmarshal([]byte(preparedRequestBody), &root)
+	_ = unmarshalJSON([]byte(preparedRequestBody), &root)
+	bodyChanged := false
 	responses := strings.EqualFold(protocolType, "Responses")
 	openAI := responses || strings.EqualFold(protocolType, "OpenAI")
 	anthropic := strings.EqualFold(protocolType, "Anthropic")
 	gemini := strings.EqualFold(protocolType, "Gemini")
 
-	// 别名头可在任意协议的站点/仿真合并后存活；只重写确会转发的（捕获不发明头）。
+	// 别名头可在任意协议的站点/仿真合并后存活；大小写不敏感匹配，只重写确会转发的（捕获不发明头）。
 	// WorkBuddy 同名 X-Session-ID 是设备指纹而非会话 ID。
-	if _, has := headers["X-Session-Id"]; has {
+	if hk, has := findHeaderKeyCI(headers, "X-Session-Id"); has {
 		workbuddy, err := svc.isWorkBuddy(ctx, account)
 		if err != nil {
 			return IsolationResult{}, err
@@ -191,22 +266,22 @@ func (svc *Service) Apply(ctx context.Context, context IsolationContext, account
 			if derr != nil {
 				return IsolationResult{}, derr
 			}
-			headers["X-Session-Id"] = v
+			headers[hk] = v
 		}
 	}
-	if _, has := headers["X-Session-Affinity"]; has {
+	if hk, has := findHeaderKeyCI(headers, "X-Session-Affinity"); has {
 		v, err := derive("session", context.SessionSeed)
 		if err != nil {
 			return IsolationResult{}, err
 		}
-		headers["X-Session-Affinity"] = v
+		headers[hk] = v
 	}
-	if _, has := headers["X-Conversation-Id"]; has {
+	if hk, has := findHeaderKeyCI(headers, "X-Conversation-Id"); has {
 		v, err := derive("conversation", orDefaultStr(context.ConversationSeed, context.SessionSeed))
 		if err != nil {
 			return IsolationResult{}, err
 		}
-		headers["X-Conversation-Id"] = v
+		headers[hk] = v
 	}
 
 	session, err := derive("session", context.SessionSeed)
@@ -214,13 +289,13 @@ func (svc *Service) Apply(ctx context.Context, context IsolationContext, account
 		return IsolationResult{}, err
 	}
 	// Responses/Codex 主动生成 Session-Id 促成 prompt-cache 一致；其他协议只改已存在头。
-	if responses {
-		headers["Session-Id"] = session
-	} else if _, has := headers["Session-Id"]; has {
+	if hk, has := findHeaderKeyCI(headers, "Session-Id"); has {
+		headers[hk] = session
+	} else if responses {
 		headers["Session-Id"] = session
 	}
-	if _, has := headers["X-Claude-Code-Session-Id"]; has {
-		headers["X-Claude-Code-Session-Id"] = session
+	if hk, has := findHeaderKeyCI(headers, "X-Claude-Code-Session-Id"); has {
+		headers[hk] = session
 	}
 	for _, pair := range []struct {
 		name   string
@@ -230,26 +305,27 @@ func (svc *Service) Apply(ctx context.Context, context IsolationContext, account
 		{"Conversation_id", "conversation", orDefaultStr(context.ConversationSeed, context.SessionSeed)},
 		{"Thread-Id", "thread", orDefaultStr(context.ThreadSeed, context.SessionSeed)},
 	} {
-		if _, has := headers[pair.name]; has {
+		if hk, has := findHeaderKeyCI(headers, pair.name); has {
 			v, derr := derive(pair.domain, pair.seed)
 			if derr != nil {
 				return IsolationResult{}, derr
 			}
-			headers[pair.name] = v
+			headers[hk] = v
 		}
 	}
 	// 仅已知结构化会话字段；设备/窗口指纹元数据保持原样。
-	if codexRaw, has := headers["X-Codex-Turn-Metadata"]; has {
+	if hk, has := findHeaderKeyCI(headers, "X-Codex-Turn-Metadata"); has {
+		codexRaw := headers[hk]
 		var structured map[string]any
-		if json.Unmarshal([]byte(codexRaw), &structured) != nil || structured == nil {
-			delete(headers, "X-Codex-Turn-Metadata") // 不透明元数据无法安全改写会话
+		if unmarshalJSON([]byte(codexRaw), &structured) != nil || structured == nil {
+			delete(headers, hk) // 不透明元数据无法安全改写会话
 		} else {
 			originalRaw := headerOf(context.Headers, "X-Codex-Turn-Metadata")
 			if originalRaw == "" {
 				originalRaw = "{}"
 			}
 			var originalMetadata map[string]any
-			_ = json.Unmarshal([]byte(originalRaw), &originalMetadata)
+			_ = unmarshalJSON([]byte(originalRaw), &originalMetadata)
 			for _, pair := range []struct {
 				name   string
 				domain string
@@ -277,14 +353,16 @@ func (svc *Service) Apply(ctx context.Context, context IsolationContext, account
 			if merr != nil {
 				return IsolationResult{}, merr
 			}
-			headers["X-Codex-Turn-Metadata"] = string(b)
+			headers[hk] = string(b)
 		}
 	}
 	if openAI && root != nil {
 		if responses {
 			root["prompt_cache_key"] = session
+			bodyChanged = true
 		} else if _, has := root["prompt_cache_key"]; has {
 			root["prompt_cache_key"] = session
+			bodyChanged = true
 		}
 	}
 	if anthropic && root != nil {
@@ -292,11 +370,12 @@ func (svc *Service) Apply(ctx context.Context, context IsolationContext, account
 		if metadata, isObj := root["metadata"].(map[string]any); isObj {
 			if userID := textOf(metadata["user_id"]); userID != "" {
 				var structuredUser map[string]any
-				if json.Unmarshal([]byte(userID), &structuredUser) == nil && structuredUser != nil &&
+				if unmarshalJSON([]byte(userID), &structuredUser) == nil && structuredUser != nil &&
 					textOf(structuredUser["session_id"]) != "" {
 					structuredUser["session_id"] = session
 					b, _ := json.Marshal(structuredUser)
 					metadata["user_id"] = string(b)
+					bodyChanged = true
 				}
 			}
 		}
@@ -351,10 +430,17 @@ func (svc *Service) Apply(ctx context.Context, context IsolationContext, account
 			"used_claude_conservative": usedClaude,
 			"used_non_gemini_model":    usedNonGemini,
 		}
+		bodyChanged = true
 	}
 	body := preparedRequestBody
-	if root != nil {
-		b, merr := json.Marshal(root)
+	if bodyChanged && root != nil {
+		var b []byte
+		var merr error
+		if gemini && isAntigravity {
+			b, merr = marshalAntigravityOrdered(root)
+		} else {
+			b, merr = json.Marshal(root)
+		}
 		if merr != nil {
 			return IsolationResult{}, merr
 		}

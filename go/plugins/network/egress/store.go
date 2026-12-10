@@ -212,8 +212,8 @@ func (s *PolicyStore) setInTx(ctx context.Context, conn sqlExecer, account Accou
 			return AccountNetworkPolicyState{}, err
 		}
 	} else {
-		if _, err := conn.ExecContext(ctx, "UPDATE AccountNetworkPolicies SET Mode=?, ProxyProfileId=?, Revision=?, CreatedAtUtcTicks=?, UpdatedAtUtcTicks=? WHERE ProviderKey=? AND AccountId=? COLLATE NOCASE",
-			selection.Mode, selection.ProxyProfileID, revision, createdAt, now, account.ProviderKey, account.AccountID); err != nil {
+		if _, err := conn.ExecContext(ctx, "UPDATE AccountNetworkPolicies SET Mode=?, ProxyProfileId=?, Revision=?, UpdatedAtUtcTicks=? WHERE ProviderKey=? AND AccountId=? COLLATE NOCASE",
+			selection.Mode, selection.ProxyProfileID, revision, now, account.ProviderKey, account.AccountID); err != nil {
 			return AccountNetworkPolicyState{}, err
 		}
 	}

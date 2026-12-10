@@ -134,7 +134,7 @@ func CheckBudgets(ctx context.Context, reader *sql.DB, keyID string, budgets []G
 		if b.TokenLimit > 0 && tokens >= b.TokenLimit {
 			return "当前周期的 token 预算已用完。", nil
 		}
-		if b.CostLimitUsd.Float64() > 0 && (cost.Float64() >= b.CostLimitUsd.Float64() || unknown) {
+		if b.CostLimitUsd.Sign() > 0 && (cost.Cmp(b.CostLimitUsd) >= 0 || unknown) {
 			if unknown {
 				return "当前周期存在未定价用量，金额预算已暂停。请先配置价格，等待新周期或改用 token 预算。", nil
 			}
@@ -180,6 +180,9 @@ func WrapKeepAliveResponseWriter(w http.ResponseWriter, keepAliveEnabled bool, k
 }
 
 func (k *KeepAliveResponseWriter) Header() http.Header { return k.inner.Header() }
+
+// Unwrap 暴露底层 ResponseWriter，确保 http.NewResponseController(w).SetWriteDeadline 等能力穿透生效。
+func (k *KeepAliveResponseWriter) Unwrap() http.ResponseWriter { return k.inner }
 
 func (k *KeepAliveResponseWriter) WriteHeader(code int) {
 	k.mu.Lock()
@@ -317,6 +320,8 @@ func (h *LifecycleHook) OnRequestReceived(ctx context.Context, hc *pluginsdk.Hoo
 	}
 
 	opts := h.Settings.Current()
+	hc.Values["gateway.enhancements.loop_detection"] = opts.LoopDetectionEnabled
+	hc.Values["gateway.enhancements.extended_head_buffer"] = opts.ExtendedHeadBufferEnabled
 	if opts.KeepAliveEnabled {
 		hc.Values[hookValuesWrapKey] = func(w http.ResponseWriter) (http.ResponseWriter, func()) {
 			kw, stop := WrapKeepAliveResponseWriter(w, opts.KeepAliveEnabled, opts.KeepAliveSeconds)
@@ -331,7 +336,7 @@ func (h *LifecycleHook) OnRequestReceived(ctx context.Context, hc *pluginsdk.Hoo
 	}
 	var matching []GatewayKeyBudget
 	for _, b := range opts.Budgets {
-		if strings.EqualFold(b.KeyID, hc.AccessKey.ID) && (b.TokenLimit > 0 || b.CostLimitUsd.Float64() > 0) {
+		if strings.EqualFold(b.KeyID, hc.AccessKey.ID) && (b.TokenLimit > 0 || b.CostLimitUsd.Sign() > 0) {
 			matching = append(matching, b)
 		}
 	}

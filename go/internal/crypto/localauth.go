@@ -178,7 +178,7 @@ func (l *LocalAuthSettings) TrySetInitialPassword(password string) (bool, error)
 	if err != nil {
 		return false, err
 	}
-	if data.PasswordHash != "" {
+	if data.PasswordHash != "" && !matchesPublished(data.PasswordHash, PublishedPasswordHashHash) {
 		return false, nil
 	}
 	data.PasswordHash = HashPassword(password)

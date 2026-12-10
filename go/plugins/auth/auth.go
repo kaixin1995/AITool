@@ -235,7 +235,11 @@ func (p *Plugin) handleLogin(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	res := crypto.VerifyPassword(req.Password, mustHash(w, p.Auth))
+	hash := mustHash(w, p.Auth)
+	if hash == "" {
+		return
+	}
+	res := crypto.VerifyPassword(req.Password, hash)
 	if !res.OK {
 		if ip != "" && p.Limiter != nil {
 			p.Limiter.RecordFailure(ip)
@@ -354,6 +358,14 @@ func (p *Plugin) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		writeFail(w, http.StatusUnauthorized, "未认证", "unauthenticated")
 		return
 	}
+	ip := clientIP(r)
+	if ip != "" && p.Limiter != nil {
+		if remaining := p.Limiter.CheckLocked(ip); remaining != nil {
+			w.Header().Set("Retry-After", strconv.Itoa(*remaining))
+			writeFail(w, http.StatusOK, fmt.Sprintf("尝试次数过多，IP 已被临时封禁，请 %d 秒后再试", *remaining), "rate_limited")
+			return
+		}
+	}
 	var req changePasswordRequest
 	if !readBody(w, r, &req) {
 		return
@@ -387,13 +399,21 @@ func (p *Plugin) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if res := crypto.VerifyPassword(req.CurrentPassword, hash); !res.OK {
+		if ip != "" && p.Limiter != nil {
+			p.Limiter.RecordFailure(ip)
+		}
 		writeFail(w, http.StatusOK, "当前密码错误", "invalid_credentials")
 		return
+	}
+	if ip != "" && p.Limiter != nil {
+		p.Limiter.RecordSuccess(ip)
 	}
 	if err := p.Auth.SavePasswordHash(crypto.HashPassword(req.NewPassword)); err != nil {
 		writeFail(w, http.StatusInternalServerError, "保存新密码失败", domain.ErrInternal)
 		return
 	}
+	// 密码变更后吊销全部存量 RefreshToken，避免旧会话继续换发新 AccessToken。
+	_ = p.JWT.RevokeAll(r.Context())
 	tokens, err := p.JWT.IssueTokens(r.Context(), sub)
 	if err != nil {
 		writeFail(w, http.StatusInternalServerError, "签发令牌失败", domain.ErrInternal)

@@ -243,10 +243,11 @@ func (s *ProbeService) buildCandidate(ctx context.Context, site domain.Site, mod
 		}
 	}
 
-	// 普通非 Google 托管的 Gemini 兼容站仍按 OpenAI chat/completions 探活；仅 Antigravity+Google 托管走 v1internal Gemini 信封。
+	// 普通非 Google 托管且非 Antigravity 域名的 Gemini 兼容站按 OpenAI chat/completions 探活；
+	// Google 托管站点（含反代自定义域名）或 Antigravity 域名走 v1internal Gemini 信封。
 	actualProto := proto
 	if strings.EqualFold(proto, metadata.ProtocolGemini) &&
-		!(strings.EqualFold(ms, domain.ManagedSourceGoogle) && protocore.IsAntigravityTarget(site.BaseUrl)) {
+		!(strings.EqualFold(ms, domain.ManagedSourceGoogle) || protocore.IsAntigravityTarget(site.BaseUrl)) {
 		actualProto = metadata.ProtocolOpenAI
 	}
 

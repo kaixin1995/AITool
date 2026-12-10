@@ -26,6 +26,7 @@ type eventSub struct {
 	topics  map[string]struct{}
 	handler pluginsdk.EventHandler
 	ch      chan pluginsdk.Event
+	done    chan struct{}
 	once    sync.Once
 }
 
@@ -42,6 +43,7 @@ func (b *EventBus) Subscribe(topics []string, handler pluginsdk.EventHandler) fu
 		topics:  make(map[string]struct{}, len(topics)),
 		handler: handler,
 		ch:      make(chan pluginsdk.Event, eventQueueSize),
+		done:    make(chan struct{}),
 	}
 	for _, t := range topics {
 		sub.topics[t] = struct{}{}
@@ -65,21 +67,34 @@ func (b *EventBus) unsubscribe(sub *eventSub) {
 		}
 	}
 	b.mu.Unlock()
-	sub.once.Do(func() { close(sub.ch) })
+	sub.once.Do(func() { close(sub.done) })
 }
 
-// dispatch 单订阅者单 goroutine，保序消费自身队列。
+// dispatch 单订阅者单 goroutine，保序消费自身队列；通过 done 信号关闭而永不 close(ch)，避免并发 Publish panic。
 func (b *EventBus) dispatch(sub *eventSub) {
 	defer b.wg.Done()
-	for evt := range sub.ch {
-		func() {
-			defer func() {
-				if r := recover(); r != nil && b.logger != nil {
-					b.logger.Error("kernel: 事件处理器 panic", "topic", evt.Topic, "panic", r)
-				}
-			}()
-			_ = sub.handler(context.Background(), evt)
+	runHandler := func(evt pluginsdk.Event) {
+		defer func() {
+			if r := recover(); r != nil && b.logger != nil {
+				b.logger.Error("kernel: 事件处理器 panic", "topic", evt.Topic, "panic", r)
+			}
 		}()
+		_ = sub.handler(context.Background(), evt)
+	}
+	for {
+		select {
+		case evt := <-sub.ch:
+			runHandler(evt)
+		case <-sub.done:
+			for {
+				select {
+				case evt := <-sub.ch:
+					runHandler(evt)
+				default:
+					return
+				}
+			}
+		}
 	}
 }
 
@@ -99,6 +114,7 @@ func (b *EventBus) Publish(topic string, payload any) {
 	b.mu.RUnlock()
 	for _, s := range matched {
 		select {
+		case <-s.done:
 		case s.ch <- evt:
 		default:
 			b.dropped.Add(1)
@@ -122,7 +138,7 @@ func (b *EventBus) Close() {
 	b.subs = nil
 	b.mu.Unlock()
 	for _, s := range subs {
-		s.once.Do(func() { close(s.ch) })
+		s.once.Do(func() { close(s.done) })
 	}
 	b.wg.Wait()
 }

@@ -8,7 +8,6 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
-	"encoding/base64"
 	"io"
 	"net/http"
 
@@ -82,19 +81,8 @@ func (p *policyRoundTripper) RoundTrip(req *http.Request) (*http.Response, error
 	if err != nil {
 		return nil, err
 	}
-	// http/https 代理的显式凭据：Proxy-Authorization 逐请求注入（不落共享默认头）。
-	if cfg.Mode == ModeProxyProfile && cfg.Credentials != nil && cfg.ProxyEndpoint != nil {
-		scheme := strings.ToLower(cfg.ProxyEndpoint.Scheme)
-		if scheme == "http" || scheme == "https" {
-			// http.Transport 的 Proxy 函数在连接建立期读取请求头；此处克隆请求附加。
-			req2 := req.Clone(req.Context())
-			if req2.Header.Get("Proxy-Authorization") == "" {
-				req2.Header.Set("Proxy-Authorization", "Basic "+base64.StdEncoding.EncodeToString(
-					[]byte(cfg.Credentials.UserName+":"+cfg.Credentials.Password)))
-			}
-			req = req2
-		}
-	}
+	// http/https 与 socks5 代理凭据已由 TransportPool.createClient 注入隔离 proxyURL.User，
+	// 此处绝不往业务 req.Header 写入 Proxy-Authorization（防止经 TLS 隧道泄露给远端上游）。
 	resp, err := lease.Client().Do(req)
 	if err != nil {
 		lease.Release()
