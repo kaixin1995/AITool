@@ -18,4 +18,24 @@ describe('Compatibility 页面状态', () => {
       scope: 'bridge'
     }]))).toEqual([{ op: 'rename', from: 'old', to: 'new', scope: 'bridge' }])
   })
+
+  it('支持解析与序列化虚拟化扩展规则操作码', () => {
+    const parsed = parseCompatibilityRules(JSON.stringify([
+      { op: 'sanitize_schema', value: 'flatten', scope: 'all' },
+      { op: 'sanitize_prompt', value: 'official_framing', scope: 'bridge' },
+      { op: 'virtualize_tools', value: 'text_bridge', scope: 'passthrough' },
+      { op: 'virtualize_tools' }
+    ]))
+    expect(parsed).toEqual([
+      expect.objectContaining({ op: 'sanitize_schema', value: 'flatten', scope: 'all' }),
+      expect.objectContaining({ op: 'sanitize_prompt', value: 'official_framing', scope: 'bridge' }),
+      expect.objectContaining({ op: 'virtualize_tools', value: 'text_bridge', scope: 'passthrough' }),
+      expect.objectContaining({ op: 'virtualize_tools', value: 'official_shadow', scope: 'all' })
+    ])
+    expect(JSON.parse(serializeCompatibilityRules(parsed.slice(0, 3)))).toEqual([
+      { op: 'sanitize_schema', value: 'flatten', scope: 'all' },
+      { op: 'sanitize_prompt', value: 'official_framing', scope: 'bridge' },
+      { op: 'virtualize_tools', value: 'text_bridge', scope: 'passthrough' }
+    ])
+  })
 })

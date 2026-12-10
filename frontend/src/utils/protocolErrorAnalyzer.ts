@@ -30,7 +30,27 @@ export function analyzeProtocolError(
       category: 'missing_field',
       title: `Gemini Schema 校验失败: 缺少 ${missingProp}`,
       detail: `Google Antigravity/Gemini 上游在解析 tools 参数定义时，Schema 声明了 required 但属性列表中缺少 \`${missingProp}\` 的定义。`,
-      suggestedAction: `建议检查客户端传入的 tools parameters JSON Schema，或使用【🤖 AI 深度诊断】分析该参数结构。`
+      suggestedAction: `建议启用 \`sanitize_schema (flatten)\` 规则自动净化展平工具 Schema，或使用【🤖 AI 深度诊断】分析该参数结构。`,
+      recommendedRule: {
+        op: 'sanitize_schema',
+        value: 'flatten',
+        scope: 'all'
+      }
+    }
+  }
+
+  // 1b. 工具 Schema 联合/结构校验失败（如 Devin invalid_argument、oneOf/anyOf/input_schema/parameters 不兼容）
+  if (/invalid_argument.*(?:try a different model|schema|tool)|(?:oneOf|anyOf|input_schema|tools\[\d+\]\.parameters).*(?:not supported|invalid|disallowed|rejected)/i.test(err)) {
+    return {
+      category: 'unsupported_field',
+      title: '工具 JSON Schema 校验被上游拒绝',
+      detail: '上游模型严格校验工具参数 Schema（常见于顶层 oneOf/anyOf、$schema/$ref 或非官方工具命名）。',
+      suggestedAction: '建议启用 `sanitize_schema (flatten)` 展平复杂工具 Schema；若渠道严禁自定义工具，可启用 `virtualize_tools (text_bridge)` 切换零 tools 纯正文桥。',
+      recommendedRule: {
+        op: 'sanitize_schema',
+        value: 'flatten',
+        scope: 'all'
+      }
     }
   }
 

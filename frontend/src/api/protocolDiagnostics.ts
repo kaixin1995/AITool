@@ -4,7 +4,14 @@ export type ProtocolDiagnosticsDirection = 'request' | 'response'
 export type ProtocolName = 'OpenAI' | 'Anthropic' | 'Responses' | 'Gemini'
 
 export interface ProtocolDiagnosticsTrialRule {
-  op: 'strip' | 'rename' | 'default' | 'keep_reasoning'
+  op:
+    | 'strip'
+    | 'rename'
+    | 'default'
+    | 'keep_reasoning'
+    | 'sanitize_schema'
+    | 'sanitize_prompt'
+    | 'virtualize_tools'
   target?: string
   from?: string
   to?: string
