@@ -8,6 +8,8 @@ export interface ModelListItem {
   overrideReasoningEffort: string
   compatibilityProfileId: string | null
   siteCount: number
+  clientEmulation?: string
+  extraHeadersJson?: string
 }
 export interface ModelVendorGroup {
   vendorName: string
@@ -60,11 +62,49 @@ export async function toggleModel(id: string): Promise<{ isEnabled: boolean }> {
   return httpPost<{ isEnabled: boolean }>(`/api/admin/models/${id}/toggle`)
 }
 
+export interface BatchDeleteModelsResult {
+  deletedModels: number
+  deletedMappings: number
+  deletedMonitors: number
+}
+
 export async function deleteModel(id: string): Promise<void> {
   await httpDelete(`/api/admin/models/${id}`)
 }
-export async function clearAllModels(): Promise<{ deletedModels: number; deletedMappings: number; deletedMonitors: number }> {
-  return httpPost<{ deletedModels: number; deletedMappings: number; deletedMonitors: number }>('/api/admin/models/clear-all')
+export async function batchDeleteModels(modelIds: string[]): Promise<BatchDeleteModelsResult> {
+  return httpPost<BatchDeleteModelsResult>('/api/admin/models/batch-delete', { modelIds })
+}
+export async function clearAllModels(): Promise<BatchDeleteModelsResult> {
+  return httpPost<BatchDeleteModelsResult>('/api/admin/models/clear-all')
+}
+export type HeaderPresetApplyMode =
+  | 'replace'
+  | 'merge_headers'
+  | 'replace_emulation_merge_headers'
+
+export interface ApplyModelHeaderPresetPayload {
+  modelIds: string[]
+  clientEmulation: string
+  extraHeadersJson?: string
+  applyMode?: HeaderPresetApplyMode
+}
+
+export interface AppliedModelHeaderPresetItem {
+  id: string
+  modelName: string
+  clientEmulation: string
+  extraHeadersJson: string
+}
+
+export interface ApplyModelHeaderPresetResult {
+  updatedCount: number
+  items: AppliedModelHeaderPresetItem[]
+}
+
+export async function applyModelHeaderPreset(
+  payload: ApplyModelHeaderPresetPayload
+): Promise<ApplyModelHeaderPresetResult> {
+  return httpPost<ApplyModelHeaderPresetResult>('/api/admin/models/apply-header-preset', payload)
 }
 export async function getVendorCatalog(): Promise<ModelVendorCatalog> {
   return httpGet<ModelVendorCatalog>('/api/admin/models/vendor-catalog')

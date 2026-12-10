@@ -34,15 +34,32 @@ export interface SystemSettings {
   oauthInspectionCacheEnabled: boolean
   responsesUnknownItemPolicy: string
   defaultAiTargetMappingId: string | null
+  defaultAiReasoningEffort?: string | null
   lastUsageLogPrunedAt: string | null
   lastUsageLogPrunedCount: number
+}
+
+export type AiAssistantTargetKind = 'pool' | 'single'
+
+export interface AiAssistantTargetOption {
+  value: string
+  kind: AiAssistantTargetKind
+  groupId: string
+  groupName: string
+  modelName: string
+  label: string
+  memberCount: number
 }
 
 export async function getSystemSettings(): Promise<SystemSettings> {
   return httpGet<SystemSettings>('/api/admin/system/settings')
 }
 
-export async function updateSystemSettings(payload: SystemSettings): Promise<void> {
+export async function getAiAssistantTargets(): Promise<AiAssistantTargetOption[]> {
+  return httpGet<AiAssistantTargetOption[]>('/api/admin/system/ai-targets')
+}
+
+export async function updateSystemSettings(payload: Partial<SystemSettings>): Promise<void> {
   await httpPut('/api/admin/system/settings', payload)
 }
 

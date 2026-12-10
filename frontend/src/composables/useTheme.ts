@@ -10,16 +10,23 @@ const isDark = ref<boolean>(loadInitialTheme())
 const skin = ref<SkinMode>(loadInitialSkin())
 
 function loadInitialTheme(): boolean {
-  const stored = localStorage.getItem(THEME_KEY)
-  if (stored === 'dark') return true
-  if (stored === 'light') return false
-  return window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false
+  if (typeof localStorage !== 'undefined') {
+    const stored = localStorage.getItem(THEME_KEY)
+    if (stored === 'dark') return true
+    if (stored === 'light') return false
+  }
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    return window.matchMedia('(prefers-color-scheme: dark)').matches
+  }
+  return false
 }
 
 function loadInitialSkin(): SkinMode {
-  const stored = localStorage.getItem(SKIN_KEY)
-  if (stored === 'modern' || stored === 'classic' || stored === 'cpa') {
-    return stored
+  if (typeof localStorage !== 'undefined') {
+    const stored = localStorage.getItem(SKIN_KEY)
+    if (stored === 'modern' || stored === 'classic' || stored === 'cpa') {
+      return stored
+    }
   }
   return 'modern'
 }
@@ -248,6 +255,7 @@ const modernDarkOverrides: GlobalThemeOverrides = {
 }
 
 function applyAttributes(dark: boolean, sk: SkinMode): void {
+  if (typeof document === 'undefined' || !document.documentElement) return
   document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light')
   document.documentElement.setAttribute('data-skin', sk)
   // 同步 Tailwind dark: 变体（darkMode: selector 策略依赖 <html> 上的 .dark 类）。
@@ -258,10 +266,28 @@ function applyAttributes(dark: boolean, sk: SkinMode): void {
 applyAttributes(isDark.value, skin.value)
 
 watch([isDark, skin], ([dark, sk]) => {
-  localStorage.setItem(THEME_KEY, dark ? 'dark' : 'light')
-  localStorage.setItem(SKIN_KEY, sk)
+  if (typeof localStorage !== 'undefined') {
+    localStorage.setItem(THEME_KEY, dark ? 'dark' : 'light')
+    localStorage.setItem(SKIN_KEY, sk)
+  }
   applyAttributes(dark, sk)
 })
+
+export function mergeThemeOverrides(
+  base: GlobalThemeOverrides,
+  dark: GlobalThemeOverrides
+): GlobalThemeOverrides {
+  return {
+    ...base,
+    ...dark,
+    common: { ...base.common, ...dark.common },
+    Card: { ...base.Card, ...dark.Card },
+    Menu: { ...base.Menu, ...dark.Menu },
+    Button: { ...base.Button, ...dark.Button },
+    Checkbox: { ...base.Checkbox, ...dark.Checkbox },
+    Radio: { ...base.Radio, ...dark.Radio }
+  }
+}
 
 export function useTheme() {
   const naiveTheme = computed(() => (isDark.value ? darkTheme : null))
@@ -270,10 +296,10 @@ export function useTheme() {
       case 'cpa':
         return isDark.value ? cpaDarkOverrides : cpaThemeOverrides
       case 'classic':
-        return isDark.value ? { ...classicThemeOverrides, ...classicDarkOverrides } : classicThemeOverrides
+        return isDark.value ? mergeThemeOverrides(classicThemeOverrides, classicDarkOverrides) : classicThemeOverrides
       case 'modern':
       default:
-        return isDark.value ? { ...modernThemeOverrides, ...modernDarkOverrides } : modernThemeOverrides
+        return isDark.value ? mergeThemeOverrides(modernThemeOverrides, modernDarkOverrides) : modernThemeOverrides
     }
   })
 

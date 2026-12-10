@@ -17,6 +17,7 @@ import (
 	"strings"
 
 	"github.com/kaixin1995/AITool/go/internal/domain"
+	"github.com/kaixin1995/AITool/go/internal/metadata"
 	"github.com/kaixin1995/AITool/go/internal/pricing"
 	"github.com/kaixin1995/AITool/go/internal/storage"
 	"github.com/kaixin1995/AITool/go/internal/vendorcatalog"
@@ -89,6 +90,8 @@ type modelListItem struct {
 	OverrideReasoningEffort string  `json:"overrideReasoningEffort"`
 	CompatibilityProfileId  *string `json:"compatibilityProfileId"`
 	SiteCount               int     `json:"siteCount"`
+	ClientEmulation         string  `json:"clientEmulation"`
+	ExtraHeadersJson        string  `json:"extraHeadersJson"`
 }
 
 type vendorGroup struct {
@@ -157,7 +160,9 @@ func (p *Plugin) listModels(w http.ResponseWriter, r *http.Request) {
 		item := modelListItem{
 			Id: m.Id, ModelName: m.ModelName, DisplayName: m.DisplayName, IsEnabled: m.IsEnabled,
 			OverrideReasoningEffort: m.OverrideReasoningEffort, CompatibilityProfileId: m.CompatibilityProfileId,
-			SiteCount: siteCounts[strings.ToLower(m.Id)],
+			SiteCount:        siteCounts[strings.ToLower(m.Id)],
+			ClientEmulation:  metadata.NormalizeEmulationPreservingCustom(m.ClientEmulation),
+			ExtraHeadersJson: deref(m.ExtraHeadersJson),
 		}
 		// GroupBy(x => x.vendor, 忽略厂商名大小写)：以组键（首个出现的厂商定义）为准。
 		key := strings.ToLower(v.VendorName)

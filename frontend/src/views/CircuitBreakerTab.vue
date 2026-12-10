@@ -3,12 +3,20 @@ import { onMounted, onUnmounted, ref } from 'vue'
 import { NCard, NButton, NSpace, NTag, NEmpty, NAlert, NPopconfirm, useMessage } from 'naive-ui'
 import * as api from '@/api/circuitBreaker'
 import type { CircuitBreakerRoute } from '@/api/circuitBreaker'
+import { ApiError } from '@/api/http'
 
 const message = useMessage()
 const loading = ref(false)
 const routes = ref<CircuitBreakerRoute[]>([])
 const loadError = ref('')
 let timer: ReturnType<typeof setInterval> | null = null
+
+function stopPolling(): void {
+  if (timer) {
+    clearInterval(timer)
+    timer = null
+  }
+}
 
 async function load(): Promise<void> {
   if (loading.value) return
@@ -18,7 +26,13 @@ async function load(): Promise<void> {
     routes.value = resp.routes ?? []
     loadError.value = ''
   } catch (e) {
-    loadError.value = (e as Error).message || '加载熔断状态失败，请检查开发者功能和登录状态'
+    const status = e instanceof ApiError ? e.status : (e as { status?: number })?.status
+    if (status === 404) {
+      stopPolling()
+      loadError.value = '开发者调用追踪功能未启用，已停止自动刷新'
+    } else {
+      loadError.value = (e as Error).message || '加载熔断状态失败，请检查开发者功能和登录状态'
+    }
   } finally { loading.value = false }
 }
 

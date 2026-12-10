@@ -10,6 +10,7 @@ import {
   type DataTableColumns
 } from 'naive-ui'
 import { getDeveloperConcurrency, type DeveloperConcurrencyItem } from '@/api/developer'
+import { ApiError } from '@/api/http'
 
 const props = defineProps<{
   embedded?: boolean
@@ -20,6 +21,15 @@ const loading = ref(false)
 const error = ref('')
 const refreshedAt = ref('')
 let timer: ReturnType<typeof setInterval> | null = null
+let pollingStopped = false
+
+function stopPolling(): void {
+  pollingStopped = true
+  if (timer) {
+    clearInterval(timer)
+    timer = null
+  }
+}
 
 async function loadConcurrency(): Promise<void> {
   if (loading.value) return
@@ -30,7 +40,13 @@ async function loadConcurrency(): Promise<void> {
     concurrency.value = Array.isArray(data.items) ? data.items : []
     refreshedAt.value = data.refreshedAt || new Date().toLocaleTimeString('zh-CN')
   } catch (err: any) {
-    error.value = err?.message || '获取并发监控数据失败'
+    const status = err instanceof ApiError ? err.status : err?.status
+    if (status === 404) {
+      stopPolling()
+      error.value = '开发者调用追踪功能未启用，已停止自动刷新'
+    } else {
+      error.value = err?.message || '获取并发监控数据失败'
+    }
   } finally {
     loading.value = false
   }
@@ -83,7 +99,7 @@ const columns = computed<DataTableColumns<DeveloperConcurrencyItem>>(() => [
 ])
 
 function handleVisibilityChange(): void {
-  if (document.visibilityState === 'visible') {
+  if (!pollingStopped && document.visibilityState === 'visible') {
     void loadConcurrency()
   }
 }

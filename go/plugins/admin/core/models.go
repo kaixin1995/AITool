@@ -7,6 +7,8 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"sort"
 	"strings"
@@ -15,6 +17,8 @@ import (
 
 	"github.com/kaixin1995/AITool/go/internal/clientemulation"
 	"github.com/kaixin1995/AITool/go/internal/domain"
+	"github.com/kaixin1995/AITool/go/internal/metadata"
+	"github.com/kaixin1995/AITool/go/internal/routegraph"
 	"github.com/kaixin1995/AITool/go/internal/storage"
 )
 
@@ -22,6 +26,7 @@ func (p *Plugin) mountModels(r chi.Router) {
 	r.Get("/", p.listModels)
 	r.Post("/", p.createModel)
 	r.Post("/clear-all", p.clearAllModels)
+	r.Post("/batch-delete", p.batchDeleteModels)
 	r.Get("/vendor-catalog", p.getVendorCatalog)
 	r.Put("/vendor-catalog", p.saveVendorCatalog)
 	r.Get("/pricing", p.getModelPricing)
@@ -29,6 +34,7 @@ func (p *Plugin) mountModels(r chi.Router) {
 	r.Post("/pricing/source-fetch", p.pricingSourceFetch)
 	r.Post("/pricing/ai-plan", p.pricingAiPlan)
 	r.Post("/pricing/ai-query", p.pricingAiQuery)
+	r.Post("/apply-header-preset", p.applyModelHeaderPreset)
 	r.Get("/{id}", p.getModelDetail)
 	r.Put("/{id}", p.updateModel)
 	r.Post("/{id}/toggle", p.toggleModel)
@@ -92,7 +98,7 @@ func (p *Plugin) createModel(w http.ResponseWriter, r *http.Request) {
 		Id: newGUID(), ModelName: modelName,
 		DisplayName: displayName,
 		ModelType:   "chat", OverrideReasoningEffort: strings.TrimSpace(in.OverrideReasoningEffort),
-		ClientEmulation: domain.NormalizeEmulation(orDefault(in.ClientEmulation, domain.EmulationNone)),
+		ClientEmulation: metadata.NormalizeEmulationPreservingCustom(in.ClientEmulation),
 		IsEnabled:       in.IsEnabled == nil || *in.IsEnabled,
 		CreatedAt:       domain.NowDbTime(),
 	}
@@ -158,8 +164,8 @@ func (p *Plugin) updateModel(w http.ResponseWriter, r *http.Request) {
 			m.CompatibilityProfileId = &t
 		}
 	}
-	if in.ClientEmulation != "" {
-		m.ClientEmulation = domain.NormalizeEmulation(in.ClientEmulation)
+	if strings.TrimSpace(in.ClientEmulation) != "" {
+		m.ClientEmulation = metadata.NormalizeEmulationPreservingCustom(in.ClientEmulation)
 	}
 	if in.ExtraHeadersJson != nil {
 		if trimmed := strings.TrimSpace(*in.ExtraHeadersJson); trimmed == "" {
@@ -233,8 +239,93 @@ func cleanupEmptyNonPoolEntriesTx(ctx context.Context, tx *sql.Tx, affected map[
 	return nil
 }
 
+type deleteModelsSummary struct {
+	DeletedModels   int64
+	DeletedMappings int64
+	DeletedMonitors int64
+}
+
+// deleteModelsByIDsTx 在单个事务内按模型 ID 批量级联删除模型、站点映射、健康监控、直连路由规则与空非号池入口，
+// 并将检测任务关联外键置空。返回实际删除条数。
+func deleteModelsByIDsTx(ctx context.Context, tx *sql.Tx, rawIDs []string) (deleteModelsSummary, error) {
+	var summary deleteModelsSummary
+	seen := make(map[string]struct{}, len(rawIDs))
+	targetModels := make([]domain.ModelLibraryItem, 0, len(rawIDs))
+	for _, raw := range rawIDs {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		key := strings.ToLower(trimmed)
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		var m domain.ModelLibraryItem
+		found, err := storage.QueryFirst(ctx, tx, &m, `LOWER(Id) = LOWER(?)`, trimmed)
+		if err != nil {
+			return summary, err
+		}
+		if found {
+			targetModels = append(targetModels, m)
+		}
+	}
+	if len(targetModels) == 0 {
+		return summary, nil
+	}
+
+	affectedEntries := map[string]struct{}{}
+	for _, m := range targetModels {
+		var mappings []domain.SiteModelMapping
+		if err := storage.QueryAll(ctx, tx, &mappings, `LOWER(ModelLibraryItemId) = LOWER(?)`, m.Id); err != nil {
+			return summary, err
+		}
+		for _, mp := range mappings {
+			if err := deleteDirectRulesForMappingTx(ctx, tx, mp.SiteId, mp.RemoteModelName, affectedEntries); err != nil {
+				return summary, err
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE DetectionTasks SET SiteModelMappingId = NULL WHERE LOWER(SiteModelMappingId) = LOWER(?)`, mp.Id); err != nil {
+				return summary, err
+			}
+		}
+		resMap, err := tx.ExecContext(ctx, `DELETE FROM SiteModelMappings WHERE LOWER(ModelLibraryItemId) = LOWER(?)`, m.Id)
+		if err != nil {
+			return summary, err
+		}
+		if n, _ := resMap.RowsAffected(); n > 0 {
+			summary.DeletedMappings += n
+		}
+		resMon, err := tx.ExecContext(ctx, `DELETE FROM ModelHealthMonitors WHERE LOWER(ModelLibraryItemId) = LOWER(?)`, m.Id)
+		if err != nil {
+			return summary, err
+		}
+		if n, _ := resMon.RowsAffected(); n > 0 {
+			summary.DeletedMonitors += n
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE DetectionTasks SET ModelLibraryItemId = NULL WHERE LOWER(ModelLibraryItemId) = LOWER(?)`, m.Id); err != nil {
+			return summary, err
+		}
+		n, err := storage.Delete(ctx, tx, &domain.ModelLibraryItem{}, `LOWER(Id) = LOWER(?)`, m.Id)
+		if err != nil {
+			return summary, err
+		}
+		summary.DeletedModels += n
+	}
+
+	if err := cleanupEmptyNonPoolEntriesTx(ctx, tx, affectedEntries); err != nil {
+		return summary, err
+	}
+	return summary, nil
+}
+
 func (p *Plugin) deleteModel(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	release, gerr := routegraph.Acquire(ctx)
+	if gerr != nil {
+		fail(w, http.StatusServiceUnavailable, gerr.Error(), domain.ErrInternal)
+		return
+	}
+	defer release()
 	id := chi.URLParam(r, "id")
 	var m domain.ModelLibraryItem
 	found, err := storage.QueryFirst(ctx, p.d.Reader, &m, `LOWER(Id) = LOWER(?)`, id)
@@ -259,41 +350,13 @@ func (p *Plugin) deleteModel(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
-	var mappings []domain.SiteModelMapping
-	if err := storage.QueryAll(ctx, tx, &mappings, `LOWER(ModelLibraryItemId) = LOWER(?)`, m.Id); err != nil {
-		fail(w, 500, err.Error(), domain.ErrInternal)
-		return
-	}
-	affectedEntries := map[string]struct{}{}
-	for _, mp := range mappings {
-		if err := deleteDirectRulesForMappingTx(ctx, tx, mp.SiteId, mp.RemoteModelName, affectedEntries); err != nil {
-			fail(w, 500, err.Error(), domain.ErrInternal)
-			return
-		}
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM SiteModelMappings WHERE LOWER(ModelLibraryItemId) = LOWER(?)`, m.Id); err != nil {
-		fail(w, 500, err.Error(), domain.ErrInternal)
-		return
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM ModelHealthMonitors WHERE LOWER(ModelLibraryItemId) = LOWER(?)`, m.Id); err != nil {
-		fail(w, 500, err.Error(), domain.ErrInternal)
-		return
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE DetectionTasks SET ModelLibraryItemId = NULL WHERE LOWER(ModelLibraryItemId) = LOWER(?)`, m.Id); err != nil {
-		fail(w, 500, err.Error(), domain.ErrInternal)
-		return
-	}
-	n, err := storage.Delete(ctx, tx, &domain.ModelLibraryItem{}, `LOWER(Id) = LOWER(?)`, m.Id)
+	summary, err := deleteModelsByIDsTx(ctx, tx, []string{m.Id})
 	if err != nil {
 		fail(w, 500, err.Error(), domain.ErrInternal)
 		return
 	}
-	if n == 0 {
+	if summary.DeletedModels == 0 {
 		fail(w, 404, "模型不存在", domain.ErrNotFound)
-		return
-	}
-	if err := cleanupEmptyNonPoolEntriesTx(ctx, tx, affectedEntries); err != nil {
-		fail(w, 500, err.Error(), domain.ErrInternal)
 		return
 	}
 	if err := tx.Commit(); err != nil {
@@ -305,18 +368,117 @@ func (p *Plugin) deleteModel(w http.ResponseWriter, r *http.Request) {
 	ok(w, nil, "已删除")
 }
 
+type batchDeleteModelsPayload struct {
+	ModelIds []string `json:"modelIds"`
+}
+
+func (p *Plugin) batchDeleteModels(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	var in batchDeleteModelsPayload
+	if !readBody(w, r, &in) {
+		return
+	}
+	cleanIDs := make([]string, 0, len(in.ModelIds))
+	for _, id := range in.ModelIds {
+		if trimmed := strings.TrimSpace(id); trimmed != "" {
+			cleanIDs = append(cleanIDs, trimmed)
+		}
+	}
+	if len(cleanIDs) == 0 {
+		fail(w, http.StatusBadRequest, "请至少选择一个要删除的模型", domain.ErrValidation)
+		return
+	}
+
+	release, gerr := routegraph.Acquire(ctx)
+	if gerr != nil {
+		fail(w, http.StatusServiceUnavailable, gerr.Error(), domain.ErrInternal)
+		return
+	}
+	defer release()
+
+	tx, err := p.d.Writer.BeginTx(ctx, nil)
+	if err != nil {
+		fail(w, 500, err.Error(), domain.ErrInternal)
+		return
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
+
+	summary, err := deleteModelsByIDsTx(ctx, tx, cleanIDs)
+	if err != nil {
+		fail(w, 500, err.Error(), domain.ErrInternal)
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		fail(w, 500, err.Error(), domain.ErrInternal)
+		return
+	}
+	committed = true
+	if summary.DeletedModels > 0 || summary.DeletedMappings > 0 || summary.DeletedMonitors > 0 {
+		p.changed()
+	}
+	ok(w, map[string]any{
+		"deletedModels":   summary.DeletedModels,
+		"deletedMappings": summary.DeletedMappings,
+		"deletedMonitors": summary.DeletedMonitors,
+	}, fmt.Sprintf("已删除 %d 个模型", summary.DeletedModels))
+}
+
 func (p *Plugin) clearAllModels(w http.ResponseWriter, r *http.Request) {
-	exec := func(q string) int64 {
-		res, err := p.d.Writer.ExecContext(r.Context(), q)
-		if err != nil {
-			return 0
+	ctx := r.Context()
+	release, gerr := routegraph.Acquire(ctx)
+	if gerr != nil {
+		fail(w, http.StatusServiceUnavailable, gerr.Error(), domain.ErrInternal)
+		return
+	}
+	defer release()
+	tx, err := p.d.Writer.BeginTx(ctx, nil)
+	if err != nil {
+		fail(w, 500, err.Error(), domain.ErrInternal)
+		return
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
+	execTx := func(q string) (int64, error) {
+		res, e := tx.ExecContext(ctx, q)
+		if e != nil {
+			return 0, e
 		}
 		n, _ := res.RowsAffected()
-		return n
+		return n, nil
 	}
-	delMappings := exec(`DELETE FROM SiteModelMappings`)
-	delMonitors := exec(`DELETE FROM ModelHealthMonitors`)
-	delModels := exec(`DELETE FROM ModelLibraryItems`)
+	if _, err := execTx(`UPDATE DetectionTasks SET ModelLibraryItemId = NULL, SiteModelMappingId = NULL`); err != nil {
+		fail(w, 500, err.Error(), domain.ErrInternal)
+		return
+	}
+	delMappings, err := execTx(`DELETE FROM SiteModelMappings`)
+	if err != nil {
+		fail(w, 500, err.Error(), domain.ErrInternal)
+		return
+	}
+	delMonitors, err := execTx(`DELETE FROM ModelHealthMonitors`)
+	if err != nil {
+		fail(w, 500, err.Error(), domain.ErrInternal)
+		return
+	}
+	delModels, err := execTx(`DELETE FROM ModelLibraryItems`)
+	if err != nil {
+		fail(w, 500, err.Error(), domain.ErrInternal)
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		fail(w, 500, err.Error(), domain.ErrInternal)
+		return
+	}
+	committed = true
 	p.changed()
 	ok(w, map[string]any{
 		"deletedModels":   delModels,
@@ -373,7 +535,7 @@ func (p *Plugin) getModelDetail(w http.ResponseWriter, r *http.Request) {
 		items = append(items, map[string]any{
 			"mappingId": mp.Id, "siteId": mp.SiteId, "siteName": row.siteName,
 			"remoteModelName": mp.RemoteModelName, "isEnabled": mp.IsEnabled,
-			"maxConcurrency": mp.MaxConcurrency, "clientEmulation": mp.ClientEmulation,
+			"maxConcurrency": mp.MaxConcurrency, "clientEmulation": metadata.NormalizeEmulationPreservingCustom(mp.ClientEmulation),
 			"extraHeadersJson": deref(mp.ExtraHeadersJson), "egressProxyUrl": deref(mp.EgressProxyUrl),
 			"overrideReasoningEffort": deref(mp.OverrideReasoningEffort),
 		})
@@ -393,7 +555,7 @@ func (p *Plugin) getModelDetail(w http.ResponseWriter, r *http.Request) {
 		"id": m.Id, "modelName": m.ModelName, "displayName": m.DisplayName,
 		"isEnabled": m.IsEnabled, "overrideReasoningEffort": m.OverrideReasoningEffort,
 		"compatibilityProfileId": m.CompatibilityProfileId,
-		"clientEmulation":        m.ClientEmulation, "extraHeadersJson": deref(m.ExtraHeadersJson),
+		"clientEmulation":        metadata.NormalizeEmulationPreservingCustom(m.ClientEmulation), "extraHeadersJson": deref(m.ExtraHeadersJson),
 		"siteMappings": items, "availableSites": available,
 	}, "")
 }
@@ -451,7 +613,7 @@ func (p *Plugin) addModelMapping(w http.ResponseWriter, r *http.Request) {
 	}
 	remoteName := strings.TrimSpace(in.RemoteModelName)
 	isEnabled := in.IsEnabled == nil || *in.IsEnabled
-	emulation := domain.NormalizeEmulation(orDefault(in.ClientEmulation, domain.EmulationNone))
+	emulation := metadata.NormalizeEmulationPreservingCustom(in.ClientEmulation)
 	extraHeaders := normalizeOptionalTrimmed(in.ExtraHeadersJson, false)
 	egressProxy := normalizeOptionalTrimmed(in.EgressProxyUrl, false)
 	overrideEffort := normalizeOptionalTrimmed(in.OverrideReasoningEffort, true)
@@ -527,6 +689,18 @@ func (p *Plugin) updateModelMapping(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if strings.TrimSpace(in.ClientEmulation) != "" {
+		if err := validateClientEmulationKey(in.ClientEmulation); err != nil {
+			fail(w, 400, err.Error(), domain.ErrValidation)
+			return
+		}
+	}
+	release, gerr := routegraph.Acquire(ctx)
+	if gerr != nil {
+		fail(w, http.StatusServiceUnavailable, gerr.Error(), domain.ErrInternal)
+		return
+	}
+	defer release()
 	var mp domain.SiteModelMapping
 	found, _ := storage.QueryFirst(ctx, p.d.Reader, &mp, `LOWER(Id) = LOWER(?)`, mappingID)
 	if !found {
@@ -562,12 +736,18 @@ func (p *Plugin) updateModelMapping(w http.ResponseWriter, r *http.Request) {
 		}
 		mp.MaxConcurrency = v
 	}
-	if in.ClientEmulation != "" {
-		mp.ClientEmulation = domain.NormalizeEmulation(in.ClientEmulation)
+	if strings.TrimSpace(in.ClientEmulation) != "" {
+		mp.ClientEmulation = metadata.NormalizeEmulationPreservingCustom(in.ClientEmulation)
 	}
-	mp.ExtraHeadersJson = normalizeOptionalTrimmed(in.ExtraHeadersJson, false)
-	mp.EgressProxyUrl = normalizeOptionalTrimmed(in.EgressProxyUrl, false)
-	mp.OverrideReasoningEffort = normalizeOptionalTrimmed(in.OverrideReasoningEffort, true)
+	if in.ExtraHeadersJson != nil {
+		mp.ExtraHeadersJson = normalizeOptionalTrimmed(in.ExtraHeadersJson, false)
+	}
+	if in.EgressProxyUrl != nil {
+		mp.EgressProxyUrl = normalizeOptionalTrimmed(in.EgressProxyUrl, false)
+	}
+	if in.OverrideReasoningEffort != nil {
+		mp.OverrideReasoningEffort = normalizeOptionalTrimmed(in.OverrideReasoningEffort, true)
+	}
 
 	tx, err := p.d.Writer.BeginTx(ctx, nil)
 	if err != nil {
@@ -642,6 +822,12 @@ func (p *Plugin) updateMappingConcurrency(w http.ResponseWriter, r *http.Request
 
 func (p *Plugin) deleteModelMapping(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	release, gerr := routegraph.Acquire(ctx)
+	if gerr != nil {
+		fail(w, http.StatusServiceUnavailable, gerr.Error(), domain.ErrInternal)
+		return
+	}
+	defer release()
 	modelID := strings.TrimSpace(chi.URLParam(r, "id"))
 	mappingID := chi.URLParam(r, "mappingId")
 	var mp domain.SiteModelMapping
@@ -691,6 +877,224 @@ func (p *Plugin) deleteModelMapping(w http.ResponseWriter, r *http.Request) {
 	committed = true
 	p.changed()
 	ok(w, nil, "已删除")
+}
+
+// ---- 批量一键配置请求头预设 ----
+
+type applyModelHeaderPresetRequest struct {
+	ModelIds         []string `json:"modelIds"`
+	ClientEmulation  string   `json:"clientEmulation"`
+	ExtraHeadersJson *string  `json:"extraHeadersJson"`
+	ApplyMode        string   `json:"applyMode"`
+}
+
+type applyModelHeaderPresetItem struct {
+	Id               string `json:"id"`
+	ModelName        string `json:"modelName"`
+	ClientEmulation  string `json:"clientEmulation"`
+	ExtraHeadersJson string `json:"extraHeadersJson"`
+}
+
+func (p *Plugin) applyModelHeaderPreset(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	var in applyModelHeaderPresetRequest
+	switch bindBody(w, r, &in) {
+	case bodyInvalid:
+		return
+	case bodyNull:
+		fail(w, http.StatusBadRequest, "请求体不能为空", domain.ErrValidation)
+		return
+	}
+
+	modelIDs := make([]string, 0, len(in.ModelIds))
+	seenIDs := make(map[string]struct{}, len(in.ModelIds))
+	for _, rawID := range in.ModelIds {
+		trimmed := strings.TrimSpace(rawID)
+		if trimmed == "" {
+			continue
+		}
+		lk := strings.ToLower(trimmed)
+		if _, dup := seenIDs[lk]; dup {
+			continue
+		}
+		seenIDs[lk] = struct{}{}
+		modelIDs = append(modelIDs, trimmed)
+	}
+	if len(modelIDs) == 0 {
+		fail(w, http.StatusBadRequest, "请至少选择一个模型", domain.ErrValidation)
+		return
+	}
+
+	mode := strings.ToLower(strings.TrimSpace(in.ApplyMode))
+	if mode == "" {
+		mode = "replace_emulation_merge_headers"
+	}
+	switch mode {
+	case "replace", "merge_headers", "replace_emulation_merge_headers":
+	default:
+		fail(w, http.StatusBadRequest, "不支持的 applyMode: "+in.ApplyMode, domain.ErrValidation)
+		return
+	}
+
+	if mode != "merge_headers" && strings.TrimSpace(in.ClientEmulation) == "" {
+		fail(w, http.StatusBadRequest, "clientEmulation 必填（清空请传 None）", domain.ErrValidation)
+		return
+	}
+	if strings.TrimSpace(in.ClientEmulation) != "" {
+		if err := validateClientEmulationKey(in.ClientEmulation); err != nil {
+			fail(w, http.StatusBadRequest, err.Error(), domain.ErrValidation)
+			return
+		}
+	}
+	targetEmulation := metadata.NormalizeEmulationPreservingCustom(in.ClientEmulation)
+
+	var incomingMap map[string]string
+	trimmedExtra := ""
+	if in.ExtraHeadersJson != nil {
+		trimmedExtra = strings.TrimSpace(*in.ExtraHeadersJson)
+	}
+	if trimmedExtra != "" {
+		if err := clientemulation.ValidateHeadersJSON(trimmedExtra); err != nil {
+			fail(w, http.StatusBadRequest, "extraHeadersJson 非法: "+err.Error(), domain.ErrValidation)
+			return
+		}
+		if err := json.Unmarshal([]byte(trimmedExtra), &incomingMap); err != nil {
+			fail(w, http.StatusBadRequest, "extraHeadersJson 解析失败: "+err.Error(), domain.ErrValidation)
+			return
+		}
+	}
+	if mode == "merge_headers" && len(incomingMap) == 0 {
+		fail(w, http.StatusBadRequest, "仅合并扩展头模式必须提供至少一个合法请求头", domain.ErrValidation)
+		return
+	}
+
+	tx, err := p.d.Writer.BeginTx(ctx, nil)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, err.Error(), domain.ErrInternal)
+		return
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
+
+	items := make([]applyModelHeaderPresetItem, 0, len(modelIDs))
+	for _, id := range modelIDs {
+		var m domain.ModelLibraryItem
+		found, qerr := storage.QueryFirst(ctx, tx, &m, `LOWER(Id) = LOWER(?)`, id)
+		if qerr != nil {
+			fail(w, http.StatusInternalServerError, qerr.Error(), domain.ErrInternal)
+			return
+		}
+		if !found {
+			fail(w, http.StatusNotFound, "模型不存在: "+id, domain.ErrNotFound)
+			return
+		}
+		switch mode {
+		case "replace":
+			m.ClientEmulation = targetEmulation
+			if trimmedExtra == "" {
+				m.ExtraHeadersJson = nil
+			} else {
+				val := trimmedExtra
+				m.ExtraHeadersJson = &val
+			}
+		case "merge_headers":
+			m.ClientEmulation = metadata.NormalizeEmulationPreservingCustom(m.ClientEmulation)
+			m.ExtraHeadersJson = mergeExtraHeadersJSON(m.ExtraHeadersJson, incomingMap)
+		case "replace_emulation_merge_headers":
+			m.ClientEmulation = targetEmulation
+			m.ExtraHeadersJson = mergeExtraHeadersJSON(m.ExtraHeadersJson, incomingMap)
+		}
+		if err := storage.Update(ctx, tx, &m, `LOWER(Id) = LOWER(?)`, m.Id); err != nil {
+			fail(w, http.StatusInternalServerError, err.Error(), domain.ErrInternal)
+			return
+		}
+		items = append(items, applyModelHeaderPresetItem{
+			Id:               m.Id,
+			ModelName:        m.ModelName,
+			ClientEmulation:  metadata.NormalizeEmulationPreservingCustom(m.ClientEmulation),
+			ExtraHeadersJson: deref(m.ExtraHeadersJson),
+		})
+	}
+
+	if err := tx.Commit(); err != nil {
+		fail(w, http.StatusInternalServerError, err.Error(), domain.ErrInternal)
+		return
+	}
+	committed = true
+	p.changed()
+	p.logger().Info("admin.models: 应用请求头预设",
+		"applyMode", mode,
+		"clientEmulation", targetEmulation,
+		"updatedCount", len(items),
+		"extraHeaderKeys", sortedHeaderKeys(incomingMap),
+	)
+	ok(w, map[string]any{
+		"updatedCount": len(items),
+		"items":        items,
+	}, "已应用请求头预设")
+}
+
+func mergeExtraHeadersJSON(existing *string, incoming map[string]string) *string {
+	if len(incoming) == 0 {
+		return existing
+	}
+	base := map[string]string{}
+	if existing != nil && strings.TrimSpace(*existing) != "" {
+		var raw map[string]any
+		if json.Unmarshal([]byte(*existing), &raw) == nil && len(raw) > 0 {
+			for k, v := range raw {
+				if strings.TrimSpace(k) == "" {
+					continue
+				}
+				if s, ok := v.(string); ok {
+					base[k] = s
+				}
+			}
+		}
+	}
+	for _, k := range sortedHeaderKeys(incoming) {
+		for ek := range base {
+			if strings.EqualFold(ek, k) {
+				delete(base, ek)
+			}
+		}
+		base[k] = incoming[k]
+	}
+	encoded, err := json.Marshal(base)
+	if err != nil {
+		return existing
+	}
+	s := string(encoded)
+	return &s
+}
+
+func sortedHeaderKeys(m map[string]string) []string {
+	if len(m) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func validateClientEmulationKey(raw string) error {
+	trimmed := strings.TrimSpace(raw)
+	if len(trimmed) > 50 {
+		return errors.New("clientEmulation 长度不能超过 50 个字符")
+	}
+	for _, r := range trimmed {
+		if r < 0x20 || r == 0x7f {
+			return errors.New("clientEmulation 不能包含控制字符")
+		}
+	}
+	return nil
 }
 
 // ---- 小工具 ----

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, h, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import {
   NButton,
   NCard,
@@ -34,6 +35,7 @@ import {
 import { usageSourceOptions as sourceOptions } from './usageSource'
 
 const message = useMessage()
+const route = useRoute()
 const { currency, symbol, formatCost, formatTotalCost, setUsdToCny } = useCurrency()
 const loading = ref(false)
 const detailLoading = ref(false)
@@ -395,6 +397,10 @@ function jumpToPage(): void {
 }
 
 onMounted(async () => {
+  const initialSource = typeof route.query.source === 'string' ? route.query.source.trim() : ''
+  if (initialSource) {
+    query.source = initialSource
+  }
   await loadFilters()
   await load()
   configureAutoRefresh()

@@ -14,6 +14,7 @@ import (
 
 	"github.com/kaixin1995/AITool/go/internal/domain"
 	"github.com/kaixin1995/AITool/go/internal/metadata"
+	"github.com/kaixin1995/AITool/go/internal/routegraph"
 	"github.com/kaixin1995/AITool/go/internal/storage"
 )
 
@@ -172,6 +173,12 @@ func (p *Plugin) createRouteEntry(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := strings.TrimSpace(in.EntryName)
+	release, gerr := routegraph.Acquire(r.Context())
+	if gerr != nil {
+		fail(w, http.StatusServiceUnavailable, gerr.Error(), domain.ErrInternal)
+		return
+	}
+	defer release()
 	var existingEntry domain.ProxyRouteEntry
 	if found, _ := storage.QueryFirst(r.Context(), p.d.Reader, &existingEntry, `EntryName = ?`, name); found {
 		fail(w, http.StatusConflict, "入口名已存在", "duplicate_entry_name")
@@ -204,6 +211,12 @@ func (p *Plugin) setRouteEntryEnabled(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "entryName 必填", domain.ErrValidation)
 		return
 	}
+	release, gerr := routegraph.Acquire(r.Context())
+	if gerr != nil {
+		fail(w, http.StatusServiceUnavailable, gerr.Error(), domain.ErrInternal)
+		return
+	}
+	defer release()
 	var e domain.ProxyRouteEntry
 	found, _ := storage.QueryFirst(r.Context(), p.d.Reader, &e, `EntryName = ?`, name)
 	if !found {
@@ -251,6 +264,12 @@ func (p *Plugin) deleteRouteEntry(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
+	release, gerr := routegraph.Acquire(ctx)
+	if gerr != nil {
+		fail(w, http.StatusServiceUnavailable, gerr.Error(), domain.ErrInternal)
+		return
+	}
+	defer release()
 	var entry domain.ProxyRouteEntry
 	hasEntry, _ := storage.QueryFirst(ctx, p.d.Reader, &entry, `EntryName = ?`, name)
 	var ownRules []domain.ProxyRouteRule
@@ -566,6 +585,12 @@ func (p *Plugin) saveRouteRules(w http.ResponseWriter, r *http.Request) {
 	}
 	entryName := strings.TrimSpace(in.ExternalModelName)
 	ctx := r.Context()
+	release, gerr := routegraph.Acquire(ctx)
+	if gerr != nil {
+		fail(w, http.StatusServiceUnavailable, gerr.Error(), domain.ErrInternal)
+		return
+	}
+	defer release()
 
 	var allEntries []domain.ProxyRouteEntry
 	if err := storage.QueryAll(ctx, p.d.Reader, &allEntries, `1=1`); err != nil {
@@ -786,6 +811,12 @@ type routeRuleInput struct {
 // toggleRouteRule / deleteRouteRule 单规则操作（拦截号池托管入口）。
 func (p *Plugin) toggleRouteRule(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	release, gerr := routegraph.Acquire(ctx)
+	if gerr != nil {
+		fail(w, http.StatusServiceUnavailable, gerr.Error(), domain.ErrInternal)
+		return
+	}
+	defer release()
 	ruleID := chi.URLParam(r, "ruleId")
 	var rule domain.ProxyRouteRule
 	found, _ := storage.QueryFirst(ctx, p.d.Reader, &rule, `LOWER(Id) = LOWER(?)`, ruleID)
@@ -809,6 +840,12 @@ func (p *Plugin) toggleRouteRule(w http.ResponseWriter, r *http.Request) {
 
 func (p *Plugin) deleteRouteRule(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	release, gerr := routegraph.Acquire(ctx)
+	if gerr != nil {
+		fail(w, http.StatusServiceUnavailable, gerr.Error(), domain.ErrInternal)
+		return
+	}
+	defer release()
 	ruleID := chi.URLParam(r, "ruleId")
 	var rule domain.ProxyRouteRule
 	found, _ := storage.QueryFirst(ctx, p.d.Reader, &rule, `LOWER(Id) = LOWER(?)`, ruleID)
@@ -855,6 +892,12 @@ func (p *Plugin) savePoolQueue(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "entryId 必填", domain.ErrValidation)
 		return
 	}
+	release, gerr := routegraph.Acquire(ctx)
+	if gerr != nil {
+		fail(w, http.StatusServiceUnavailable, gerr.Error(), domain.ErrInternal)
+		return
+	}
+	defer release()
 	var entry domain.ProxyRouteEntry
 	foundEntry, _ := storage.QueryFirst(ctx, p.d.Reader, &entry, `LOWER(Id) = LOWER(?)`, strings.TrimSpace(in.EntryId))
 	if !foundEntry {

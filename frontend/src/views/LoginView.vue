@@ -96,18 +96,16 @@ async function handleSubmit(): Promise<void> {
       await auth.login(password.value, captchaId.value || undefined, captchaCode.value.trim() || undefined)
       message.success('登录成功')
     }
-    router.replace(returnUrl.value)
+    await router.replace(returnUrl.value)
   } catch (e) {
     errorMsg.value = (e as Error).message || '操作失败'
-    if (!isSetupMode.value) {
-      try {
-        await auth.fetchStatus()
-      } catch {
-        // 忽略状态刷新异常
-      }
-      if (captchaRequired.value) {
-        await refreshCaptcha()
-      }
+    try {
+      await auth.fetchStatus()
+    } catch {
+      // 忽略状态刷新异常
+    }
+    if (!isSetupMode.value && captchaRequired.value) {
+      await refreshCaptcha()
     }
   } finally {
     submitting.value = false

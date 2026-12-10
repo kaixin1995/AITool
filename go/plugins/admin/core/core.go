@@ -10,10 +10,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -41,6 +43,8 @@ type Deps struct {
 	Bus    busIface
 	// OnOAuthFeatureToggle OAuth 总开关变化回调（开关↔插件状态双向同步，G2.4）。
 	OnOAuthFeatureToggle func(enabled bool)
+	// UpdateCircuitOptions 运行时熔断阈值与冷却时长热更新回调。
+	UpdateCircuitOptions func(blockDuration time.Duration, failThreshold int)
 	// Pricing 模型价格服务（nil = 以工作目录 + 内嵌模板懒创建）。
 	Pricing *pricing.Service
 	// PriceSource 公开模型价格源服务（nil = 默认懒创建）。
@@ -57,6 +61,8 @@ type Deps struct {
 	SiteQuota SiteQuotaHandler
 	// ExtraVendorResolver 可选声明式模型厂商扩展回退（主目录未匹配归类时尝试）。
 	ExtraVendorResolver func(modelName string) (vendorcatalog.Definition, bool)
+	// Logger 结构化日志器（nil 时回退 slog.Default()）。
+	Logger *slog.Logger
 }
 
 type busIface interface {
@@ -77,6 +83,13 @@ type Plugin struct {
 }
 
 func New(d Deps) *Plugin { return &Plugin{d: d} }
+
+func (p *Plugin) logger() *slog.Logger {
+	if p != nil && p.d.Logger != nil {
+		return p.d.Logger
+	}
+	return slog.Default()
+}
 
 func (p *Plugin) Manifest() pluginsdk.PluginManifest {
 	return pluginsdk.PluginManifest{
@@ -210,13 +223,10 @@ func normalizeSitePayload(in *sitePayload) domain.Site {
 		SupportsOpenAi:    in.SupportsOpenAi,
 		SupportsAnthropic: in.SupportsAnthropic,
 		SupportsResponses: suppResp,
-		ClientEmulation:   domain.NormalizeEmulation(in.ClientEmulation),
+		ClientEmulation:   metadata.NormalizeEmulationPreservingCustom(in.ClientEmulation),
 	}
 	if s.EndpointPathMode == "" {
 		s.EndpointPathMode = "standard-root"
-	}
-	if s.ClientEmulation == domain.EmulationNone && in.ClientEmulation != "" {
-		s.ClientEmulation = in.ClientEmulation
 	}
 	if in.ExtraHeadersJson != "" {
 		s.ExtraHeadersJson = &in.ExtraHeadersJson
@@ -1049,6 +1059,7 @@ func (p *Plugin) updateAccessKeyRoutes(w http.ResponseWriter, r *http.Request) {
 func (p *Plugin) mountSystem(r chi.Router) {
 	r.Get("/settings", p.getSettings)
 	r.Put("/settings", p.putSettings)
+	r.Get("/ai-targets", p.listAiTargets)
 	r.Post("/clear-usage-logs", p.clearUsageLogs)
 }
 
@@ -1095,6 +1106,19 @@ func (p *Plugin) getSettings(w http.ResponseWriter, r *http.Request) {
 	ok(w, s, "")
 }
 
+func (p *Plugin) listAiTargets(w http.ResponseWriter, r *http.Request) {
+	if p.d.Cache == nil {
+		ok(w, []metadata.AiAssistantTargetOption{}, "")
+		return
+	}
+	opts, err := p.d.Cache.GetAiAssistantTargets(r.Context())
+	if err != nil {
+		fail(w, 500, err.Error(), domain.ErrInternal)
+		return
+	}
+	ok(w, opts, "")
+}
+
 // putSettings 更新（先读取当前设置再叠加 JSON 字段，避免未传开关被重置为 false；对齐 .NET 钳制与 EMPTY_GUID→NULL）。
 func (p *Plugin) putSettings(w http.ResponseWriter, r *http.Request) {
 	cur, err := p.ensureRuntimeSettings(r.Context())
@@ -1115,6 +1139,10 @@ func (p *Plugin) putSettings(w http.ResponseWriter, r *http.Request) {
 		v := *cur.DefaultAiTargetMappingId
 		in.DefaultAiTargetMappingId = &v
 	}
+	if cur.DefaultAiReasoningEffort != nil {
+		v := *cur.DefaultAiReasoningEffort
+		in.DefaultAiReasoningEffort = &v
+	}
 	if !readBody(w, r, &in) {
 		return
 	}
@@ -1127,6 +1155,19 @@ func (p *Plugin) putSettings(w http.ResponseWriter, r *http.Request) {
 			in.DefaultAiTargetMappingId = nil
 		} else {
 			in.DefaultAiTargetMappingId = &t
+		}
+	}
+	// AI 助手思考等级：空串/"default" 清除为 NULL（跟随模型/上游默认），其余仅接受标准 8 档白名单。
+	if in.DefaultAiReasoningEffort != nil {
+		norm, okEffort := domain.NormalizeAiReasoningEffort(*in.DefaultAiReasoningEffort)
+		if !okEffort {
+			fail(w, http.StatusBadRequest, "无效的 AI 助手思考等级: "+strings.TrimSpace(*in.DefaultAiReasoningEffort), domain.ErrValidation)
+			return
+		}
+		if norm == "" {
+			in.DefaultAiReasoningEffort = nil
+		} else {
+			in.DefaultAiReasoningEffort = &norm
 		}
 	}
 	// Responses 未知条目家族策略：仅接受白名单值 ("warn" / "reject")，其余（含 nil/空）保持现值。
@@ -1142,6 +1183,9 @@ func (p *Plugin) putSettings(w http.ResponseWriter, r *http.Request) {
 	if err := storage.Update(r.Context(), p.d.Writer, &in, `Id = 1`); err != nil {
 		fail(w, 500, err.Error(), domain.ErrInternal)
 		return
+	}
+	if p.d.UpdateCircuitOptions != nil {
+		p.d.UpdateCircuitOptions(time.Duration(in.CircuitBreakerRecoveryMinutes)*time.Minute, in.CircuitBreakerFailureThreshold)
 	}
 	// OAuth 总开关 ↔ 插件组同步（G2.4 双向契约；回调由宿主装配）
 	oauthChanged := cur.CodexFeaturesEnabled != in.CodexFeaturesEnabled

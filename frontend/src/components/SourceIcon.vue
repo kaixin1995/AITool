@@ -13,7 +13,8 @@ const AGENT_TITLES: Record<string, string> = {
   codex: 'Codex',
   'open-code': 'Open Code',
   'deepseek-harness': 'DeepSeek Harness',
-  zcode: 'ZCode'
+  zcode: 'ZCode',
+  'ai-assistant': 'AI 助手'
 }
 
 const ANTHROPIC_PATH =
@@ -73,6 +74,7 @@ const OPENCODE_PATH = 'M22 24H2V0h20zM17 4.8H7v14.4h10z'
       alt="ZCode"
       decoding="async"
     />
+    <span v-else-if="props.source === 'ai-assistant'" class="source-icon-text">AI 助手</span>
     <span v-else class="source-icon-text">{{ props.source || '-' }}</span>
   </span>
 </template>

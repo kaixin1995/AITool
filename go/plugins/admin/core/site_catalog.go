@@ -378,6 +378,106 @@ func (p *Plugin) catalogImportSelected(w http.ResponseWriter, r *http.Request) {
 	writeBareJSON(w, http.StatusOK, map[string]any{"importedCount": importedCount})
 }
 
+// BootstrapSiteModels 自动拉取普通站点的远端模型清单并导入缺失的模型映射（幂等，不覆盖已有启用映射）。
+func (p *Plugin) BootstrapSiteModels(ctx context.Context, siteID string) (int, error) {
+	site, err := loadSiteRow(ctx, p.d.Reader, siteID)
+	if err != nil {
+		return 0, err
+	}
+	if site == nil || !site.IsEnabled {
+		return 0, nil
+	}
+	remoteModels, err := p.fetchRemoteSiteModels(ctx, site)
+	if err != nil {
+		return 0, err
+	}
+	if len(remoteModels) == 0 {
+		return 0, nil
+	}
+
+	// 去重保序
+	seen := map[string]bool{}
+	models := make([]string, 0, len(remoteModels))
+	publicNamesMap := map[string]struct{}{}
+	for _, m := range remoteModels {
+		name := strings.TrimSpace(m)
+		if name == "" || seen[name] {
+			continue
+		}
+		seen[name] = true
+		models = append(models, name)
+		publicNamesMap[name] = struct{}{}
+	}
+	if len(models) == 0 {
+		return 0, nil
+	}
+
+	tx, err := p.d.Writer.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
+
+	existingModels, err := loadModelLibraryByNameTx(ctx, tx, publicNamesMap)
+	if err != nil {
+		return 0, err
+	}
+	existingMappings, err := loadSiteMappingsTx(ctx, tx, site.Id)
+	if err != nil {
+		return 0, err
+	}
+	existingByName := make(map[string]catalogMappingRow, len(existingMappings))
+	for _, em := range existingMappings {
+		existingByName[em.RemoteModelName] = em
+	}
+
+	importedCount := 0
+	nowText := domain.FormatDbTime(time.Now().UTC())
+	for _, remoteName := range models {
+		modelID, ok := existingModels[remoteName]
+		if !ok {
+			modelID = newGUID()
+			if _, err := tx.ExecContext(ctx, `
+				INSERT INTO ModelLibraryItems (Id, ModelName, DisplayName, ModelType, OverrideReasoningEffort, ClientEmulation, IsEnabled, CreatedAt)
+				VALUES (?, ?, ?, 'chat', '', 'None', 1, ?)`,
+				modelID, remoteName, remoteName, nowText); err != nil {
+				return 0, err
+			}
+			existingModels[remoteName] = modelID
+		}
+		if ex, exists := existingByName[remoteName]; !exists {
+			if _, err := tx.ExecContext(ctx, `
+				INSERT INTO SiteModelMappings (Id, SiteId, ModelLibraryItemId, RemoteModelName, LastStatus, MaxConcurrency, IsEnabled, ClientEmulation)
+				VALUES (?, ?, ?, ?, 'imported', 0, 1, 'None')`,
+				newGUID(), site.Id, modelID, remoteName); err != nil {
+				return 0, err
+			}
+			importedCount++
+		} else if !ex.IsEnabled {
+			if _, err := tx.ExecContext(ctx, `
+				UPDATE SiteModelMappings SET ModelLibraryItemId = ?, IsEnabled = 1, LastStatus = 'imported' WHERE Id = ? COLLATE NOCASE`,
+				modelID, ex.ID); err != nil {
+				return 0, err
+			}
+			importedCount++
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	committed = true
+	if importedCount > 0 {
+		p.changed()
+	}
+	return importedCount, nil
+}
+
 func (p *Plugin) runFetchAllTask(store *siteCatalogStore, taskID string, sites []*domain.Site) {
 	defer func() {
 		store.mu.Lock()

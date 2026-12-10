@@ -13,7 +13,8 @@ export const usageSourceOptions: SelectOption[] = [
   { label: 'ZCode', value: 'zcode' },
   { label: 'DeepSeek Harness', value: 'deepseek-harness' },
   { label: '手动检测', value: 'detection-manual' },
-  { label: '定时检测', value: 'detection-task' }
+  { label: '定时检测', value: 'detection-task' },
+  { label: 'AI 助手', value: 'ai-assistant' }
 ]
 
 const usageSourceLabels: Record<string, string> = {
@@ -25,7 +26,8 @@ const usageSourceLabels: Record<string, string> = {
   zcode: 'ZCode',
   'deepseek-harness': 'DeepSeek Harness',
   'detection-manual': '手动检测',
-  'detection-task': '定时检测'
+  'detection-task': '定时检测',
+  'ai-assistant': 'AI 助手'
 }
 
 export function getUsageSourceMeta(source: string | null | undefined): {
@@ -34,7 +36,7 @@ export function getUsageSourceMeta(source: string | null | undefined): {
 } {
   const value = source?.trim() ?? ''
   const normalized = value.toLowerCase()
-  const type = normalized === 'chat'
+  const type = normalized === 'chat' || normalized === 'ai-assistant'
     ? 'info'
     : normalized.startsWith('detection')
       ? 'warning'

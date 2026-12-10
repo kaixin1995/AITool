@@ -51,6 +51,7 @@ describe('Analytics 来源筛选', () => {
     expect(getUsageSourceLabel('claude-code')).toBe('Claude Code')
     expect(getUsageSourceLabel('deepseek-harness')).toBe('DeepSeek Harness')
     expect(getUsageSourceLabel('detection-task')).toBe('定时检测')
+    expect(getUsageSourceLabel('ai-assistant')).toBe('AI 助手')
   })
 
   it('未知来源保留原始值，不静默映射为已知来源', () => {
