@@ -31,12 +31,12 @@ type CatalogSnapshot struct {
 	Pro  []string
 }
 
-// initialSnapshot 内置静态分层（快照自 CPA models.json，2026-09 校对）。
+// initialSnapshot 内置静态分层（快照自 CPA models.json，2026-12 校对）。
 var initialSnapshot = CatalogSnapshot{
-	Free: []string{"gpt-5.5", "gpt-5.6-terra", "gpt-5.6-luna", "codex-auto-review"},
-	Team: []string{"gpt-5.5", "gpt-6-astra", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "codex-auto-review"},
-	Plus: []string{"gpt-5.3-codex-spark", "gpt-5.5", "gpt-6-astra", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "codex-auto-review"},
-	Pro:  []string{"gpt-5.3-codex-spark", "gpt-5.5", "gpt-6-astra", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "codex-auto-review"},
+	Free: []string{"gpt-6-chat-thinking", "gpt-6-luna", "gpt-5.6-terra", "gpt-5.6-luna", "codex-auto-review"},
+	Team: []string{"gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-astra", "gpt-6-sol", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-luna", "gpt-6-chat-thinking", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "codex-auto-review"},
+	Plus: []string{"gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-astra", "gpt-6-sol", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-luna", "gpt-6-chat-thinking", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "codex-auto-review"},
+	Pro:  []string{"gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-astra", "gpt-6-sol", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-luna", "gpt-6-chat-thinking", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "codex-auto-review"},
 }
 
 // CatalogRefreshResult 刷新结果。

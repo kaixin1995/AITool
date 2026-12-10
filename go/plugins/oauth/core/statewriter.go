@@ -35,8 +35,6 @@ type providerConfig struct {
 	enableEligibility string
 	// featureEnableEligibility 特性恢复资格条件。
 	featureEnableEligibility string
-	// hasDisabledByUpstream 是否有 DisabledByUpstream 列。
-	hasDisabledByUpstream bool
 }
 
 var providerConfigs = map[string]providerConfig{
@@ -44,15 +42,13 @@ var providerConfigs = map[string]providerConfig{
 		table: "CodexAccounts", softDelete: false, linkedColumn: "LinkedSiteId",
 		eligibility:              "Id=? COLLATE NOCASE AND ManuallyDisabled=0 AND DisabledByFeatureToggle=0 AND RequiresReauth=0 AND IsQuotaCooling=0",
 		enableEligibility:        "Id=? COLLATE NOCASE AND RequiresReauth=0",
-		featureEnableEligibility: "Id=? COLLATE NOCASE AND RequiresReauth=0 AND DisabledByFeatureToggle=1",
-		hasDisabledByUpstream:    true,
+		featureEnableEligibility: "Id=? COLLATE NOCASE AND RequiresReauth=0 AND DisabledByFeatureToggle=1 AND ManuallyDisabled=0",
 	},
 	"google": {
 		table: "GoogleAccounts", softDelete: false, linkedColumn: "LinkedSiteId",
 		eligibility:              "Id=? COLLATE NOCASE AND ManuallyDisabled=0 AND DisabledByFeatureToggle=0 AND DisabledByUpstream=0 AND RequiresReauth=0 AND IsQuotaCooling=0",
 		enableEligibility:        "Id=? COLLATE NOCASE AND RequiresReauth=0",
-		featureEnableEligibility: "Id=? COLLATE NOCASE AND RequiresReauth=0 AND DisabledByFeatureToggle=1 AND DisabledByUpstream=0",
-		hasDisabledByUpstream:    true,
+		featureEnableEligibility: "Id=? COLLATE NOCASE AND RequiresReauth=0 AND DisabledByFeatureToggle=1 AND DisabledByUpstream=0 AND ManuallyDisabled=0",
 	},
 	"kimi": {
 		table: "KimiAccounts", softDelete: true, linkedColumn: "LinkedSiteId",

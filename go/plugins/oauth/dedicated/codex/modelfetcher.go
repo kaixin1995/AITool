@@ -35,10 +35,12 @@ type RemoteModel struct {
 
 // VersionInfo 客户端版本信息。
 type VersionInfo struct {
-	// ClientVersion 客户端版本号（如 0.153.3），用于 models 等端点的 client_version 参数。
+	// ClientVersion 客户端版本号（如 0.174.0），用于 models 等端点的 client_version 参数。
 	ClientVersion string
 	// UserAgent 完整 User-Agent 串（含同版本号）。
 	UserAgent string
+	// Originator 请求来源客户端标识（优先取请求头模板 CodexCli 档案的 Originator，缺省为 Codex Desktop）。
+	Originator string
 	// Source 来源说明：profile:CodexCli（请求头模板库）或 fallback（配置兜底）。
 	Source string
 }
@@ -57,8 +59,11 @@ type HeaderProfileSource interface {
 const codexCliProfileKey = "CodexCli"
 
 // DefaultClientVersion 配置缺省的伪装 Codex 客户端版本号
-// （需不低于上游新模型的 minimal_client_version 门槛，如 gpt-6-astra 要求 0.153.0）。
-const DefaultClientVersion = "0.153.3"
+// （需不低于上游新模型的 minimal_client_version 门槛，如 gpt-6.2-* 要求 0.166.0+）。
+const DefaultClientVersion = "0.174.0"
+
+// defaultOriginator 缺省的 Codex Originator 标识。
+const defaultOriginator = "Codex Desktop"
 
 // fallbackUserAgentTemplate 兜底 User-Agent 模板（版本号取配置）。
 const fallbackUserAgentTemplate = "Codex Desktop/%s (Windows 10.0.19045; x86_64) unknown (Codex Desktop; 26.818.61809)"
@@ -86,6 +91,7 @@ func (r *ClientVersionResolver) Resolve(ctx context.Context) (VersionInfo, error
 	return VersionInfo{
 		ClientVersion: fallbackVersion,
 		UserAgent:     fmt.Sprintf(fallbackUserAgentTemplate, fallbackVersion),
+		Originator:    defaultOriginator,
 		Source:        "fallback",
 	}, nil
 }
@@ -112,7 +118,27 @@ func (r *ClientVersionResolver) resolveFromProfile(ctx context.Context, _ string
 	if version == "" {
 		return VersionInfo{}, false
 	}
-	return VersionInfo{ClientVersion: version, UserAgent: strings.TrimSpace(userAgent), Source: "profile:" + profile.Key}, true
+	originator := resolveOriginatorHeader(headers)
+	return VersionInfo{
+		ClientVersion: version,
+		UserAgent:     strings.TrimSpace(userAgent),
+		Originator:    originator,
+		Source:        "profile:" + profile.Key,
+	}, true
+}
+
+func resolveOriginatorHeader(headers map[string]string) string {
+	if v := strings.TrimSpace(headers["Originator"]); v != "" {
+		return v
+	}
+	for k, v := range headers {
+		if strings.EqualFold(k, "Originator") {
+			if trimmed := strings.TrimSpace(v); trimmed != "" {
+				return trimmed
+			}
+		}
+	}
+	return defaultOriginator
 }
 
 // ---- 模型目录拉取 ----
@@ -155,7 +181,11 @@ func (f *ModelFetcher) Fetch(ctx context.Context, accessToken, accountID string)
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Authorization", "Bearer "+accessToken)
-	req.Header.Set("Originator", "Codex Desktop")
+	originator := strings.TrimSpace(version.Originator)
+	if originator == "" {
+		originator = defaultOriginator
+	}
+	req.Header.Set("Originator", originator)
 	if version.UserAgent != "" {
 		req.Header.Set("User-Agent", version.UserAgent)
 	}

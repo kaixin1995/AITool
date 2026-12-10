@@ -891,7 +891,7 @@ func scanAccount(rs rowScanner) (*domain.GoogleAccount, error) {
 }
 
 func loadAccount(ctx context.Context, q dbQuerier, id string) (*domain.GoogleAccount, error) {
-	row := q.QueryRowContext(ctx, accountColumnsSQL+` WHERE Id=?`, id)
+	row := q.QueryRowContext(ctx, accountColumnsSQL+` WHERE Id=? COLLATE NOCASE`, id)
 	account, err := scanAccount(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -918,7 +918,7 @@ func (p *Provisioner) listAccounts(ctx context.Context, q dbQuerier) ([]*domain.
 
 // accountsByLinkedSite 按 LinkedSiteId 查账号。
 func accountsByLinkedSite(ctx context.Context, q dbQuerier, linkedSiteID string) ([]*domain.GoogleAccount, error) {
-	rows, err := q.QueryContext(ctx, accountColumnsSQL+` WHERE LinkedSiteId=?`, linkedSiteID)
+	rows, err := q.QueryContext(ctx, accountColumnsSQL+` WHERE LinkedSiteId=? COLLATE NOCASE`, linkedSiteID)
 	if err != nil {
 		return nil, err
 	}
@@ -965,7 +965,7 @@ type siteRow struct {
 func loadSite(ctx context.Context, q dbQuerier, id string) (*siteRow, error) {
 	var s siteRow
 	var enabled int
-	err := q.QueryRowContext(ctx, `SELECT `+siteColumns+` FROM Sites WHERE Id=?`, id).Scan(&s.Id, &s.Name, &s.BaseUrl, &s.ApiKey, &enabled)
+	err := q.QueryRowContext(ctx, `SELECT `+siteColumns+` FROM Sites WHERE Id=? COLLATE NOCASE`, id).Scan(&s.Id, &s.Name, &s.BaseUrl, &s.ApiKey, &enabled)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

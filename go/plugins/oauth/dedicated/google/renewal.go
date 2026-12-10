@@ -91,7 +91,7 @@ func (t *TokenRefresher) RefreshDueAccounts(ctx context.Context) (RenewalOutcome
 		if t.shouldBackoff(strings.ToLower(account.id), now) {
 			continue
 		}
-		if !account.expiresAt.IsZero() && account.expiresAt.After(now) && account.lastRefreshAt != nil && account.lastRefreshAt.After(recentFloor) {
+		if account.expiresAt != nil && !account.expiresAt.IsZero() && account.expiresAt.After(now) && account.lastRefreshAt != nil && account.lastRefreshAt.After(recentFloor) {
 			continue
 		}
 		selected = append(selected, account)

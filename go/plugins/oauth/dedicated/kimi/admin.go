@@ -305,7 +305,7 @@ func (a *AdminAPI) deviceFlow(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	resp, err := a.d.OAuth.StartDeviceFlow(r.Context(), "")
+	resp, err := a.oauthForOperation(operation, "login-start").StartDeviceFlow(r.Context(), "")
 	if err != nil {
 		a.d.Logger.Warn("Kimi 设备码请求失败", "error", err)
 		writeBare(w, http.StatusBadGateway, bareMessage{err.Error()})
@@ -355,7 +355,7 @@ func (a *AdminAPI) deviceFlowStatus(w http.ResponseWriter, r *http.Request) {
 		writeBare(w, http.StatusOK, deviceFlowPollDTO{Status: "expired"})
 		return
 	}
-	result, err := a.d.OAuth.ExchangeDeviceCode(r.Context(), session.deviceCode, session.deviceID)
+	result, err := a.oauthForOperation(session.network, "login-poll").ExchangeDeviceCode(r.Context(), session.deviceCode, session.deviceID)
 	if err != nil {
 		writeBare(w, http.StatusOK, deviceFlowPollDTO{Status: "error", Message: strPtr(err.Error())})
 		return

@@ -73,6 +73,8 @@ type AdminDeps struct {
 	// ModelFetcher / Versions 共享模型拉取器（nil = 按默认构造）。
 	ModelFetcher *ModelFetcher
 	Versions     VersionResolver
+	// EnsureClientFresh 拉取上游模型前按需保鲜 CodexCli 客户端版本模板（可空；失败静默不阻塞）。
+	EnsureClientFresh func(ctx context.Context)
 	Provisioner  *Provisioner
 	Quota        *QuotaService
 	Cooldown     *CooldownService

@@ -517,6 +517,10 @@ const importPlaceholder = computed(() => {
 const message = useMessage()
 const route = useRoute()
 const router = useRouter()
+
+function openAutoPools(): void {
+  void router.push?.({ path: '/routes', query: { tab: 'pools', autoPool: '1' }, hash: '#pools' })
+}
 function getOAuthTabFromHash(): 'accounts' | 'inspection' {
   const hash = route.hash.replace(/^#/, '').toLowerCase()
   if (hash === 'inspection' || route.query.tab === 'inspection') {
@@ -1589,7 +1593,10 @@ async function handleRefreshQuota(acc: UnifiedAccount): Promise<void> {
       message.success('已刷新额度')
     }
     await load()
-  } catch (e) { message.error((e as Error).message) }
+  } catch (e) {
+    message.error((e as Error).message || '刷新额度失败')
+    try { await load() } catch { /* 刷新失败列表兜底，不覆盖原错误提示 */ }
+  }
 }
 async function handleDelete(acc: UnifiedAccount): Promise<void> {
   if (!canOperateAccount(acc.provider)) return
@@ -2266,6 +2273,7 @@ onUnmounted(() => {
             style="width: 110px"
           />
           <NButton v-if="networkReady" size="small" secondary @click="networkBatchErrors = []; networkBatchModal = true">批量网络策略</NButton>
+          <NButton size="small" secondary type="info" @click="openAutoPools">一键组号池</NButton>
           <NButton size="small" secondary :disabled="codexAccountCount === 0" @click="beginExportCredentials">导出凭证</NButton>
           <NDropdown trigger="click" :options="loginDropdownOptions" @select="handleSelectLoginProvider">
             <NButton size="small" type="primary">＋ OAuth 登录</NButton>

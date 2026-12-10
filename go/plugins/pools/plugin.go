@@ -22,6 +22,8 @@ type PluginDeps struct {
 	Cache          CacheInvalidator
 	DeviceVendors  func() []VendorDescriptor
 	FeatureEnabled func(ctx context.Context) (bool, error)
+	VendorResolver VendorResolver
+	Bootstrapper   ModelBootstrapper
 	Now            func() time.Time
 	Logger         *slog.Logger
 }
@@ -44,6 +46,8 @@ func NewPlugin(d PluginDeps) *Plugin {
 	}
 	syncSvc := NewSyncService(d.Writer, d.Reader, d.Cache, d.Logger)
 	syncSvc.Now = d.Now
+	syncSvc.VendorResolver = d.VendorResolver
+	syncSvc.Bootstrapper = d.Bootstrapper
 	rec := NewReconciliationService(syncSvc, d.Logger)
 	admin := NewAdminAPI(syncSvc, rec, d.DeviceVendors, d.FeatureEnabled, d.Logger)
 	return &Plugin{deps: d, sync: syncSvc, reconcile: rec, admin: admin}
@@ -52,6 +56,20 @@ func NewPlugin(d PluginDeps) *Plugin {
 func (p *Plugin) Sync() *SyncService                   { return p.sync }
 func (p *Plugin) Reconciliation() *ReconciliationService { return p.reconcile }
 func (p *Plugin) Admin() *AdminAPI                       { return p.admin }
+
+// SetVendorResolver 注入模型厂商解析器（宿主在 vendorcatalog 初始化后调用）。
+func (p *Plugin) SetVendorResolver(r VendorResolver) {
+	if p != nil && p.sync != nil {
+		p.sync.VendorResolver = r
+	}
+}
+
+// SetBootstrapper 注入缺失模型自动引导器（宿主在各 OAuth/站点插件装配完成后调用）。
+func (p *Plugin) SetBootstrapper(b ModelBootstrapper) {
+	if p != nil && p.sync != nil {
+		p.sync.Bootstrapper = b
+	}
+}
 
 func (p *Plugin) Manifest() pluginsdk.PluginManifest {
 	return pluginsdk.PluginManifest{

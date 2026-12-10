@@ -19,9 +19,9 @@ const (
 	// ManagedSource 托管站点标识源。
 	ManagedSource = "kimi_oauth"
 	// ClientVersion 模拟的 Kimi Code CLI 版本号（X-Msh-Version 值，不带 v 前缀）。
-	ClientVersion = "1.49.0"
-	// ClientUserAgent 发往 api.kimi.com 的 User-Agent（官方 Kimi Code CLI 1.49.0 真实抓包）。
-	ClientUserAgent = "KimiCLI/1.49.0"
+	ClientVersion = "1.52.0"
+	// ClientUserAgent 发往 api.kimi.com 的 User-Agent（对齐官方 Kimi Code CLI 1.52.0）。
+	ClientUserAgent = "KimiCLI/1.52.0"
 )
 
 // deviceAuthURL / modelsURL / usagesURL 业务端点（生产常量；测试可替换）。

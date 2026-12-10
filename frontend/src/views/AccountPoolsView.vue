@@ -1,16 +1,26 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import type { SelectOption } from 'naive-ui'
 import {
   NButton, NCard, NCheckbox, NEmpty, NInput, NModal, NPopconfirm,
   NRadio, NRadioGroup, NSelect, NSpace, NSpin, NSwitch, NTag, NTooltip, useMessage
 } from 'naive-ui'
 import {
-  createAccountPool, deleteAccountPool, fetchAccountPools, fetchPoolCandidates, fetchPoolSyncStatus, previewPoolModels,
-  replacePoolMembers, syncAccountPool, updatePoolModels,
-  type AccountPoolCandidate, type AccountPoolSummary, type AccountPoolSyncSummary
+  autoGenerateAccountPools, createAccountPool, deleteAccountPool, fetchAccountPools, fetchPoolCandidates,
+  fetchPoolSyncStatus, previewAutoAccountPools, previewPoolModels, replacePoolMembers, syncAccountPool, updatePoolModels,
+  type AccountPoolCandidate, type AccountPoolPriorityMode, type AccountPoolSummary, type AccountPoolSyncSummary,
+  type AutoPoolPreviewItem, type UnmappedSiteInfo
 } from '@/api/accountPools'
 import { fetchDeviceOAuthVendors } from '@/api/deviceOauth'
+
+const props = defineProps<{
+  embedded?: boolean
+  autoOpenGenerate?: boolean
+}>()
+
+const emit = defineEmits<{
+  (e: 'consumed-auto-open'): void
+}>()
 
 const message = useMessage()
 
@@ -40,6 +50,14 @@ let candidatesRequestId = 0
 
 const deviceVendorOptions = ref<Array<{ vendorKey: string; label: string; modelFetchSupported: boolean }>>([])
 
+const EXTRA_SITE_VENDOR_OPTIONS: SelectOption[] = [
+  { label: 'DeepSeek', value: 'deepseek' },
+  { label: '阿里巴巴 (Qwen)', value: 'qwen' },
+  { label: 'Mistral', value: 'mistral' },
+  { label: 'Meta (Llama)', value: 'meta' },
+  { label: '字节跳动 (豆包)', value: 'doubao' },
+]
+
 const vendorOptions = computed<SelectOption[]>(() => [
   { label: 'Codex', value: 'codex' },
   { label: 'Antigravity', value: 'antigravity' },
@@ -48,7 +66,133 @@ const vendorOptions = computed<SelectOption[]>(() => [
   ...deviceVendorOptions.value
     .filter(v => v.modelFetchSupported)
     .map(v => ({ label: v.label, value: v.vendorKey })),
+  ...EXTRA_SITE_VENDOR_OPTIONS,
 ])
+
+// —— 一键生成/更新号池弹窗 ——
+const autoModal = ref(false)
+const autoPreviewLoading = ref(false)
+const autoGenerating = ref(false)
+const autoPreviewItems = ref<AutoPoolPreviewItem[]>([])
+const autoUnmappedSites = ref<UnmappedSiteInfo[]>([])
+const autoSelectedVendors = ref<string[]>([])
+const autoPriorityMode = ref<AccountPoolPriorityMode>('oauth_first')
+const autoImportModels = ref(true)
+const autoClaimRoutes = ref(true)
+let autoPreviewRequestId = 0
+
+function priorityModeLabel(mode?: AccountPoolPriorityMode): string {
+  if (mode === 'site_first') return '中转站优先 · OAuth 兜底'
+  if (mode === 'equal') return '平权混排'
+  return 'OAuth 优先 · 中转兜底'
+}
+
+function poolMemberBreakdown(pool: AccountPoolSummary): string {
+  const active = pool.members.filter(m => !m.excluded)
+  const siteCount = active.filter(m => m.sourceKind === 'site').length
+  const oauthCount = active.length - siteCount
+  if (siteCount > 0 && oauthCount > 0) {
+    return `OAuth ${oauthCount} + 中转站 ${siteCount}（共 ${active.length}/${pool.members.length}）`
+  }
+  if (siteCount > 0) {
+    return `中转站 ${siteCount}/${pool.members.length}`
+  }
+  return `成员 ${active.length}/${pool.members.length}`
+}
+
+function hasMixedSources(pool: AccountPoolSummary): boolean {
+  const active = pool.members.filter(m => !m.excluded)
+  const siteCount = active.filter(m => m.sourceKind === 'site').length
+  return siteCount > 0 && siteCount < active.length
+}
+
+async function openAutoGenerate(): Promise<void> {
+  const requestId = ++autoPreviewRequestId
+  autoModal.value = true
+  autoPreviewLoading.value = true
+  autoPreviewItems.value = []
+  autoUnmappedSites.value = []
+  autoSelectedVendors.value = []
+  try {
+    const res = await previewAutoAccountPools({
+      autoImportModels: autoImportModels.value,
+      priorityMode: autoPriorityMode.value,
+      claimExistingRoutes: autoClaimRoutes.value,
+    })
+    if (requestId !== autoPreviewRequestId) return
+    autoPreviewItems.value = res.items ?? []
+    autoUnmappedSites.value = res.unclassifiedUnmappedSites ?? []
+    autoSelectedVendors.value = autoPreviewItems.value.map(i => i.vendorKey)
+  } catch (e) {
+    if (requestId === autoPreviewRequestId) message.error((e as Error).message)
+  } finally {
+    if (requestId === autoPreviewRequestId) autoPreviewLoading.value = false
+  }
+}
+
+function toggleAutoVendor(vendorKey: string, checked: boolean): void {
+  if (checked) {
+    if (!autoSelectedVendors.value.includes(vendorKey)) {
+      autoSelectedVendors.value = [...autoSelectedVendors.value, vendorKey]
+    }
+  } else {
+    autoSelectedVendors.value = autoSelectedVendors.value.filter(k => k !== vendorKey)
+  }
+}
+
+const canRunAutoGenerate = computed(() =>
+  !autoPreviewLoading.value && (
+    autoSelectedVendors.value.length > 0 ||
+    (autoImportModels.value && autoUnmappedSites.value.length > 0)
+  )
+)
+
+async function handleAutoGenerate(): Promise<void> {
+  if (!canRunAutoGenerate.value) {
+    message.warning('请至少勾选一个要生成的号池，或开启自动拉取中转站模型')
+    return
+  }
+  const allPreviewSelected =
+    autoPreviewItems.value.length === 0 ||
+    autoPreviewItems.value.every(i => autoSelectedVendors.value.includes(i.vendorKey))
+  autoGenerating.value = true
+  try {
+    const res = await autoGenerateAccountPools({
+      // 全选时不传 vendorKeys，让刚拉取模型的新中转站识别出的新厂商也自动建池
+      vendorKeys: allPreviewSelected ? undefined : autoSelectedVendors.value,
+      autoImportModels: autoImportModels.value,
+      priorityMode: autoPriorityMode.value,
+      claimExistingRoutes: autoClaimRoutes.value,
+    })
+    const parts: string[] = []
+    if (res.createdCount > 0) parts.push(`新建 ${res.createdCount} 个`)
+    if (res.updatedCount > 0) parts.push(`更新 ${res.updatedCount} 个`)
+    const poolSummary = parts.length > 0 ? parts.join('、') + '号池' : '号池已是最新状态'
+    const bootTotal = (res.bootstrap?.bootstrappedAccounts ?? 0) + (res.bootstrap?.bootstrappedSites ?? 0)
+    const bootSuffix = bootTotal > 0
+      ? `（自动补齐 ${bootTotal} 个账号/站点的 ${res.bootstrap.importedModels} 条模型映射）`
+      : ''
+    const totalModels = res.pools.reduce((acc, p) => acc + (p.sync?.modelCount ?? 0), 0)
+    const totalRules = res.pools.reduce((acc, p) => acc + (p.sync?.ruleCount ?? 0), 0)
+    const skippedAll = res.pools.flatMap(p => p.sync?.skippedModels ?? [])
+    const warnings = res.bootstrap?.warnings ?? []
+
+    if (warnings.length > 0 || skippedAll.length > 0) {
+      const notes: string[] = []
+      if (skippedAll.length > 0) notes.push(`跳过 ${skippedAll.length} 个被占用的模型`)
+      if (warnings.length > 0) notes.push(warnings.slice(0, 2).join('；'))
+      message.warning(`一键组池完成：${poolSummary}（模型 ${totalModels} · 规则 ${totalRules}）${bootSuffix}；${notes.join('；')}`)
+    } else {
+      message.success(`一键组池完成：${poolSummary}（模型 ${totalModels} · 规则 ${totalRules}）${bootSuffix}`)
+    }
+    autoModal.value = false
+    await load()
+  } catch (e) {
+    message.error((e as Error).message)
+  } finally {
+    autoGenerating.value = false
+  }
+}
 
 const planOptions: SelectOption[] = [
   { label: '全部套餐（可混合）', value: '' },
@@ -350,6 +494,17 @@ const candidateEntries = computed(() =>
   })))
 
 onMounted(load)
+
+watch(
+  () => props.autoOpenGenerate,
+  (shouldOpen) => {
+    if (shouldOpen) {
+      emit('consumed-auto-open')
+      void openAutoGenerate()
+    }
+  },
+  { immediate: true }
+)
 </script>
 
 <template>
@@ -370,13 +525,20 @@ onMounted(load)
         </NTooltip>
       </template>
       <template #header-extra>
-        <NButton type="primary" size="small" @click="openCreate">新建号池</NButton>
+        <NSpace :size="8">
+          <NButton type="primary" size="small" @click="openAutoGenerate">一键生成/更新号池</NButton>
+          <NButton secondary size="small" @click="openCreate">新建号池</NButton>
+        </NSpace>
       </template>
       <div v-if="syncWarning" role="alert" style="color: var(--warning-color); margin-bottom: 12px">
         号池后台同步失败，正在重试：{{ syncWarning }}。请刷新页面查看最新状态。
       </div>
       <NSpin :show="loading">
-        <NEmpty v-if="!loading && pools.length === 0" description="还没有号池，点「新建号池」把同组账号打包成一个入口" size="small" />
+        <NEmpty v-if="!loading && pools.length === 0" description="还没有号池，点「一键生成/更新号池」自动整合已有 OAuth 账号与中转站点" size="small">
+          <template #extra>
+            <NButton type="primary" size="small" @click="openAutoGenerate">一键生成号池</NButton>
+          </template>
+        </NEmpty>
         <div v-else class="account-pools-list">
           <div v-for="pool in pools" :key="pool.id" class="account-pool-row">
             <div class="pool-main">
@@ -384,13 +546,14 @@ onMounted(load)
                 <strong>{{ pool.name }}</strong>
                 <NTag size="tiny" :bordered="false">{{ pool.vendorLabel }}{{ pool.planType ? ` · ${pool.planType}` : pool.vendorKey === 'codex' ? ' · 全部套餐' : '' }}</NTag>
                 <NTag v-if="pool.autoIncludeMembers" size="tiny" type="info" :bordered="false">自动纳入</NTag>
+                <NTag v-if="hasMixedSources(pool)" size="tiny" type="primary" :bordered="false">{{ priorityModeLabel(pool.priorityMode) }}</NTag>
                 <NTag v-if="pool.exposedModels?.length" size="tiny" :bordered="false">自选 {{ pool.exposedModels.length }} 个模型</NTag>
                 <NTag size="tiny" :type="pool.managedEntryCount > 0 ? 'success' : 'warning'" :bordered="false">
                   托管 {{ pool.managedEntryCount }} 个入口
                 </NTag>
               </div>
               <div class="pool-meta">
-                成员 {{ pool.members.filter(m => !m.excluded).length }}/{{ pool.members.length }}
+                {{ poolMemberBreakdown(pool) }}
                 · 最近同步 {{ new Date(pool.updatedAt).toLocaleString() }}
               </div>
             </div>
@@ -410,6 +573,81 @@ onMounted(load)
         </div>
       </NSpin>
     </NCard>
+
+    <NModal v-model:show="autoModal" preset="card" title="一键生成 / 更新号池" style="width: 620px; max-width: 94vw">
+      <div class="account-pools-hint">
+        自动扫描当前已登录的 OAuth 账号与普通中转站点，按模型厂商合并生成或增量更新号池。后续新增账号/中转站后，后台每 5 秒会自动同步已映射成员，也可随时再次点击此按钮一键拉取模型并更新号池。
+      </div>
+      <NSpin :show="autoPreviewLoading">
+        <div v-if="autoUnmappedSites.length > 0" class="auto-unmapped-banner">
+          发现 {{ autoUnmappedSites.length }} 个尚未拉取模型的普通中转站（{{ autoUnmappedSites.map(s => s.siteName).join('、') }}）：开启下方「自动补齐缺失模型映射」后，执行时将自动拉取其模型并按厂商归入对应号池。
+        </div>
+        <NEmpty
+          v-if="!autoPreviewLoading && autoPreviewItems.length === 0 && autoUnmappedSites.length === 0"
+          description="暂未检测到可用的 OAuth 账号或启用中的中转站点，请先登录 OAuth 账号或在站点管理中添加中转站"
+          size="small"
+        />
+        <div v-else-if="autoPreviewItems.length > 0" class="auto-preview-list">
+          <div v-for="item in autoPreviewItems" :key="item.vendorKey" class="auto-preview-row">
+            <NCheckbox
+              :checked="autoSelectedVendors.includes(item.vendorKey)"
+              @update:checked="(checked: boolean) => toggleAutoVendor(item.vendorKey, checked)"
+            >
+              <div class="auto-preview-title">
+                <strong>{{ item.poolName }}</strong>
+                <NTag size="tiny" :type="item.action === 'create' ? 'success' : 'info'" :bordered="false">
+                  {{ item.action === 'create' ? '新建号池' : '增量更新' }}
+                </NTag>
+                <NTag v-if="item.oauthCount > 0" size="tiny" :bordered="false">OAuth {{ item.oauthCount }}</NTag>
+                <NTag v-if="item.siteCount > 0" size="tiny" type="primary" :bordered="false">中转站 {{ item.siteCount }}</NTag>
+                <NTag v-if="item.unmappedCount > 0" size="tiny" type="warning" :bordered="false">待自动补模型 {{ item.unmappedCount }}</NTag>
+              </div>
+              <div class="auto-preview-meta">
+                当前已知模型 {{ item.modelCount }} 个
+                <template v-if="item.claimableRouteCount > 0"> · 可收编同名直连路由 {{ item.claimableRouteCount }} 个</template>
+                <template v-if="item.conflictRouteCount > 0"> · 保留复杂手工路由 {{ item.conflictRouteCount }} 个</template>
+              </div>
+            </NCheckbox>
+          </div>
+        </div>
+      </NSpin>
+
+      <div class="auto-options-box">
+        <div class="auto-option-block">
+          <div class="field-label">混合调度优先级（同一号池内同时存在 OAuth 订阅账号与中转站时）</div>
+          <NRadioGroup v-model:value="autoPriorityMode">
+            <NSpace vertical :size="4">
+              <NRadio value="oauth_first">OAuth 订阅号优先，中转站兜底（推荐：优先消耗包月额度，限流/耗尽自动切换中转站）</NRadio>
+              <NRadio value="site_first">中转站优先，OAuth 订阅号兜底</NRadio>
+              <NRadio value="equal">平权混排（同梯队按配额与顺序调度）</NRadio>
+            </NSpace>
+          </NRadioGroup>
+        </div>
+        <div class="auto-option-switch">
+          <div>
+            <div class="field-label" style="margin-bottom: 0">自动拉取并补齐缺失模型映射</div>
+            <div class="auto-option-desc">对尚未配置模型映射的已启用 OAuth 账号与中转站自动拉取模型（不影响已有映射）</div>
+          </div>
+          <NSwitch v-model:value="autoImportModels" />
+        </div>
+        <div class="auto-option-switch">
+          <div>
+            <div class="field-label" style="margin-bottom: 0">自动收编同名未托管直连路由</div>
+            <div class="auto-option-desc">将简单的同名直连站点路由平滑并入号池统一调度（复杂重写/引用路由保持不动）</div>
+          </div>
+          <NSwitch v-model:value="autoClaimRoutes" />
+        </div>
+      </div>
+
+      <template #footer>
+        <NSpace justify="end">
+          <NButton @click="autoModal = false">取消</NButton>
+          <NButton type="primary" :loading="autoGenerating" :disabled="!canRunAutoGenerate" @click="handleAutoGenerate">
+            立即一键生成 / 更新
+          </NButton>
+        </NSpace>
+      </template>
+    </NModal>
 
     <NModal v-model:show="createModal" preset="card" title="新建号池" style="width: 560px; max-width: 94vw">
       <NSpace vertical>
@@ -622,5 +860,71 @@ onMounted(load)
   display: flex;
   align-items: center;
   gap: 16px;
+}
+
+.auto-unmapped-banner {
+  margin-bottom: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background: rgba(245, 158, 11, 0.08);
+  color: var(--text-color-base);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.auto-preview-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 220px;
+  overflow-y: auto;
+  margin-bottom: 12px;
+}
+
+.auto-preview-row {
+  padding: 8px 10px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+}
+
+.auto-preview-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.auto-preview-meta {
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--text-color-secondary);
+}
+
+.auto-options-box {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-color);
+}
+
+.auto-option-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.auto-option-switch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.auto-option-desc {
+  font-size: 11px;
+  color: var(--text-color-secondary);
 }
 </style>

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/kaixin1995/AITool/go/internal/domain"
 	"github.com/kaixin1995/AITool/go/internal/netpolicy"
 	"github.com/kaixin1995/AITool/go/pkg/pluginsdk"
 	oauthcore "github.com/kaixin1995/AITool/go/plugins/oauth/core"
@@ -184,5 +185,83 @@ func (p *Plugin) Start(ctx context.Context, rt pluginsdk.Runtime) error {
 
 func (p *Plugin) Reload(context.Context, json.RawMessage) error { return nil }
 func (p *Plugin) Stop(context.Context) error                    { return nil }
+
+// BootstrapAccountModels 为尚未配置模型映射且支持聊天转发的 Device OAuth 账号自动拉取/兜底导入模型映射。
+func (p *Plugin) BootstrapAccountModels(ctx context.Context, accountID string) (int, string, error) {
+	acc, err := loadAccount(ctx, p.deps.Reader, accountID)
+	if err != nil {
+		return 0, "", err
+	}
+	if acc == nil || acc.IsDeleted || !acc.IsEnabled {
+		return 0, "", nil
+	}
+	v := p.registry.Find(acc.VendorKey)
+	if v == nil || v.ChatSiteConfig() == nil || acc.LinkedSiteId == "" || acc.LinkedSiteId == emptyGUID {
+		return 0, "", nil
+	}
+	if site, _ := loadSite(ctx, p.deps.Reader, acc.LinkedSiteId); site == nil {
+		return 0, "", nil
+	}
+
+	var sels []ModelSelection
+	var warning string
+	if v.SupportsModelFetch() {
+		token, terr := p.refresher.EnsureFresh(ctx, acc.Id, false)
+		if terr != nil {
+			if ctx.Err() != nil {
+				return 0, "", ctx.Err()
+			}
+			warning = v.Label() + " 账号「" + acc.DisplayName + "」令牌刷新失败，已尝试使用默认模型目录"
+		} else {
+			remoteVendor := v
+			if p.factory != nil {
+				if bound, ferr := p.factory.ForAccount(acc.VendorKey, acc.Id, acc.IsDeleted, "device-oauth-models"); ferr == nil && bound != nil {
+					remoteVendor = bound
+				}
+			}
+			var lr *time.Time
+			var lrKey *string
+			if acc.LastRefreshAt != nil {
+				t := acc.LastRefreshAt.Time
+				k := domain.FormatDbTime(t)
+				lr = &t
+				lrKey = &k
+			}
+			mr := &oauthcore.ModelRefetch{
+				Writer:      p.deps.Writer,
+				Reader:      p.deps.Reader,
+				Invalidator: p.deps.Invalidator,
+				Providers:   map[string]oauthcore.RefreshProvider{ProviderKey: p.refresher},
+			}
+			snap := oauthcore.NewCredentialSnapshot(ProviderKey, acc.Id, acc.LinkedSiteId, token.AccessToken, token.RefreshToken, lr, lrKey)
+			raw, ferr := mr.FetchWithRecovery(ctx, snap, func(fctx context.Context, access string) (any, error) {
+				ts := vendors.TokenSet{AccessToken: access, RefreshToken: token.RefreshToken, ExpiresAt: token.ExpiresAt}
+				return remoteVendor.FetchModels(fctx, ts, acc.ExtraJson)
+			}, false)
+			if ferr != nil {
+				if ctx.Err() != nil {
+					return 0, "", ctx.Err()
+				}
+				warning = v.Label() + " 账号「" + acc.DisplayName + "」拉取远端模型失败，已尝试使用默认模型目录"
+			} else if list, _ := raw.([]vendors.RemoteModel); len(list) > 0 {
+				for _, m := range list {
+					sels = append(sels, ModelSelection{Slug: m.Slug, DisplayName: m.DisplayName, Selected: true})
+				}
+			}
+		}
+	}
+	if len(sels) == 0 {
+		for _, m := range v.DefaultModels() {
+			sels = append(sels, ModelSelection{Slug: m.Slug, DisplayName: m.DisplayName, Selected: true})
+		}
+	}
+	if len(sels) == 0 {
+		return 0, warning, nil
+	}
+	if _, err := p.prov.SyncSelectedModels(ctx, acc.Id, sels); err != nil {
+		return 0, warning, err
+	}
+	return len(sels), warning, nil
+}
 
 var _ pluginsdk.Plugin = (*Plugin)(nil)

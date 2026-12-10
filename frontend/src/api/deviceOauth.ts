@@ -122,7 +122,11 @@ export async function updateDeviceOAuthAccount(id: string, displayName?: string,
 }
 
 export async function refreshDeviceOAuthQuota(id: string): Promise<void> {
-  await httpPost(`/api/admin/device-oauth/accounts/${id}/refresh-quota`)
+  const res = await httpPost<unknown>(`/api/admin/device-oauth/accounts/${id}/refresh-quota`)
+  if (res && typeof res === 'object' && 'success' in res && (res as { success?: unknown }).success === false) {
+    const errObj = res as { error?: string | null; message?: string | null }
+    throw new Error(errObj.error || errObj.message || '刷新额度失败')
+  }
 }
 
 export async function deleteDeviceOAuthAccount(id: string): Promise<void> {

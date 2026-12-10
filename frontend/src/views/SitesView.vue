@@ -57,8 +57,18 @@ watch(() => route.hash, () => {
   }
 })
 
-// 网络代理功能开关（登录态接口 features.developerTabs.proxyProfiles；旧后端无此字段时视为开启）。
-const proxyFeatureEnabled = computed(() => auth.status?.features?.developerTabs?.proxyProfiles ?? true)
+const oauthEnabled = computed(() =>
+  Boolean(auth.status?.features?.oauthEnabled ?? auth.status?.features?.codexEnabled ?? false)
+)
+
+function openAutoPools(): void {
+  void router.push({ path: '/routes', query: { tab: 'pools', autoPool: '1' }, hash: '#pools' })
+}
+
+// 网络代理功能开关：严格受开发者总开关与 proxyProfiles 页签双重门控，未启用时不请求代理列表。
+const proxyFeatureEnabled = computed(() =>
+  Boolean(auth.status?.features?.developerEnabled && auth.status?.features?.developerTabs?.proxyProfiles)
+)
 const loading = ref(false)
 const sites = ref<SiteListItem[]>([])
 const checkedRowKeys = ref<Array<string | number>>([])
@@ -991,6 +1001,7 @@ onBeforeUnmount(handleCatalogClosed)
   <div class="page-container sites-page">
     <PageHeader title="站点管理" subtitle="管理所有代理站点及其配置">
       <template #actions>
+        <NButton v-if="oauthEnabled" type="info" secondary @click="openAutoPools">一键组号池</NButton>
         <NButton type="success" secondary :loading="catalogLoading" @click="handleFetchAllModels">一键拉取全部</NButton>
         <NButton secondary type="success" @click="handleExport">导出</NButton>
         <NButton secondary type="primary" @click="openImport">导入</NButton>

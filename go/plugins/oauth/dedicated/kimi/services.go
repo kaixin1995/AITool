@@ -423,8 +423,7 @@ func (s *QuotaService) ApplyFeatureToggle(ctx context.Context, enabled bool) err
 			}
 			continue
 		}
-		disabledByFeature := boolToInt(account.IsEnabled)
-		if _, err := s.Writer.ExecContext(ctx, `UPDATE KimiAccounts SET IsEnabled=0, DisabledByFeatureToggle=? WHERE Id=? COLLATE NOCASE`, disabledByFeature, account.Id); err != nil {
+		if _, err := s.Writer.ExecContext(ctx, `UPDATE KimiAccounts SET IsEnabled=0, DisabledByFeatureToggle=CASE WHEN IsEnabled=1 OR DisabledByFeatureToggle=1 THEN 1 ELSE 0 END WHERE Id=? COLLATE NOCASE`, account.Id); err != nil {
 			s.warn("Feature disable failed", "accountId", account.Id, "error", err)
 			continue
 		}
@@ -708,9 +707,14 @@ func (t *TokenRefresher) refreshOne(ctx context.Context, account *domain.KimiAcc
 		if refresh == "" {
 			refresh = deref(current.RefreshToken)
 		}
-		if _, err := t.Writer.ExecContext(ctx, `UPDATE KimiAccounts SET AccessToken=?, RefreshToken=?, TokenExpiresAt=?, LastRefreshAt=?, UpdatedAt=? WHERE Id=?`,
+		if _, err := t.Writer.ExecContext(ctx, `UPDATE KimiAccounts SET AccessToken=?, RefreshToken=?, TokenExpiresAt=?, LastRefreshAt=?, UpdatedAt=? WHERE Id=? COLLATE NOCASE`,
 			access, refresh, timeArg(dbTimePtrOrNil(tokens.ExpiresAt)), domain.FormatDbTime(now), domain.FormatDbTime(now), current.Id); err != nil {
 			return false, err
+		}
+		if current.LinkedSiteId != "" && access != "" {
+			if _, serr := t.Writer.ExecContext(ctx, `UPDATE Sites SET ApiKey=? WHERE Id=? COLLATE NOCASE`, access, current.LinkedSiteId); serr != nil {
+				return false, serr
+			}
 		}
 		t.mu.Lock()
 		delete(t.retryAt, strings.ToLower(current.Id))

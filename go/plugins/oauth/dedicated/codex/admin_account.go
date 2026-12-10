@@ -363,7 +363,11 @@ func (a *AdminAPI) fetchModels(w http.ResponseWriter, r *http.Request) {
 			Message string `json:"message"`
 		}{false, err.Error()})
 	}
-	// 全局目录刷新独立进行，不得绕过本账号的网络策略。
+	// 全局目录刷新独立进行，不得绕过本账号的网络策略；但可按需保鲜本地 CodexCli 请求头版本，
+	// 避免 client_version 落后于上游新模型的 minimal_client_version 导致漏模型。
+	if a.d.EnsureClientFresh != nil {
+		a.d.EnsureClientFresh(r.Context())
+	}
 	var lastRefreshAt *time.Time
 	var lastRefreshKey *string
 	if acct.LastRefreshAt != nil {

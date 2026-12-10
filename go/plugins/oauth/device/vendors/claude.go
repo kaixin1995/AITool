@@ -14,7 +14,7 @@ import (
 	"github.com/kaixin1995/AITool/go/internal/headerprofile"
 )
 
-const claudeDesktopDefaultUA = "claude-cli/2.1.326 (external, local-agent, agent-sdk/0.3.326)"
+const claudeDesktopDefaultUA = "claude-cli/2.1.337 (external, local-agent, agent-sdk/0.3.326)"
 
 const (
 	claudeClientID     = "9d1c250a-e61b-44d9-88ed-5944d1962f5e"

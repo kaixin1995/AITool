@@ -132,8 +132,16 @@ export async function listOAuthAccounts(): Promise<OAuthAccount[]> {
 export async function toggleOAuthAccount(id: string): Promise<void> {
   await httpPost(`/api/admin/oauth/accounts/${id}/toggle`)
 }
+function assertQuotaRefreshSucceeded(res: unknown): void {
+  if (res && typeof res === 'object' && 'success' in res && (res as { success?: unknown }).success === false) {
+    const errObj = res as { error?: string | null; message?: string | null }
+    throw new Error(errObj.error || errObj.message || '刷新额度失败')
+  }
+}
+
 export async function refreshOAuthQuota(id: string): Promise<void> {
-  await httpPost(`/api/admin/oauth/accounts/${id}/refresh-quota`)
+  const res = await httpPost<unknown>(`/api/admin/oauth/accounts/${id}/refresh-quota`)
+  assertQuotaRefreshSucceeded(res)
 }
 export async function resetOAuthQuota(id: string): Promise<void> {
   await httpPost(`/api/admin/oauth/accounts/${id}/reset-quota`)
@@ -379,7 +387,8 @@ export async function importGoogleCredential(
   }
 }
 export async function refreshGoogleQuota(id: string): Promise<void> {
-  await httpPost(`/api/admin/google-accounts/accounts/${id}/refresh-quota`)
+  const res = await httpPost<unknown>(`/api/admin/google-accounts/accounts/${id}/refresh-quota`)
+  assertQuotaRefreshSucceeded(res)
 }
 export async function toggleGoogleAccount(id: string, enabled: boolean): Promise<void> {
   await httpPost(`/api/admin/google-accounts/accounts/${id}/toggle`, { enabled })

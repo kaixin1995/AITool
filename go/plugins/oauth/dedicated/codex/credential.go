@@ -550,7 +550,7 @@ func (t *TokenRefresher) refreshOne(ctx context.Context, c renewalCandidate) boo
 			return
 		}
 		// 锁内重读：若令牌已被实时代理刷新（与扫描时不同）则本轮跳过。
-		if current.RequiresReauth || current.RefreshToken == nil || *current.AccessToken != c.accessToken {
+		if current.RequiresReauth || current.RefreshToken == nil || current.AccessToken == nil || *current.AccessToken != c.accessToken {
 			return
 		}
 		oauth := t.OAuth

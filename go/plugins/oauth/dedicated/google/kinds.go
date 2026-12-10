@@ -22,10 +22,10 @@ const (
 	// （即使本机没有服务监听，地址栏也携带 code/state，用户复制粘贴回完成登录）。
 	RedirectURI = "http://localhost:17891"
 
-	// AntigravityUserAgent Antigravity CLI 客户端 User-Agent（对齐 agy 1.5.14 真实官方抓包特征）。
-	AntigravityUserAgent = "antigravity/cli/1.5.14 (aidev_client; os_type=windows; arch=amd64; cl=1026970498; auth_method=consumer)"
-	// AntigravityDesktopUserAgent Desktop language_server identity, captured from Antigravity App 2.34.0.
-	AntigravityDesktopUserAgent = "antigravity/hub/2.34.0 (aidev_client; os_type=windows; arch=amd64; cl=1026637980)"
+	// AntigravityUserAgent Antigravity CLI 客户端 User-Agent（对齐 agy 1.5.16 官方版本）。
+	AntigravityUserAgent = "antigravity/cli/1.5.16 (aidev_client; os_type=windows; arch=amd64; cl=1026970498; auth_method=consumer)"
+	// AntigravityDesktopUserAgent Desktop language_server identity, aligned to Antigravity App 2.38.0.
+	AntigravityDesktopUserAgent = "antigravity/hub/2.38.0 (aidev_client; os_type=windows; arch=amd64; cl=1026637980)"
 
 	antigravityClientID     = "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com"
 	antigravityClientSecret = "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"

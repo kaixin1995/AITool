@@ -2,7 +2,10 @@ package xai
 
 // xAI / Grok 常量与模型规范化（对齐 .NET XaiConstants）。
 
-import "strings"
+import (
+	"net/url"
+	"strings"
+)
 
 const (
 	// Issuer OIDC issuer。
@@ -62,7 +65,20 @@ const (
 	fallbackTokenEndpoint      = "https://auth.x.ai/api/oauth/token"
 )
 
-// ValidateXaiEndpoint 对齐 ValidateXaiEndpoint：须为 https://auth.x.ai（443、无 userinfo）。
+// ValidateXaiEndpoint 对齐 ValidateXaiEndpoint：须为 https://auth.x.ai（默认或显式 443 端口、无 userinfo、无控制字符/反斜杠）。
 func ValidateXaiEndpoint(value string) bool {
-	return strings.HasPrefix(value, "https://auth.x.ai/") && !strings.Contains(value[8:], "@")
+	if value == "" || strings.ContainsAny(value, "\\\r\n\t ") {
+		return false
+	}
+	u, err := url.Parse(value)
+	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.User != nil {
+		return false
+	}
+	if !strings.EqualFold(u.Hostname(), "auth.x.ai") {
+		return false
+	}
+	if p := u.Port(); p != "" && p != "443" {
+		return false
+	}
+	return strings.HasPrefix(u.Path, "/")
 }

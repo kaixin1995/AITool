@@ -107,6 +107,8 @@ func (r *ReconciliationService) RunOnce(ctx context.Context) error {
 	r.scanFailure = nil
 	r.mu.Unlock()
 
+	priorityModes := loadPoolPriorityModes(ctx, r.Sync.Reader)
+
 	for _, pool := range pools {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -144,7 +146,7 @@ func (r *ReconciliationService) RunOnce(ctx context.Context) error {
 			return siteMappings[i].RemoteModelName < siteMappings[j].RemoteModelName
 		})
 
-		sig := buildPoolSignature(pool, cands, poolMembers, siteMappings)
+		sig := buildPoolSignature(pool, priorityModes[strings.ToLower(pool.Id)], cands, poolMembers, siteMappings)
 
 		r.mu.Lock()
 		prev, ok := r.completed[pool.Id]
@@ -176,7 +178,7 @@ func (r *ReconciliationService) setPoolFailure(poolID string, err error) {
 	r.mu.Unlock()
 }
 
-func buildPoolSignature(pool domain.AccountPool, cands []Candidate, members []domain.AccountPoolMember, mappings []domain.SiteModelMapping) string {
+func buildPoolSignature(pool domain.AccountPool, priorityMode string, cands []Candidate, members []domain.AccountPoolMember, mappings []domain.SiteModelMapping) string {
 	type memSig struct {
 		AccountRefID string `json:"a"`
 		LinkedSiteID string `json:"s"`
@@ -206,13 +208,14 @@ func buildPoolSignature(pool domain.AccountPool, cands []Candidate, members []do
 	b, _ := json.Marshal(struct {
 		VendorKey          string      `json:"v"`
 		PlanType           *string     `json:"pt"`
+		PriorityMode       string      `json:"pm"`
 		AutoIncludeMembers bool        `json:"auto"`
 		ExposedModelsJSON  *string     `json:"em"`
 		Candidates         []Candidate `json:"c"`
 		Members            []memSig    `json:"m"`
 		Mappings           []mapSig    `json:"mp"`
 	}{
-		VendorKey: pool.VendorKey, PlanType: pool.PlanType, AutoIncludeMembers: pool.AutoIncludeMembers,
+		VendorKey: pool.VendorKey, PlanType: pool.PlanType, PriorityMode: NormalizePriorityMode(priorityMode), AutoIncludeMembers: pool.AutoIncludeMembers,
 		ExposedModelsJSON: pool.ExposedModelsJson, Candidates: cands, Members: mems, Mappings: maps,
 	})
 	return string(b)

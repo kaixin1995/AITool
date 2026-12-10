@@ -57,6 +57,8 @@ func (a *AdminAPI) Mount(r chi.Router) {
 	r.Get("/sync-status", a.getSyncStatus)
 	r.Get("/candidates", a.getCandidates)
 	r.Post("/", a.createPool)
+	r.Post("/auto-preview", a.autoPreview)
+	r.Post("/auto-generate", a.autoGenerate)
 	r.Put("/{id}/members", a.replaceMembers)
 	r.Post("/{id}/sync", a.syncPool)
 	r.Post("/{id}/claim-legacy-entry", a.claimLegacyEntry)
@@ -104,12 +106,14 @@ func (a *AdminAPI) getPools(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	names := a.resolveMemberNames(r.Context(), members)
+	names, sourceKinds := a.resolveMemberMetadata(r.Context(), members)
+	priorityModes := loadPoolPriorityModes(r.Context(), a.sync.Reader)
 
 	type memberSummary struct {
 		AccountRefID string  `json:"accountRefId"`
 		DisplayName  *string `json:"displayName"`
 		LinkedSiteID string  `json:"linkedSiteId"`
+		SourceKind   string  `json:"sourceKind,omitempty"`
 		Priority     int     `json:"priority"`
 		Excluded     bool    `json:"excluded"`
 	}
@@ -119,6 +123,7 @@ func (a *AdminAPI) getPools(w http.ResponseWriter, r *http.Request) {
 		VendorKey          string          `json:"vendorKey"`
 		VendorLabel        string          `json:"vendorLabel"`
 		PlanType           *string         `json:"planType"`
+		PriorityMode       string          `json:"priorityMode"`
 		AutoIncludeMembers bool            `json:"autoIncludeMembers"`
 		ExposedModels      []string        `json:"exposedModels"`
 		ManagedEntryCount  int             `json:"managedEntryCount"`
@@ -139,13 +144,22 @@ func (a *AdminAPI) getPools(w http.ResponseWriter, r *http.Request) {
 				s := n
 				dn = &s
 			}
+			sk := sourceKinds[strings.ToLower(m.AccountRefId)]
+			if sk == "" {
+				sk = SourceKindOAuth
+			}
 			pMembers = append(pMembers, memberSummary{
 				AccountRefID: m.AccountRefId,
 				DisplayName:  dn,
 				LinkedSiteID: m.LinkedSiteId,
+				SourceKind:   sk,
 				Priority:     m.Priority,
 				Excluded:     m.Excluded,
 			})
+		}
+		pm := priorityModes[strings.ToLower(p.Id)]
+		if pm == "" {
+			pm = PriorityOAuthFirst
 		}
 		out = append(out, poolSummary{
 			ID:                 p.Id,
@@ -153,6 +167,7 @@ func (a *AdminAPI) getPools(w http.ResponseWriter, r *http.Request) {
 			VendorKey:          p.VendorKey,
 			VendorLabel:        a.vendorLabelOf(p.VendorKey),
 			PlanType:           p.PlanType,
+			PriorityMode:       pm,
 			AutoIncludeMembers: p.AutoIncludeMembers,
 			ExposedModels:      ParseModelsJSON(p.ExposedModelsJson),
 			ManagedEntryCount:  managedCounts[strings.ToLower(p.Id)],
@@ -374,23 +389,80 @@ func (a *AdminAPI) previewModels(w http.ResponseWriter, r *http.Request) {
 		cands = filtered
 	}
 	siteSet := map[string]bool{}
+	relaySites := map[string]bool{}
 	for _, c := range cands {
-		siteSet[strings.ToLower(c.LinkedSiteID)] = true
+		lk := strings.ToLower(c.LinkedSiteID)
+		siteSet[lk] = true
+		if c.SourceKind == SourceKindSite {
+			relaySites[lk] = true
+		}
 	}
+	resolver := a.sync.vendorResolver()
 	models := []string{}
 	if len(siteSet) > 0 {
 		var mappings []domain.SiteModelMapping
 		if err := storage.QueryAll(r.Context(), a.sync.Reader, &mappings, `IsEnabled = 1`); err == nil {
 			seen := map[string]bool{}
 			for _, m := range mappings {
-				if siteSet[strings.ToLower(m.SiteId)] && strings.TrimSpace(m.RemoteModelName) != "" && !seen[m.RemoteModelName] {
-					seen[m.RemoteModelName] = true
-					models = append(models, m.RemoteModelName)
+				sk := strings.ToLower(m.SiteId)
+				if !siteSet[sk] {
+					continue
 				}
+				name := strings.TrimSpace(m.RemoteModelName)
+				if name == "" || seen[name] {
+					continue
+				}
+				if relaySites[sk] && !modelMatchesPoolVendor(resolver, vk, name) {
+					continue
+				}
+				seen[name] = true
+				models = append(models, name)
 			}
 		}
 	}
 	writeOK(w, models)
+}
+
+func (a *AdminAPI) autoPreview(w http.ResponseWriter, r *http.Request) {
+	if !a.featureOn(w, r) {
+		return
+	}
+	var req AutoPoolPreviewOptions
+	if err := decodeOptionalJSON(r, &req); err != nil {
+		writeFailure(w, http.StatusBadRequest, "请求体格式错误", domain.ErrInvalidBody)
+		return
+	}
+	var devVendors []VendorDescriptor
+	if a.deviceVendors != nil {
+		devVendors = a.deviceVendors()
+	}
+	res, err := a.sync.PreviewAutoPools(r.Context(), devVendors, req)
+	if err != nil {
+		writeFailure(w, 500, err.Error(), domain.ErrInternal)
+		return
+	}
+	writeOK(w, res)
+}
+
+func (a *AdminAPI) autoGenerate(w http.ResponseWriter, r *http.Request) {
+	if !a.featureOn(w, r) {
+		return
+	}
+	var req AutoGenerateRequest
+	if err := decodeOptionalJSON(r, &req); err != nil {
+		writeFailure(w, http.StatusBadRequest, "请求体格式错误", domain.ErrInvalidBody)
+		return
+	}
+	var devVendors []VendorDescriptor
+	if a.deviceVendors != nil {
+		devVendors = a.deviceVendors()
+	}
+	res, err := a.sync.AutoGeneratePools(r.Context(), devVendors, req)
+	if err != nil {
+		handleSyncError(w, err)
+		return
+	}
+	writeOK(w, res)
 }
 
 func (a *AdminAPI) updateModels(w http.ResponseWriter, r *http.Request) {
@@ -444,12 +516,16 @@ func (a *AdminAPI) deletePool(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *AdminAPI) isValidVendor(vk string) bool {
-	if _, ok := verticalVendors[vk]; ok {
+	lk := strings.ToLower(strings.TrimSpace(vk))
+	if _, ok := verticalVendors[lk]; ok {
+		return true
+	}
+	if _, ok := extraSiteVendorLabels[lk]; ok {
 		return true
 	}
 	if a.deviceVendors != nil {
 		for _, v := range a.deviceVendors() {
-			if v.VendorKey == vk {
+			if strings.EqualFold(v.VendorKey, lk) {
 				return true
 			}
 		}
@@ -458,12 +534,16 @@ func (a *AdminAPI) isValidVendor(vk string) bool {
 }
 
 func (a *AdminAPI) vendorLabelOf(vk string) string {
-	if l, ok := verticalVendors[vk]; ok {
+	lk := strings.ToLower(strings.TrimSpace(vk))
+	if l, ok := verticalVendors[lk]; ok {
+		return l
+	}
+	if l, ok := extraSiteVendorLabels[lk]; ok {
 		return l
 	}
 	if a.deviceVendors != nil {
 		for _, v := range a.deviceVendors() {
-			if v.VendorKey == vk {
+			if strings.EqualFold(v.VendorKey, lk) {
 				return v.Label
 			}
 		}
@@ -471,10 +551,11 @@ func (a *AdminAPI) vendorLabelOf(vk string) string {
 	return vk
 }
 
-func (a *AdminAPI) resolveMemberNames(ctx context.Context, members []domain.AccountPoolMember) map[string]string {
+func (a *AdminAPI) resolveMemberMetadata(ctx context.Context, members []domain.AccountPoolMember) (map[string]string, map[string]string) {
 	names := map[string]string{}
+	kinds := map[string]string{}
 	if len(members) == 0 {
-		return names
+		return names, kinds
 	}
 	wanted := map[string]bool{}
 	for _, m := range members {
@@ -483,44 +564,64 @@ func (a *AdminAPI) resolveMemberNames(ctx context.Context, members []domain.Acco
 	var codex []domain.CodexAccount
 	if storage.QueryAll(ctx, a.sync.Reader, &codex, `1=1`) == nil {
 		for _, acc := range codex {
-			if wanted[strings.ToLower(acc.Id)] {
-				names[strings.ToLower(acc.Id)] = acc.DisplayName
+			k := strings.ToLower(acc.Id)
+			if wanted[k] {
+				names[k] = acc.DisplayName
+				kinds[k] = SourceKindOAuth
 			}
 		}
 	}
 	var goog []domain.GoogleAccount
 	if storage.QueryAll(ctx, a.sync.Reader, &goog, `1=1`) == nil {
 		for _, acc := range goog {
-			if wanted[strings.ToLower(acc.Id)] {
-				names[strings.ToLower(acc.Id)] = acc.DisplayName
+			k := strings.ToLower(acc.Id)
+			if wanted[k] {
+				names[k] = acc.DisplayName
+				kinds[k] = SourceKindOAuth
 			}
 		}
 	}
 	var kimi []domain.KimiAccount
 	if storage.QueryAll(ctx, a.sync.Reader, &kimi, `1=1`) == nil {
 		for _, acc := range kimi {
-			if wanted[strings.ToLower(acc.Id)] {
-				names[strings.ToLower(acc.Id)] = firstNonEmpty(acc.DisplayName, ptrDeref(acc.Email), acc.Id)
+			k := strings.ToLower(acc.Id)
+			if wanted[k] {
+				names[k] = firstNonEmpty(acc.DisplayName, ptrDeref(acc.Email), acc.Id)
+				kinds[k] = SourceKindOAuth
 			}
 		}
 	}
 	var xaiAcc []domain.XaiAccount
 	if storage.QueryAll(ctx, a.sync.Reader, &xaiAcc, `1=1`) == nil {
 		for _, acc := range xaiAcc {
-			if wanted[strings.ToLower(acc.Id)] {
-				names[strings.ToLower(acc.Id)] = firstNonEmpty(acc.DisplayName, ptrDeref(acc.Email), acc.Id)
+			k := strings.ToLower(acc.Id)
+			if wanted[k] {
+				names[k] = firstNonEmpty(acc.DisplayName, ptrDeref(acc.Email), acc.Id)
+				kinds[k] = SourceKindOAuth
 			}
 		}
 	}
 	var dev []domain.DeviceOAuthAccount
 	if storage.QueryAll(ctx, a.sync.Reader, &dev, `1=1`) == nil {
 		for _, acc := range dev {
-			if wanted[strings.ToLower(acc.Id)] {
-				names[strings.ToLower(acc.Id)] = acc.DisplayName
+			k := strings.ToLower(acc.Id)
+			if wanted[k] {
+				names[k] = acc.DisplayName
+				kinds[k] = SourceKindOAuth
 			}
 		}
 	}
-	return names
+	var sites []domain.Site
+	if storage.QueryAll(ctx, a.sync.Reader, &sites, `ManagedSource IS NULL OR TRIM(ManagedSource) = ''`) == nil {
+		for _, st := range sites {
+			k := strings.ToLower(st.Id)
+			if wanted[k] {
+				names[k] = formatRelaySiteDisplayName(st.Name)
+				kinds[k] = SourceKindSite
+			}
+		}
+	}
+	return names, kinds
 }
 
 func serializeModelsJSON(models []string) *string {

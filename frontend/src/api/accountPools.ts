@@ -1,10 +1,14 @@
 import { httpGet, httpPost, httpPut, httpDelete, notify } from './http'
 
+export type AccountPoolSourceKind = 'oauth' | 'site'
+export type AccountPoolPriorityMode = 'oauth_first' | 'site_first' | 'equal'
+
 /** 号池成员行摘要。 */
 export interface AccountPoolMemberSummary {
   accountRefId: string
   displayName: string | null
   linkedSiteId: string
+  sourceKind?: AccountPoolSourceKind
   priority: number
   excluded: boolean
 }
@@ -17,6 +21,8 @@ export interface AccountPoolSummary {
   vendorLabel: string
   /** Codex 可选套餐筛选；null 或空字符串表示全部套餐，可混合。 */
   planType: string | null
+  /** 混合池调度优先级：oauth_first / site_first / equal。 */
+  priorityMode?: AccountPoolPriorityMode
   autoIncludeMembers: boolean
   /** 托管模型白名单；null = 不限（成员模型并集全部生成入口）。 */
   exposedModels: string[] | null
@@ -39,11 +45,76 @@ export interface CreateAccountPoolRequest {
   exposedModels?: string[] | null
 }
 
-/** 成员候选（厂商账号）。 */
+/** 成员候选（厂商账号或匹配的中转站点）。 */
 export interface AccountPoolCandidate {
   accountId: string
   displayName: string
   linkedSiteId: string
+  sourceKind?: AccountPoolSourceKind
+}
+
+export interface AutoPoolPreviewMember {
+  accountId: string
+  displayName: string
+  sourceKind: AccountPoolSourceKind
+  hasMappings: boolean
+}
+
+export interface AutoPoolPreviewItem {
+  vendorKey: string
+  vendorLabel: string
+  action: 'create' | 'update'
+  existingPoolId: string | null
+  poolName: string
+  oauthCount: number
+  siteCount: number
+  unmappedCount: number
+  modelCount: number
+  claimableRouteCount: number
+  conflictRouteCount: number
+  members: AutoPoolPreviewMember[]
+}
+
+export interface UnmappedSiteInfo {
+  siteId: string
+  siteName: string
+}
+
+export interface AutoPoolPreviewResult {
+  items: AutoPoolPreviewItem[]
+  unclassifiedUnmappedSites: UnmappedSiteInfo[]
+}
+
+export interface AutoPoolBootstrapReport {
+  bootstrappedAccounts: number
+  bootstrappedSites: number
+  importedModels: number
+  warnings: string[]
+}
+
+export interface AutoGeneratePoolsRequest {
+  vendorKeys?: string[]
+  autoImportModels?: boolean
+  priorityMode?: AccountPoolPriorityMode
+  claimExistingRoutes?: boolean
+}
+
+export interface AutoGeneratePoolItem {
+  poolId: string
+  name: string
+  vendorKey: string
+  vendorLabel: string
+  action: 'created' | 'updated'
+  oauthCount: number
+  siteCount: number
+  sync: AccountPoolSyncSummary
+}
+
+export interface AutoGeneratePoolsResult {
+  createdCount: number
+  updatedCount: number
+  pools: AutoGeneratePoolItem[]
+  bootstrap: AutoPoolBootstrapReport
 }
 
 /** 一次池同步的结果摘要（skippedModels：被手工路由占用而跳过的模型）。 */
@@ -120,4 +191,16 @@ export async function syncAllAccountPools(): Promise<void> {
 
 export async function deleteAccountPool(id: string): Promise<void> {
   await httpDelete(`/api/admin/account-pools/${id}`)
+}
+
+export function previewAutoAccountPools(req?: {
+  autoImportModels?: boolean
+  priorityMode?: AccountPoolPriorityMode
+  claimExistingRoutes?: boolean
+}): Promise<AutoPoolPreviewResult> {
+  return httpPost<AutoPoolPreviewResult>('/api/admin/account-pools/auto-preview', req ?? {})
+}
+
+export function autoGenerateAccountPools(req: AutoGeneratePoolsRequest): Promise<AutoGeneratePoolsResult> {
+  return httpPost<AutoGeneratePoolsResult>('/api/admin/account-pools/auto-generate', req)
 }

@@ -274,8 +274,7 @@ func (s *QuotaService) ApplyFeatureToggle(ctx context.Context, enabled bool) err
 			}
 			continue
 		}
-		disabledByFeature := boolToInt(account.IsEnabled)
-		if _, err := s.Writer.ExecContext(ctx, `UPDATE GoogleAccounts SET IsEnabled=0, DisabledByFeatureToggle=? WHERE Id=? COLLATE NOCASE`, disabledByFeature, account.Id); err != nil {
+		if _, err := s.Writer.ExecContext(ctx, `UPDATE GoogleAccounts SET IsEnabled=0, DisabledByFeatureToggle=CASE WHEN IsEnabled=1 OR DisabledByFeatureToggle=1 THEN 1 ELSE 0 END WHERE Id=? COLLATE NOCASE`, account.Id); err != nil {
 			s.warn("Feature disable failed", "accountId", account.Id, "error", err)
 			continue
 		}

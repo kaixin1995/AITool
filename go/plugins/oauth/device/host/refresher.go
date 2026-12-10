@@ -197,13 +197,11 @@ func (r *Refresher) refreshCore(
 	if r.Factory != nil {
 		remote, err = r.Factory.ForAccount(acc.VendorKey, acc.Id, acc.IsDeleted, "device-oauth-credential-refresh")
 		if err != nil {
-			var pe *netpolicy.PolicyError
-			if errors.As(err, &pe) {
-				return "", err
-			}
+			// Fail-Closed：出口网络解析失败（含 PolicyError 或其他错误）绝不回落未绑定网络的共享直连实例。
+			return "", err
 		}
 	}
-	if remote == nil && r.Registry != nil {
+	if remote == nil && r.Factory == nil && r.Registry != nil {
 		remote = r.Registry.Find(acc.VendorKey)
 	}
 	if remote == nil {
@@ -624,8 +622,15 @@ func (b *BackgroundRefresher) NormalizeLegacyDefaultNames(ctx context.Context) e
 	return nil
 }
 
-// RefreshDueAccounts 扫描临期账号与凭证差异修复并刷新（受凭据锁保护）。
+// RefreshDueAccounts 扫描临期账号与凭证差异修复并刷新（受凭据锁与 OAuth 总开关保护）。
 func (b *BackgroundRefresher) RefreshDueAccounts(ctx context.Context) error {
+	var featuresEnabled int
+	if err := b.Reader.QueryRowContext(ctx, "SELECT CodexFeaturesEnabled FROM SystemRuntimeSettings WHERE Id=1").Scan(&featuresEnabled); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if featuresEnabled != 1 {
+		return nil
+	}
 	now := b.now().UTC()
 	var due []domain.DeviceOAuthAccount
 	if err := storage.QueryAll(ctx, b.Reader, &due,
@@ -700,13 +705,19 @@ func (b *BackgroundRefresher) RefreshDueAccounts(ctx context.Context) error {
 
 			var remote vendors.Vendor
 			if b.Factory != nil {
-				remote, _ = b.Factory.ForAccount(acc.VendorKey, acc.Id, acc.IsDeleted, "device-oauth-background-refresh")
-			}
-			if remote == nil {
+				var ferr error
+				remote, ferr = b.Factory.ForAccount(acc.VendorKey, acc.Id, acc.IsDeleted, "device-oauth-background-refresh")
+				if ferr != nil || remote == nil {
+					b.Logger.Warn("Device OAuth background refresh blocked by network policy", "vendor", acc.VendorKey, "accountId", acc.Id, "error", ferr)
+					return
+				}
+			} else {
 				remote = v
 			}
 			expT := acc.TokenExpiresAt.Time
-			tokens, rerr := remote.RefreshToken(context.Background(), vendors.TokenSet{
+			rctx, rcancel := context.WithTimeout(ctx, refreshSafetyTimeout)
+			defer rcancel()
+			tokens, rerr := remote.RefreshToken(rctx, vendors.TokenSet{
 				AccessToken:  curAT,
 				RefreshToken: acc.RefreshToken,
 				ExpiresAt:    &expT,
@@ -715,8 +726,15 @@ func (b *BackgroundRefresher) RefreshDueAccounts(ctx context.Context) error {
 				var refErr *oauthcore.RefreshRefusedError
 				if errors.As(rerr, &refErr) {
 					nowStr := domain.FormatDbTime(b.now().UTC())
-					_, _ = b.Writer.ExecContext(context.Background(),
-						`UPDATE DeviceOAuthAccounts SET RequiresReauth=1, UpdatedAt=? WHERE Id=?`, nowStr, acc.Id)
+					_, _ = b.Writer.ExecContext(context.WithoutCancel(ctx),
+						`UPDATE DeviceOAuthAccounts SET RequiresReauth=1, IsEnabled=0, UpdatedAt=? WHERE Id=? COLLATE NOCASE`, nowStr, acc.Id)
+					if acc.LinkedSiteId != "" && acc.LinkedSiteId != emptyGUID {
+						_, _ = b.Writer.ExecContext(context.WithoutCancel(ctx),
+							`UPDATE Sites SET IsEnabled=0 WHERE Id=? COLLATE NOCASE`, acc.LinkedSiteId)
+					}
+					if b.Cache != nil {
+						b.Cache.InvalidateRouteTargets()
+					}
 				}
 				b.mu.Lock()
 				b.retryAt[acc.Id] = now.Add(refreshFailureBackoff)

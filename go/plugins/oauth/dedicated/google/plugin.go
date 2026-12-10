@@ -236,7 +236,7 @@ func (p *Plugin) Login(ctx context.Context, _ pluginsdk.Runtime) (any, error) {
 		return nil, err
 	}
 	for _, acct := range accounts {
-		credentialsAtStart[lowerID(acct.Id)] = CredentialVersion{AccessToken: acct.AccessToken, RefreshToken: acct.RefreshToken,
+		credentialsAtStart[strings.ToLower(acct.Id)] = CredentialVersion{AccessToken: acct.AccessToken, RefreshToken: acct.RefreshToken,
 			LastRefreshAt: dbTimePtr(acct.LastRefreshAt)}
 	}
 	api := p.Admin()
@@ -267,7 +267,7 @@ func (p *Plugin) CompleteLogin(ctx context.Context, _ pluginsdk.Runtime, state m
 	if !found {
 		return nil, errors.New("state 无效或已过期（10 分钟），请重新开始登录")
 	}
-	tokens, err := p.OAuth().ExchangeCode(ctx, session.accountKind, code)
+	tokens, err := api.oauthFor(session.network, "login-exchange").ExchangeCode(ctx, session.accountKind, code)
 	if err != nil {
 		return nil, err
 	}
@@ -386,4 +386,48 @@ func accountString(account map[string]any, key string) string {
 func lowerID(id string) string {
 	lowered := strings.ToLower(id)
 	return strings.ReplaceAll(lowered, "-", "")
+}
+
+// BootstrapAccountModels 为尚未配置模型映射的 Google/Antigravity 账号自动拉取远端模型并落库。
+func (p *Plugin) BootstrapAccountModels(ctx context.Context, accountID string) (int, string, error) {
+	acct, err := loadAccount(ctx, p.d.Reader, accountID)
+	if err != nil {
+		return 0, "", err
+	}
+	if acct == nil || !acct.IsEnabled {
+		return 0, "", nil
+	}
+	accessToken := deref(acct.AccessToken)
+	credentialAccount := acct
+	if acct.TokenExpiresAt == nil || !acct.TokenExpiresAt.Time.After(p.now()().Add(fetchModelsLead)) {
+		refreshed, rerr := p.Refresher().RefreshAccountSnapshot(ctx, acct.Id, accessToken)
+		if rerr != nil {
+			if ctx.Err() != nil {
+				return 0, "", ctx.Err()
+			}
+			return 0, "Antigravity 账号「" + acct.DisplayName + "」令牌刷新失败：" + rerr.Error(), nil
+		}
+		if refreshed != nil {
+			credentialAccount = refreshed
+		}
+	}
+	snapshot := credentialSnapshot(credentialAccount)
+	fetcher := p.Admin().modelFetcherForAccount(acct.Id, "models")
+	raw, ferr := p.Admin().modelRecovery().FetchWithRecovery(ctx, snapshot, func(fctx context.Context, token string) (any, error) {
+		return fetcher.Fetch(fctx, acct.AccountKind, token)
+	}, credentialAccount != acct)
+	if ferr != nil {
+		if ctx.Err() != nil {
+			return 0, "", ctx.Err()
+		}
+		return 0, "Antigravity 账号「" + acct.DisplayName + "」拉取模型失败：" + ferr.Error(), nil
+	}
+	models, _ := raw.([]RemoteModel)
+	if len(models) == 0 {
+		return 0, "", nil
+	}
+	if err := p.Provisioner().UpsertRemoteModels(ctx, acct.LinkedSiteId, models); err != nil {
+		return 0, "", err
+	}
+	return len(models), "", nil
 }

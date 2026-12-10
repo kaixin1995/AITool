@@ -348,3 +348,53 @@ func accountString(account map[string]any, key string) string {
 	}
 	return ""
 }
+
+// BootstrapAccountModels 为尚未配置模型映射的 Kimi 账号自动拉取远端模型并落库；拉取失败回退内置默认目录。
+func (p *Plugin) BootstrapAccountModels(ctx context.Context, accountID string) (int, string, error) {
+	acct, err := loadAccountT(ctx, p.d.Reader, accountID)
+	if err != nil {
+		return 0, "", err
+	}
+	if acct == nil || acct.IsDeleted || !acct.IsEnabled {
+		return 0, "", nil
+	}
+	fetcher := p.Admin().fetcherForAccount(netpolicy.AccountIdentity{ProviderKey: ProviderKey, AccountID: acct.Id}, "models")
+	var invCache func()
+	if p.Refresher() != nil {
+		invCache = p.Refresher().invalidate
+	}
+	recovery := &oauthcore.ModelRefetch{
+		Writer:      p.d.Writer,
+		Reader:      p.d.Reader,
+		Invalidator: &oauthcore.InvalidationService{Writer: p.d.Writer, InvalidateCache: invCache},
+		Providers:   map[string]oauthcore.RefreshProvider{ProviderKey: p.Refresher()},
+	}
+	raw, ferr := recovery.FetchWithRecovery(ctx, credentialSnapshot(acct), func(fctx context.Context, token string) (any, error) {
+		return fetcher.Fetch(fctx, token, deref(acct.DeviceId))
+	}, false)
+	var models []RemoteModel
+	var warning string
+	if ferr != nil {
+		if ctx.Err() != nil {
+			return 0, "", ctx.Err()
+		}
+		warning = "Kimi 账号「" + acct.DisplayName + "」拉取远端模型失败，已使用内置默认目录"
+		models = defaultCatalog()
+	} else {
+		models, _ = raw.([]RemoteModel)
+		if len(models) == 0 {
+			models = defaultCatalog()
+		}
+	}
+	sels := make([]ModelSelection, 0, len(models))
+	for _, m := range models {
+		sels = append(sels, ModelSelection{Slug: m.Slug, DisplayName: m.DisplayName, Selected: true})
+	}
+	if len(sels) == 0 {
+		return 0, warning, nil
+	}
+	if err := p.Provisioner().SyncRemoteModels(ctx, acct.LinkedSiteId, sels); err != nil {
+		return 0, warning, err
+	}
+	return len(sels), warning, nil
+}

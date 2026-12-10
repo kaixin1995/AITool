@@ -43,6 +43,8 @@ type PluginDeps struct {
 	HTTP *http.Client
 	// Versions 客户端版本解析器（nil = 请求头模板库 CodexCli 档案优先、配置兜底的默认解析器）。
 	Versions VersionResolver
+	// EnsureClientFresh 拉取上游模型前按需保鲜 CodexCli 客户端版本模板（可空；失败静默不阻塞）。
+	EnsureClientFresh func(ctx context.Context)
 	// Pricing 额度周期成本估算（可空）。
 	Pricing *pricing.Service
 	// Network 账号 / 操作级出口网络绑定（可空 = 不绑定，走共享客户端）。
@@ -227,6 +229,7 @@ func (p *Plugin) build() *services {
 		Providers: map[string]oauthcore.RefreshProvider{VendorKey: refresher}}
 	admin := NewAdminAPI(AdminDeps{
 		Writer: d.Writer, Reader: d.Reader, OAuth: oauth, ModelFetcher: models, Versions: versions,
+		EnsureClientFresh: d.EnsureClientFresh,
 		Provisioner: provisioner, Quota: quota, Cooldown: cooldown, ResetCredits: reset, ModelRecovery: recovery,
 		Pricing: d.Pricing, Cache: d.Cache, Network: d.Network, Operations: d.Operations,
 		FeatureEnabled:    p.settingEnabled("CodexFeaturesEnabled"),
@@ -335,6 +338,7 @@ func (p *Plugin) FetchModels(ctx context.Context, _ pluginsdk.Runtime, account m
 	if acct.AccountId != nil {
 		workspace = *acct.AccountId
 	}
+	p.ensureClientFresh(ctx)
 	models, err := p.ModelFetcher().Fetch(ctx, *acct.AccessToken, workspace)
 	if err != nil {
 		return nil, err
@@ -500,4 +504,78 @@ func accountString(account map[string]any, key string) string {
 		return v.String()
 	}
 	return ""
+}
+
+func (p *Plugin) ensureClientFresh(ctx context.Context) {
+	if p.d.EnsureClientFresh == nil {
+		return
+	}
+	p.d.EnsureClientFresh(ctx)
+}
+
+// BootstrapAccountModels 为尚未配置模型映射的 Codex 账号自动拉取远端模型并落库；上游拉取失败时回退内置套餐目录。
+func (p *Plugin) BootstrapAccountModels(ctx context.Context, accountID string) (int, string, error) {
+	acct, err := loadAccountById(ctx, p.d.Reader, accountID)
+	if err != nil {
+		return 0, "", err
+	}
+	if acct == nil || !acct.IsEnabled {
+		return 0, "", nil
+	}
+
+	var remoteModels []RemoteModel
+	var warning string
+	if acct.AccessToken != nil && *acct.AccessToken != "" {
+		p.ensureClientFresh(ctx)
+		var lastRefreshAt *time.Time
+		var lastRefreshKey *string
+		if acct.LastRefreshAt != nil {
+			t := acct.LastRefreshAt.Time
+			k := domain.FormatDbTime(t)
+			lastRefreshAt = &t
+			lastRefreshKey = &k
+		}
+		snapshot := oauthcore.NewCredentialSnapshot(VendorKey, acct.Id, acct.LinkedSiteId, *acct.AccessToken, acct.RefreshToken, lastRefreshAt, lastRefreshKey)
+		workspace := ""
+		if acct.AccountId != nil {
+			workspace = *acct.AccountId
+		}
+		fetcher := p.Admin().modelFetcherForAccount(acct.Id, "models")
+		res, ferr := p.Admin().modelRecovery().FetchWithRecovery(ctx, snapshot, func(fctx context.Context, token string) (any, error) {
+			return fetcher.Fetch(fctx, token, workspace)
+		}, false)
+		if ferr != nil {
+			if ctx.Err() != nil {
+				return 0, "", ctx.Err()
+			}
+			warning = "Codex 账号「" + acct.DisplayName + "」拉取远端模型失败（" + ferr.Error() + "），已回退内置套餐模型目录"
+		} else {
+			remoteModels, _ = res.([]RemoteModel)
+		}
+	}
+
+	if len(remoteModels) == 0 {
+		plan := ""
+		if acct.PlanType != nil {
+			plan = *acct.PlanType
+		}
+		catalog := NewModelCatalog(p.d.HTTP)
+		rctx, rcancel := context.WithTimeout(ctx, 5*time.Second)
+		_ = catalog.TryRefreshFromRemote(rctx)
+		rcancel()
+		fallback := catalog.GetModelsForPlan(plan)
+		for _, slug := range fallback {
+			remoteModels = append(remoteModels, RemoteModel{Slug: slug, DisplayName: slug})
+		}
+		if warning == "" && len(remoteModels) > 0 {
+			warning = "Codex 账号「" + acct.DisplayName + "」远端模型为空，已回退内置套餐模型目录"
+		}
+	}
+	if len(remoteModels) == 0 {
+		return 0, warning, nil
+	}
+	if err := p.Provisioner().UpsertRemoteModels(ctx, acct.LinkedSiteId, remoteModels); err != nil {
+		return 0, warning, err
+	}
+	return len(remoteModels), warning, nil
 }

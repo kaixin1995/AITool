@@ -718,6 +718,9 @@ func (r *CredentialRefresher) RefreshForAccount(ctx context.Context, accountID, 
 	}
 	tokens, err := oauth.RefreshToken(ctx, deref(account.RefreshToken))
 	if err != nil {
+		if errors.Is(err, XaiRefreshTokenInvalid) {
+			return "", &oauthcore.RefreshRefusedError{Reason: err.Error(), StatusCode: http.StatusBadRequest, Cause: err}
+		}
 		return "", err
 	}
 	now := r.now()
@@ -1020,8 +1023,7 @@ func (s *QuotaService) ApplyFeatureToggle(ctx context.Context, enabled bool) err
 			}
 			continue
 		}
-		disabledByFeature := boolToInt(account.IsEnabled)
-		if _, err := s.Writer.ExecContext(ctx, `UPDATE XaiAccounts SET IsEnabled=0, DisabledByFeatureToggle=? WHERE Id=? COLLATE NOCASE`, disabledByFeature, account.Id); err != nil {
+		if _, err := s.Writer.ExecContext(ctx, `UPDATE XaiAccounts SET IsEnabled=0, DisabledByFeatureToggle=CASE WHEN IsEnabled=1 OR DisabledByFeatureToggle=1 THEN 1 ELSE 0 END WHERE Id=? COLLATE NOCASE`, account.Id); err != nil {
 			s.warn("Feature disable failed", "accountId", account.Id, "error", err)
 			continue
 		}
@@ -1393,10 +1395,15 @@ func (t *TokenRefresher) refreshOne(ctx context.Context, account *domain.XaiAcco
 		if refresh == "" {
 			refresh = deref(current.RefreshToken)
 		}
-		if _, err := t.Writer.ExecContext(ctx, `UPDATE XaiAccounts SET AccessToken=?, RefreshToken=?, Scope=?, TokenExpiresAt=?, LastRefreshAt=?, UpdatedAt=? WHERE Id=?`,
+		if _, err := t.Writer.ExecContext(ctx, `UPDATE XaiAccounts SET AccessToken=?, RefreshToken=?, Scope=?, TokenExpiresAt=?, LastRefreshAt=?, UpdatedAt=? WHERE Id=? COLLATE NOCASE`,
 			access, refresh, textArg(tokens.Scope), timeArg(dbTimePtrOrNil(tokens.ExpiresAt)),
 			domain.FormatDbTime(now), domain.FormatDbTime(now), current.Id); err != nil {
 			return false, err
+		}
+		if current.LinkedSiteId != "" && access != "" {
+			if _, serr := t.Writer.ExecContext(ctx, `UPDATE Sites SET ApiKey=? WHERE Id=? COLLATE NOCASE`, access, current.LinkedSiteId); serr != nil {
+				return false, serr
+			}
 		}
 		t.mu.Lock()
 		delete(t.retryAt, strings.ToLower(current.Id))
@@ -1412,7 +1419,22 @@ func (t *TokenRefresher) refreshOne(ctx context.Context, account *domain.XaiAcco
 	if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
 		return false
 	}
-	retryAt := t.now().Add(renewalFailureBackoff)
+	backoff := renewalFailureBackoff
+	if errors.Is(err, XaiRefreshTokenInvalid) {
+		backoff = 12 * time.Hour
+		nowStr := domain.FormatDbTime(t.now())
+		_, _ = t.Writer.ExecContext(context.WithoutCancel(ctx),
+			`UPDATE XaiAccounts SET RequiresReauth=1, IsEnabled=0, UpdatedAt=? WHERE Id=? COLLATE NOCASE`, nowStr, account.Id)
+		if account.LinkedSiteId != "" {
+			_, _ = t.Writer.ExecContext(context.WithoutCancel(ctx),
+				`UPDATE Sites SET IsEnabled=0 WHERE Id=? COLLATE NOCASE`, account.LinkedSiteId)
+		}
+		if t.Cache != nil {
+			t.Cache.InvalidateRouteTargets()
+			t.Cache.InvalidateModelMetadata()
+		}
+	}
+	retryAt := t.now().Add(backoff)
 	t.setBackoff(strings.ToLower(account.Id), retryAt)
 	t.warn("xAI 账号 Token 刷新失败，已暂停重试至退避时刻", "accountId", account.Id, "error", err, "retryAt", retryAt)
 	return false

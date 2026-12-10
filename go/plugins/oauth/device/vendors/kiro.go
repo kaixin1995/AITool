@@ -120,6 +120,9 @@ func (v *KiroVendor) CompleteWithCallback(ctx context.Context, sessionJSON, call
 		if code == "" {
 			return PollResult{Error: strPtr("AWS 回调缺少 code 参数")}, nil
 		}
+		if err := validateKiroRegion(sess.Region); err != nil {
+			return PollResult{Error: strPtr(err.Error())}, nil
+		}
 		tokenResp, err := v.postJSON(ctx, fmt.Sprintf("https://oidc.%s.amazonaws.com/token", sess.Region), map[string]any{
 			"clientId":     sess.AwsClientID,
 			"clientSecret": sess.AwsClientSecret,
@@ -184,6 +187,9 @@ func (v *KiroVendor) CompleteWithCallback(ctx context.Context, sessionJSON, call
 		region := strings.TrimSpace(q.Get("idc_region"))
 		if issuer == "" || region == "" {
 			return PollResult{Error: strPtr("Kiro 页面未告知 AWS 登录位置（issuer_url/idc_region 缺失）")}, nil
+		}
+		if err := validateKiroRegion(region); err != nil {
+			return PollResult{Error: strPtr(err.Error())}, nil
 		}
 		regResp, err := v.postJSON(ctx, fmt.Sprintf("https://oidc.%s.amazonaws.com/client/register", region), map[string]any{
 			"clientName":   "Kiro IDE",
@@ -273,6 +279,9 @@ func (v *KiroVendor) RefreshToken(ctx context.Context, current TokenSet, extraJS
 	region := tryGetExtraString(extraJSON, "region")
 	if region == "" {
 		region = kiroDefaultRegion
+	}
+	if err := validateKiroRegion(region); err != nil {
+		return TokenSet{}, err
 	}
 	clientID := tryGetExtraString(extraJSON, "clientId")
 	if method == "idc" && clientID != "" {
@@ -484,6 +493,9 @@ func (v *KiroVendor) FetchModels(ctx context.Context, token TokenSet, extraJSON 
 }
 
 func (v *KiroVendor) sendManagementGet(ctx context.Context, region, op, query, accessToken string) (map[string]any, error) {
+	if err := validateKiroRegion(region); err != nil {
+		return nil, err
+	}
 	u := fmt.Sprintf("https://management.%s.kiro.dev/%s", region, op)
 	if query != "" {
 		u += "?" + query
@@ -517,6 +529,9 @@ func (v *KiroVendor) QueryQuota(ctx context.Context, token TokenSet, extraJSON *
 	region := tryGetExtraString(extraJSON, "region")
 	if region == "" {
 		region = kiroDefaultRegion
+	}
+	if err := validateKiroRegion(region); err != nil {
+		return QuotaResult{Success: false, Error: strPtr(err.Error())}, nil
 	}
 	profileARN := tryGetExtraString(extraJSON, "profileArn")
 	if profileARN == kiroBuilderIDProfileARN {
@@ -639,4 +654,26 @@ func formatCreditFloat(v float64) string {
 	s := fmt.Sprintf("%.2f", v)
 	s = strings.TrimRight(s, "0")
 	return strings.TrimRight(s, ".")
+}
+
+// validateKiroRegion 严格校验 AWS/Kiro region（仅允许小写字母、数字和连字符，长度 2~32，首尾为字母数字），
+// 防止通过回调参数或 ExtraJson 注入域名/路径字符造成 SSRF 与凭据外泄。
+func validateKiroRegion(region string) error {
+	r := strings.TrimSpace(region)
+	if len(r) < 2 || len(r) > 32 {
+		return errors.New("Kiro region 参数非法")
+	}
+	for i := 0; i < len(r); i++ {
+		c := r[i]
+		isLower := c >= 'a' && c <= 'z'
+		isDigit := c >= '0' && c <= '9'
+		isDash := c == '-'
+		if !isLower && !isDigit && !isDash {
+			return errors.New("Kiro region 包含非法字符")
+		}
+		if (i == 0 || i == len(r)-1) && isDash {
+			return errors.New("Kiro region 格式非法")
+		}
+	}
+	return nil
 }

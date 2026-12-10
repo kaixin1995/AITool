@@ -480,12 +480,8 @@ func (s *QuotaService) ApplyFeatureToggle(ctx context.Context, enabled bool) err
 			}
 			continue
 		}
-		disabledByFeature := 0
-		if a.isEnabled {
-			disabledByFeature = 1
-		}
 		if _, err := s.Writer.ExecContext(ctx,
-			"UPDATE CodexAccounts SET IsEnabled=0, DisabledByFeatureToggle=? WHERE Id=? COLLATE NOCASE", disabledByFeature, a.id); err != nil {
+			"UPDATE CodexAccounts SET IsEnabled=0, DisabledByFeatureToggle=CASE WHEN IsEnabled=1 OR DisabledByFeatureToggle=1 THEN 1 ELSE 0 END WHERE Id=? COLLATE NOCASE", a.id); err != nil {
 			s.warn("Feature disable failed", "accountId", a.id, "error", err)
 			continue
 		}

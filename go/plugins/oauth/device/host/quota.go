@@ -401,8 +401,8 @@ func (s *QuotaService) ApplyFeatureToggle(ctx context.Context, enabled bool) err
 			continue
 		}
 		_, _ = s.Writer.ExecContext(ctx,
-			`UPDATE DeviceOAuthAccounts SET DisabledByFeatureToggle=?, IsEnabled=0 WHERE Id=? COLLATE NOCASE`,
-			boolToInt(acc.IsEnabled), acc.Id,
+			`UPDATE DeviceOAuthAccounts SET DisabledByFeatureToggle=CASE WHEN IsEnabled=1 OR DisabledByFeatureToggle=1 THEN 1 ELSE 0 END, IsEnabled=0 WHERE Id=? COLLATE NOCASE`,
+			acc.Id,
 		)
 		if acc.LinkedSiteId != "" && acc.LinkedSiteId != emptyGUID {
 			_, _ = s.Writer.ExecContext(ctx, `UPDATE Sites SET IsEnabled=0 WHERE Id=? COLLATE NOCASE`, acc.LinkedSiteId)

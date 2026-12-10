@@ -11,6 +11,8 @@ import {
   importCredentialFiles,
   importSelectedGoogleModels,
   importSelectedOAuthModels,
+  refreshGoogleQuota,
+  refreshOAuthQuota,
   runOAuthInspection,
   startOAuth,
   startGoogleOAuth,
@@ -301,5 +303,37 @@ describe('OAuth 重置信用 API 合同', () => {
     mockedHttpGet.mockResolvedValueOnce(info)
 
     await expect(getResetCredits('account-1')).resolves.toEqual(info)
+  })
+})
+
+describe('OAuth 额度刷新错误透传', () => {
+  it('后端返回 success=false 时抛出真实 error 文案而不是静默成功', async () => {
+    mockedHttpPost.mockResolvedValueOnce({
+      success: false,
+      upstreamUnauthorized: false,
+      error: 'codex quota: 请求失败: connection refused',
+      windows: []
+    })
+
+    await expect(refreshOAuthQuota('account-1')).rejects.toThrow('codex quota: 请求失败: connection refused')
+  })
+
+  it('后端返回 success=true 时正常完成', async () => {
+    mockedHttpPost.mockResolvedValueOnce({
+      success: true,
+      error: null,
+      windows: [{ id: 'five-hour', usedPercent: 12 }]
+    })
+
+    await expect(refreshOAuthQuota('account-1')).resolves.toBeUndefined()
+  })
+
+  it('Google 额度刷新返回 success=false 时同样抛出错误', async () => {
+    mockedHttpPost.mockResolvedValueOnce({
+      success: false,
+      error: '上游返回 503'
+    })
+
+    await expect(refreshGoogleQuota('g-1')).rejects.toThrow('上游返回 503')
   })
 })

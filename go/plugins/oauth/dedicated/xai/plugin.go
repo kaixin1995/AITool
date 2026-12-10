@@ -302,6 +302,63 @@ func (p *Plugin) ApplyFeatureToggle(ctx context.Context, enabled bool) error {
 	return p.quota.ApplyFeatureToggle(ctx, enabled)
 }
 
+// BootstrapAccountModels 为尚未配置模型映射的 xAI 账号自动拉取远端模型并落库；拉取失败回退默认模型目录。
+func (p *Plugin) BootstrapAccountModels(ctx context.Context, accountID string) (int, string, error) {
+	acct, err := loadAccountT(ctx, p.deps.Reader, accountID)
+	if err != nil {
+		return 0, "", err
+	}
+	if acct == nil || acct.IsDeleted || !acct.IsEnabled {
+		return 0, "", nil
+	}
+	var lastRefresh *time.Time
+	var lastRefreshKey *string
+	if acct.LastRefreshAt != nil {
+		t := acct.LastRefreshAt.Time
+		k := domain.FormatDbTime(t)
+		lastRefresh = &t
+		lastRefreshKey = &k
+	}
+	snapshot := oauthcore.NewCredentialSnapshot(
+		ProviderKey, acct.Id, acct.LinkedSiteId, deref(acct.AccessToken),
+		acct.RefreshToken, lastRefresh, lastRefreshKey,
+	)
+	fetcher := p.admin.fetcherForAccount(netpolicy.AccountIdentity{ProviderKey: ProviderKey, AccountID: acct.Id}, "models")
+	recovery := &oauthcore.ModelRefetch{
+		Writer:      p.deps.Writer,
+		Reader:      p.deps.Reader,
+		Invalidator: &oauthcore.InvalidationService{Writer: p.deps.Writer, InvalidateCache: p.admin.invalidate},
+		Providers:   map[string]oauthcore.RefreshProvider{ProviderKey: p.refresher},
+	}
+	raw, ferr := recovery.FetchWithRecovery(ctx, snapshot, func(fctx context.Context, token string) (any, error) {
+		return fetcher.Fetch(fctx, token)
+	}, false)
+	var sels []ModelSelection
+	var warning string
+	if ferr != nil {
+		if ctx.Err() != nil {
+			return 0, "", ctx.Err()
+		}
+		warning = "xAI 账号「" + acct.DisplayName + "」拉取远端模型失败，已使用内置默认目录"
+	} else if models, _ := raw.([]RemoteModel); len(models) > 0 {
+		for _, m := range models {
+			sels = append(sels, ModelSelection{Slug: m.Slug, DisplayName: m.DisplayName, Selected: true})
+		}
+	}
+	if len(sels) == 0 {
+		for _, m := range DefaultModels {
+			sels = append(sels, ModelSelection{Slug: m.Slug, DisplayName: m.DisplayName, Selected: true})
+		}
+	}
+	if len(sels) == 0 {
+		return 0, warning, nil
+	}
+	if err := p.prov.SyncRemoteModels(ctx, acct.LinkedSiteId, sels); err != nil {
+		return 0, warning, err
+	}
+	return len(sels), warning, nil
+}
+
 var (
 	_ pluginsdk.Plugin              = (*Plugin)(nil)
 	_ pluginsdk.OAuthProviderPlugin = (*Plugin)(nil)

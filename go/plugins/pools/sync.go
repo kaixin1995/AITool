@@ -43,11 +43,12 @@ type VendorDescriptor struct {
 	Label     string
 }
 
-// Candidate 厂商下的可选账号候选。
+// Candidate 厂商下的可选账号/中转站候选。
 type Candidate struct {
 	AccountID    string `json:"accountId"`
 	DisplayName  string `json:"displayName"`
 	LinkedSiteID string `json:"linkedSiteId"`
+	SourceKind   string `json:"sourceKind,omitempty"`
 }
 
 // MemberInput 更新池成员时的单项输入。
@@ -68,13 +69,22 @@ type SyncResult struct {
 
 // SyncService 生成式号池同步引擎（全量复用 ProxyRouteEntries / ProxyRouteRules）。
 type SyncService struct {
-	Writer *sql.DB
-	Reader *sql.DB
-	Cache  CacheInvalidator
-	Logger *slog.Logger
-	Now    func() time.Time
+	Writer         *sql.DB
+	Reader         *sql.DB
+	Cache          CacheInvalidator
+	Logger         *slog.Logger
+	Now            func() time.Time
+	VendorResolver VendorResolver
+	Bootstrapper   ModelBootstrapper
 
 	gate sync.Mutex
+}
+
+func (s *SyncService) vendorResolver() VendorResolver {
+	if s != nil && s.VendorResolver != nil {
+		return s.VendorResolver
+	}
+	return defaultVendorResolver()
 }
 
 // NewSyncService 构造号池同步服务。
@@ -288,6 +298,7 @@ func (s *SyncService) DeletePool(ctx context.Context, poolID string) error {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM AccountPools WHERE Id=? COLLATE NOCASE`, pool.Id); err != nil {
 			return err
 		}
+		_ = deletePoolPriorityModeTx(ctx, tx, pool.Id, s.now())
 		if _, err := tx.ExecContext(ctx, `DELETE FROM ProxyRouteRules WHERE ManagedByPoolId=? COLLATE NOCASE`, pool.Id); err != nil {
 			return err
 		}
@@ -393,7 +404,7 @@ func (s *SyncService) mutate(ctx context.Context, poolID string, fn func(tx *sql
 }
 
 func (s *SyncService) replaceMemberRows(ctx context.Context, tx *sql.Tx, pool *domain.AccountPool, members []MemberInput) error {
-	cands, err := listVendorAccountsDB(ctx, tx, pool.VendorKey, pool.PlanType)
+	cands, err := s.listVendorAccountsTx(ctx, tx, pool.VendorKey, pool.PlanType)
 	if err != nil {
 		return err
 	}
@@ -455,6 +466,43 @@ func (s *SyncService) syncPoolCore(ctx context.Context, tx *sql.Tx, poolID strin
 		}
 	}
 
+	sitesByID, err := loadSitesMapTx(ctx, tx)
+	if err != nil {
+		return SyncResult{}, err
+	}
+	resolver := s.vendorResolver()
+	priorityMode := loadPoolPriorityMode(ctx, tx, pool.Id)
+
+	hasOAuthMember := false
+	hasRelayMember := false
+	isRelaySiteID := func(siteID string) bool {
+		st, ok := sitesByID[strings.ToLower(siteID)]
+		return ok && isPlainRelaySite(st)
+	}
+	for _, m := range members {
+		if isRelaySiteID(m.LinkedSiteId) {
+			hasRelayMember = true
+		} else {
+			hasOAuthMember = true
+		}
+	}
+	memberTierOf := func(siteID string) int {
+		if !(hasOAuthMember && hasRelayMember) || priorityMode == PriorityEqual {
+			return 0
+		}
+		isRelay := isRelaySiteID(siteID)
+		if priorityMode == PrioritySiteFirst {
+			if isRelay {
+				return 0
+			}
+			return 1
+		}
+		if isRelay {
+			return 1
+		}
+		return 0
+	}
+
 	mappingsBySite := map[string][]domain.SiteModelMapping{}
 	if len(siteIDs) > 0 {
 		var allMappings []domain.SiteModelMapping
@@ -468,18 +516,24 @@ func (s *SyncService) syncPoolCore(ctx context.Context, tx *sql.Tx, poolID strin
 		}
 	}
 
+	wl := ParseModelsJSON(pool.ExposedModelsJson)
 	var exposedModels []string
 	seenModels := map[string]bool{}
 	for _, sid := range siteIDs {
+		relaySite := isRelaySiteID(sid)
 		for _, mp := range mappingsBySite[strings.ToLower(sid)] {
 			name := strings.TrimSpace(mp.RemoteModelName)
-			if name != "" && !seenModels[name] {
-				seenModels[name] = true
-				exposedModels = append(exposedModels, name)
+			if name == "" || seenModels[name] {
+				continue
 			}
+			if len(wl) == 0 && relaySite && !modelMatchesPoolVendor(resolver, pool.VendorKey, name) {
+				continue
+			}
+			seenModels[name] = true
+			exposedModels = append(exposedModels, name)
 		}
 	}
-	if wl := ParseModelsJSON(pool.ExposedModelsJson); len(wl) > 0 {
+	if len(wl) > 0 {
 		wanted := map[string]bool{}
 		for _, m := range wl {
 			wanted[m] = true
@@ -538,7 +592,7 @@ func (s *SyncService) syncPoolCore(ctx context.Context, tx *sql.Tx, poolID strin
 		}
 	}
 
-	cands, err := listVendorAccountsDB(ctx, tx, pool.VendorKey, pool.PlanType)
+	cands, err := s.listVendorAccountsTx(ctx, tx, pool.VendorKey, pool.PlanType)
 	if err != nil {
 		return SyncResult{}, err
 	}
@@ -547,8 +601,13 @@ func (s *SyncService) syncPoolCore(ctx context.Context, tx *sql.Tx, poolID strin
 		accountNames[strings.ToLower(c.AccountID)] = c.DisplayName
 	}
 
+	type ruleModelPrioUpdate struct {
+		ruleID        string
+		modelPriority int
+	}
 	var newRules []domain.ProxyRouteRule
 	var obsoleteRuleIDs []string
+	var prioUpdates []ruleModelPrioUpdate
 	ruleCount := 0
 
 	for _, modelName := range keptModels {
@@ -584,25 +643,30 @@ func (s *SyncService) syncPoolCore(ctx context.Context, tx *sql.Tx, poolID strin
 		}
 
 		existingSites := map[string]bool{}
-		maxPrio, minModelPrio, maxModelPrio, maxInstPrio := -1, 0, -1, -1
-		hasModelRule := false
+		maxPrio, minUnmanagedModelPrio, maxUnmanagedModelPrio, maxInstPrio := -1, 0, -1, -1
+		hasUnmanagedModelRule := false
+		hasUnmanagedRule := false
 		for _, r := range retained {
 			if r.Priority > maxPrio {
 				maxPrio = r.Priority
 			}
-			if r.ModelPriority > maxModelPrio {
-				maxModelPrio = r.ModelPriority
-			}
-			if r.UpstreamModelName == modelName {
-				if !hasModelRule || r.ModelPriority < minModelPrio {
-					minModelPrio = r.ModelPriority
+			ownedByPool := r.ManagedByPoolId != nil && strings.EqualFold(*r.ManagedByPoolId, pool.Id)
+			if !ownedByPool {
+				hasUnmanagedRule = true
+				if r.ModelPriority > maxUnmanagedModelPrio {
+					maxUnmanagedModelPrio = r.ModelPriority
 				}
-				hasModelRule = true
-				if r.InstancePriority > maxInstPrio {
-					maxInstPrio = r.InstancePriority
+				if r.UpstreamModelName == modelName {
+					if !hasUnmanagedModelRule || r.ModelPriority < minUnmanagedModelPrio {
+						minUnmanagedModelPrio = r.ModelPriority
+					}
+					hasUnmanagedModelRule = true
 				}
 			}
-			if r.ManagedByPoolId != nil && strings.EqualFold(*r.ManagedByPoolId, pool.Id) && r.ManagedPoolMemberSiteId != nil {
+			if r.UpstreamModelName == modelName && r.InstancePriority > maxInstPrio {
+				maxInstPrio = r.InstancePriority
+			}
+			if ownedByPool && r.ManagedPoolMemberSiteId != nil {
 				existingSites[strings.ToLower(*r.ManagedPoolMemberSiteId)] = true
 			}
 			if r.ManagedByPoolId == nil && (r.TargetKind == "" || r.TargetKind == "Site") && r.UpstreamModelName == modelName && r.SiteModelName == modelName {
@@ -613,15 +677,27 @@ func (s *SyncService) syncPoolCore(ctx context.Context, tx *sql.Tx, poolID strin
 		if len(retained) == 0 {
 			nextPriority = 0
 		}
-		modelPriority := 0
-		if hasModelRule {
-			modelPriority = minModelPrio
-		} else if len(retained) > 0 {
-			modelPriority = maxModelPrio + 1
+		baseModelPriority := 0
+		if hasUnmanagedModelRule {
+			baseModelPriority = minUnmanagedModelPrio
+		} else if hasUnmanagedRule {
+			baseModelPriority = maxUnmanagedModelPrio + 1
 		}
 		nextInstPriority := maxInstPrio + 1
-		if !hasModelRule {
+		if len(retained) == 0 {
 			nextInstPriority = 0
+		}
+
+		// 校准已有托管规则的 ModelPriority（匹配当前混合梯队策略）。
+		for _, r := range retained {
+			ownedByPool := r.ManagedByPoolId != nil && strings.EqualFold(*r.ManagedByPoolId, pool.Id)
+			if !ownedByPool {
+				continue
+			}
+			wantMP := baseModelPriority + memberTierOf(r.SiteId)
+			if r.ModelPriority != wantMP {
+				prioUpdates = append(prioUpdates, ruleModelPrioUpdate{ruleID: r.Id, modelPriority: wantMP})
+			}
 		}
 
 		var toAdd []domain.AccountPoolMember
@@ -631,6 +707,10 @@ func (s *SyncService) syncPoolCore(ctx context.Context, tx *sql.Tx, poolID strin
 			}
 		}
 		sort.Slice(toAdd, func(i, j int) bool {
+			ti, tj := memberTierOf(toAdd[i].LinkedSiteId), memberTierOf(toAdd[j].LinkedSiteId)
+			if ti != tj {
+				return ti < tj
+			}
 			ni := accountNames[strings.ToLower(toAdd[i].AccountRefId)]
 			nj := accountNames[strings.ToLower(toAdd[j].AccountRefId)]
 			if !strings.EqualFold(ni, nj) {
@@ -655,7 +735,7 @@ func (s *SyncService) syncPoolCore(ctx context.Context, tx *sql.Tx, poolID strin
 				SiteId:                  m.LinkedSiteId,
 				SiteModelName:           modelName,
 				Priority:                nextPriority,
-				ModelPriority:           modelPriority,
+				ModelPriority:           baseModelPriority + memberTierOf(m.LinkedSiteId),
 				InstancePriority:        nextInstPriority,
 				IsEnabled:               true,
 				AvailabilityMode:        "AllDay",
@@ -691,6 +771,11 @@ func (s *SyncService) syncPoolCore(ctx context.Context, tx *sql.Tx, poolID strin
 
 	for _, rid := range obsoleteRuleIDs {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM ProxyRouteRules WHERE Id=? COLLATE NOCASE`, rid); err != nil {
+			return SyncResult{}, err
+		}
+	}
+	for _, up := range prioUpdates {
+		if _, err := tx.ExecContext(ctx, `UPDATE ProxyRouteRules SET ModelPriority=? WHERE Id=? COLLATE NOCASE`, up.modelPriority, up.ruleID); err != nil {
 			return SyncResult{}, err
 		}
 	}
@@ -732,7 +817,7 @@ func (s *SyncService) syncPoolCore(ctx context.Context, tx *sql.Tx, poolID strin
 }
 
 func (s *SyncService) materializeMembers(ctx context.Context, tx *sql.Tx, pool *domain.AccountPool) error {
-	cands, err := listVendorAccountsDB(ctx, tx, pool.VendorKey, pool.PlanType)
+	cands, err := s.listVendorAccountsTx(ctx, tx, pool.VendorKey, pool.PlanType)
 	if err != nil {
 		return err
 	}
@@ -799,76 +884,135 @@ func (s *SyncService) materializeMembers(ctx context.Context, tx *sql.Tx, pool *
 	return nil
 }
 
-// ListVendorAccounts 列出指定厂商（+套餐）下的候选账号。
+// ListVendorAccounts 列出指定厂商（+套餐）下的候选账号与匹配的中转站点。
 func (s *SyncService) ListVendorAccounts(ctx context.Context, vendorKey string, planType *string) ([]Candidate, error) {
-	return listVendorAccountsDB(ctx, s.Reader, vendorKey, planType)
+	return s.listVendorAccountsTx(ctx, s.Reader, vendorKey, planType)
 }
 
-func listVendorAccountsDB(ctx context.Context, q storage.DBTX, vendorKey string, planType *string) ([]Candidate, error) {
-	key := strings.TrimSpace(vendorKey)
+func (s *SyncService) listVendorAccountsTx(ctx context.Context, q storage.DBTX, vendorKey string, planType *string) ([]Candidate, error) {
+	return listVendorAccountsDB(ctx, q, vendorKey, planType, s.vendorResolver(), false)
+}
+
+func loadSitesMapTx(ctx context.Context, q storage.DBTX) (map[string]domain.Site, error) {
+	var sites []domain.Site
+	if err := storage.QueryAll(ctx, q, &sites, `1=1`); err != nil {
+		return nil, err
+	}
+	out := make(map[string]domain.Site, len(sites))
+	for _, st := range sites {
+		out[strings.ToLower(st.Id)] = st
+	}
+	return out, nil
+}
+
+func listVendorAccountsDB(ctx context.Context, q storage.DBTX, vendorKey string, planType *string, resolve VendorResolver, preferMiniMaxGlobal bool) ([]Candidate, error) {
+	key := strings.ToLower(strings.TrimSpace(vendorKey))
 	ptFilter := ""
 	if planType != nil {
 		ptFilter = strings.TrimSpace(*planType)
 	}
+	var out []Candidate
 	switch key {
 	case "codex":
 		var list []domain.CodexAccount
 		if err := storage.QueryAll(ctx, q, &list, `1=1`); err != nil {
 			return nil, err
 		}
-		var out []Candidate
 		for _, a := range list {
 			if planType != nil && ptFilter != "" {
 				if a.PlanType == nil || !strings.EqualFold(*a.PlanType, ptFilter) {
 					continue
 				}
 			}
-			out = append(out, Candidate{AccountID: a.Id, DisplayName: a.DisplayName, LinkedSiteID: a.LinkedSiteId})
+			out = append(out, Candidate{AccountID: a.Id, DisplayName: a.DisplayName, LinkedSiteID: a.LinkedSiteId, SourceKind: SourceKindOAuth})
 		}
-		return out, nil
 	case "antigravity":
 		var list []domain.GoogleAccount
 		if err := storage.QueryAll(ctx, q, &list, `1=1`); err != nil {
 			return nil, err
 		}
-		out := make([]Candidate, 0, len(list))
 		for _, a := range list {
-			out = append(out, Candidate{AccountID: a.Id, DisplayName: a.DisplayName, LinkedSiteID: a.LinkedSiteId})
+			out = append(out, Candidate{AccountID: a.Id, DisplayName: a.DisplayName, LinkedSiteID: a.LinkedSiteId, SourceKind: SourceKindOAuth})
 		}
-		return out, nil
 	case "kimi":
 		var list []domain.KimiAccount
 		if err := storage.QueryAll(ctx, q, &list, `IsDeleted = 0`); err != nil {
 			return nil, err
 		}
-		out := make([]Candidate, 0, len(list))
 		for _, a := range list {
 			dn := firstNonEmpty(a.DisplayName, ptrDeref(a.Email), a.Id)
-			out = append(out, Candidate{AccountID: a.Id, DisplayName: dn, LinkedSiteID: a.LinkedSiteId})
+			out = append(out, Candidate{AccountID: a.Id, DisplayName: dn, LinkedSiteID: a.LinkedSiteId, SourceKind: SourceKindOAuth})
 		}
-		return out, nil
 	case "xai":
 		var list []domain.XaiAccount
 		if err := storage.QueryAll(ctx, q, &list, `IsDeleted = 0`); err != nil {
 			return nil, err
 		}
-		out := make([]Candidate, 0, len(list))
 		for _, a := range list {
 			dn := firstNonEmpty(a.DisplayName, ptrDeref(a.Email), a.Id)
-			out = append(out, Candidate{AccountID: a.Id, DisplayName: dn, LinkedSiteID: a.LinkedSiteId})
+			out = append(out, Candidate{AccountID: a.Id, DisplayName: dn, LinkedSiteID: a.LinkedSiteId, SourceKind: SourceKindOAuth})
 		}
-		return out, nil
 	default:
-		var list []domain.DeviceOAuthAccount
-		if err := storage.QueryAll(ctx, q, &list, `IsDeleted = 0 AND VendorKey = ?`, key); err != nil {
+		if _, isExtra := extraSiteVendorLabels[key]; !isExtra {
+			var list []domain.DeviceOAuthAccount
+			if err := storage.QueryAll(ctx, q, &list, `IsDeleted = 0 AND VendorKey = ? COLLATE NOCASE`, key); err != nil {
+				return nil, err
+			}
+			for _, a := range list {
+				out = append(out, Candidate{AccountID: a.Id, DisplayName: a.DisplayName, LinkedSiteID: a.LinkedSiteId, SourceKind: SourceKindOAuth})
+			}
+		}
+	}
+
+	// 当未按 OAuth 套餐细分过滤时，纳入持有匹配该厂商模型映射的已启用普通中转站点。
+	if ptFilter == "" {
+		relayCands, err := listMatchingRelaySitesDB(ctx, q, key, resolve, preferMiniMaxGlobal)
+		if err != nil {
 			return nil, err
 		}
-		out := make([]Candidate, 0, len(list))
-		for _, a := range list {
-			out = append(out, Candidate{AccountID: a.Id, DisplayName: a.DisplayName, LinkedSiteID: a.LinkedSiteId})
-		}
-		return out, nil
+		out = append(out, relayCands...)
 	}
+	return out, nil
+}
+
+func listMatchingRelaySitesDB(ctx context.Context, q storage.DBTX, vendorKey string, resolve VendorResolver, _ bool) ([]Candidate, error) {
+	var sites []domain.Site
+	if err := storage.QueryAll(ctx, q, &sites, `IsEnabled = 1 AND (ManagedSource IS NULL OR TRIM(ManagedSource) = '') ORDER BY Name ASC`); err != nil {
+		return nil, err
+	}
+	if len(sites) == 0 {
+		return nil, nil
+	}
+	relayByID := make(map[string]domain.Site, len(sites))
+	for _, st := range sites {
+		relayByID[strings.ToLower(st.Id)] = st
+	}
+	var mappings []domain.SiteModelMapping
+	if err := storage.QueryAll(ctx, q, &mappings, `IsEnabled = 1`); err != nil {
+		return nil, err
+	}
+	matched := map[string]bool{}
+	for _, mp := range mappings {
+		sk := strings.ToLower(mp.SiteId)
+		if _, isRelay := relayByID[sk]; !isRelay || matched[sk] {
+			continue
+		}
+		if modelMatchesPoolVendor(resolve, vendorKey, mp.RemoteModelName) {
+			matched[sk] = true
+		}
+	}
+	var out []Candidate
+	for _, st := range sites {
+		if matched[strings.ToLower(st.Id)] {
+			out = append(out, Candidate{
+				AccountID:    st.Id,
+				DisplayName:  formatRelaySiteDisplayName(st.Name),
+				LinkedSiteID: st.Id,
+				SourceKind:   SourceKindSite,
+			})
+		}
+	}
+	return out, nil
 }
 
 func findPool(ctx context.Context, q storage.DBTX, poolID string) (*domain.AccountPool, error) {
