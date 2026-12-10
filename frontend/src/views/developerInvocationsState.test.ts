@@ -9,6 +9,7 @@ import {
   getCurrentDisplayRequestBody,
   hasConvertedResponseBody,
   getCurrentDisplayResponseBody,
+  resolveDiagnosticsWorkspaceForPrefill,
   setProtocolDiagnosticsPrefill,
   supportsResponsesNatively,
   takeProtocolDiagnosticsPrefill
@@ -88,6 +89,49 @@ describe('Developer Invocations → 协议诊断台 联动', () => {
     expect(prefill?.targetSiteName).toBe('GeminiPro1')
     expect(prefill?.statusCode).toBe(400)
     expect(prefill?.errorMessage).toBe('Invalid argument')
+  })
+
+  it('响应诊断预填固定路由到离线模式，请求失败预填路由到 AI 自愈模式，普通请求路由到离线模式', () => {
+    expect(resolveDiagnosticsWorkspaceForPrefill({
+      direction: 'response',
+      sourceProtocol: 'Gemini',
+      targetProtocol: 'OpenAI',
+      streaming: false,
+      modelName: 'gemini-2.5-pro',
+      payload: '{"candidates":[]}',
+      statusCode: 500,
+      errorMessage: 'upstream error'
+    })).toBe('offline')
+
+    expect(resolveDiagnosticsWorkspaceForPrefill({
+      direction: 'request',
+      sourceProtocol: 'OpenAI',
+      targetProtocol: 'Anthropic',
+      streaming: false,
+      modelName: 'claude-sonnet-4-6',
+      payload: '{"model":"claude-sonnet-4-6"}',
+      statusCode: 400
+    })).toBe('ai-loop')
+
+    expect(resolveDiagnosticsWorkspaceForPrefill({
+      direction: 'request',
+      sourceProtocol: 'OpenAI',
+      targetProtocol: 'Anthropic',
+      streaming: false,
+      modelName: 'claude-sonnet-4-6',
+      payload: '{"model":"claude-sonnet-4-6"}',
+      errorMessage: 'invalid schema'
+    })).toBe('ai-loop')
+
+    expect(resolveDiagnosticsWorkspaceForPrefill({
+      direction: 'request',
+      sourceProtocol: 'OpenAI',
+      targetProtocol: 'Anthropic',
+      streaming: false,
+      modelName: 'claude-sonnet-4-6',
+      payload: '{"model":"claude-sonnet-4-6"}',
+      statusCode: 200
+    })).toBe('offline')
   })
 })
 

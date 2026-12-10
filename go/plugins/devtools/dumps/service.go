@@ -295,7 +295,7 @@ func (s *Service) RecordUnknownItemAllowed(in DiagnosticRecordInput) {
 func (s *Service) writeDump(now time.Time, category, subDir, dumpType string, limitPerDay int, in DiagnosticRecordInput) {
 	dayDir := now.Local().Format("2006-01-02")
 	targetDir := filepath.Join(s.logsDir, dayDir, subDir)
-	if err := os.MkdirAll(targetDir, 0o755); err != nil {
+	if err := os.MkdirAll(targetDir, 0o700); err != nil {
 		return
 	}
 
@@ -402,7 +402,7 @@ func (s *Service) writeDump(now time.Time, category, subDir, dumpType string, li
 	if err != nil {
 		return
 	}
-	if err := os.WriteFile(fullPath, b, 0o644); err != nil {
+	if err := os.WriteFile(fullPath, b, 0o600); err != nil {
 		return
 	}
 	pruneExcessFiles(targetDir, limitPerDay)
@@ -840,8 +840,8 @@ type DumpHook struct {
 
 func (h *DumpHook) Name() string { return PluginID }
 
-func (h *DumpHook) OnRequestReceived(_ context.Context, hc *pluginsdk.HookContext) (pluginsdk.HookDecision, *pluginsdk.GatewayError) {
-	if hc == nil || hc.Envelope == nil {
+func (h *DumpHook) OnRequestReceived(ctx context.Context, hc *pluginsdk.HookContext) (pluginsdk.HookDecision, *pluginsdk.GatewayError) {
+	if hc == nil || hc.Envelope == nil || h.Svc == nil || !h.Svc.isDumpEnabled(ctx) {
 		return pluginsdk.DecisionContinue, nil
 	}
 	hdrs := map[string]string{}
@@ -1150,7 +1150,7 @@ func (p *Plugin) Manifest() pluginsdk.PluginManifest {
 			pluginsdk.CapProxyHooks,
 		},
 		DefaultEnabled: true,
-		Description:    "失败请求自动落盘脱敏转储、10 分钟临时成功采样及按日配额清理。",
+		Description:    "失败请求自动落盘诊断转储（0600 权限保存完整排障头）、10 分钟临时成功采样及按日配额清理。",
 	}
 }
 

@@ -2,11 +2,13 @@ package diagnostics
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -25,28 +27,40 @@ type TargetExecutor interface {
 
 // Deps diagnostics 子插件依赖。
 type Deps struct {
-	Reader     storage.DBTX
-	Metadata   *metadata.Cache
-	Converters *protocore.ConverterRegistry
-	Executor   TargetExecutor
+	Reader               storage.DBTX
+	Writer               *sql.DB
+	Metadata             *metadata.Cache
+	Bus                  EventPublisher
+	UpdateCircuitOptions func(blockDuration time.Duration, failThreshold int)
+	Dumps                DumpProvider
+	SnapshotsPath        string
+	Converters           *protocore.ConverterRegistry
+	Executor             TargetExecutor
 }
 
 type AiDiagnoseRequest struct {
-	ModelID              string `json:"modelId"`
-	MappingID            string `json:"mappingId"`
-	EnableReasoning      bool   `json:"enableReasoning"`
-	ReasoningEffort      string `json:"reasoningEffort"`
-	ClientProtocol       string `json:"clientProtocol"`
-	RequestPath          string `json:"requestPath"`
-	RequestModel         string `json:"requestModel"`
-	AttemptedModel       string `json:"attemptedModel"`
-	TargetSiteName       string `json:"targetSiteName"`
-	UpstreamProtocolType string `json:"upstreamProtocolType"`
-	ForwardingMode       string `json:"forwardingMode"`
-	StatusCode           int    `json:"statusCode"`
-	ErrorMessage         string `json:"errorMessage"`
-	OriginalRequestBody  string `json:"originalRequestBody"`
-	PreparedRequestBody  string `json:"preparedRequestBody"`
+	ModelID              string             `json:"modelId"`
+	MappingID            string             `json:"mappingId"`
+	EnableReasoning      bool               `json:"enableReasoning"`
+	ReasoningEffort      string             `json:"reasoningEffort"`
+	Mode                 string             `json:"mode"`
+	ClientProtocol       string             `json:"clientProtocol"`
+	RequestPath          string             `json:"requestPath"`
+	RequestModel         string             `json:"requestModel"`
+	AttemptedModel       string             `json:"attemptedModel"`
+	TargetSiteID         string             `json:"targetSiteId"`
+	TargetSiteName       string             `json:"targetSiteName"`
+	UpstreamProtocolType string             `json:"upstreamProtocolType"`
+	ForwardingMode       string             `json:"forwardingMode"`
+	StatusCode           int                `json:"statusCode"`
+	TotalDurationMs      int64              `json:"totalDurationMs"`
+	IsStreaming          bool               `json:"isStreaming"`
+	ErrorMessage         string             `json:"errorMessage"`
+	OriginalRequestBody  string             `json:"originalRequestBody"`
+	PreparedRequestBody  string             `json:"preparedRequestBody"`
+	DumpFileNames        []string           `json:"dumpFileNames"`
+	IncludeRecentDumps   bool               `json:"includeRecentDumps"`
+	TraceSummaries       []TraceDiagSummary `json:"traceSummaries"`
 }
 
 type AutoDiagnoseLoopRequest struct {
@@ -70,13 +84,17 @@ type AutoDiagnoseLoopRequest struct {
 }
 
 type AdminAPI struct {
-	d Deps
+	d         Deps
+	snapshots *configSnapshotStore
 }
 
 func (a *AdminAPI) Mount(r chi.Router) {
 	r.Post("/protocol-diagnostics", a.runProtocolDiagnostics)
 	r.Post("/ai-diagnose", a.runAiDiagnose)
 	r.Post("/auto-diagnose-loop", a.runAutoDiagnoseLoop)
+	r.Post("/ai-config-proposals/apply", a.applyAiConfigProposals)
+	r.Get("/ai-config-snapshots", a.listAiConfigSnapshots)
+	r.Post("/ai-config-snapshots/{snapshotId}/revert", a.revertAiConfigSnapshot)
 }
 
 func (a *AdminAPI) enabled(ctx context.Context) bool {
@@ -88,6 +106,18 @@ func (a *AdminAPI) enabled(ctx context.Context) bool {
 		return true
 	}
 	return rt.DeveloperFeaturesEnabled && rt.DeveloperProtocolDiagnosticsEnabled
+}
+
+func (a *AdminAPI) aiAdvisorEnabled(ctx context.Context) bool {
+	if a.d.Metadata == nil {
+		return true
+	}
+	rt, err := a.d.Metadata.GetRuntimeSettings(ctx)
+	if err != nil || rt == nil {
+		return true
+	}
+	return rt.DeveloperFeaturesEnabled &&
+		(rt.DeveloperProtocolDiagnosticsEnabled || rt.DeveloperFailureDumpEnabled || rt.DeveloperTraceEnabled)
 }
 
 func (a *AdminAPI) runProtocolDiagnostics(w http.ResponseWriter, r *http.Request) {
@@ -109,12 +139,12 @@ func (a *AdminAPI) runProtocolDiagnostics(w http.ResponseWriter, r *http.Request
 }
 
 func (a *AdminAPI) runAiDiagnose(w http.ResponseWriter, r *http.Request) {
-	if !a.enabled(r.Context()) {
+	if !a.aiAdvisorEnabled(r.Context()) {
 		w.WriteHeader(http.StatusNotFound)
 		return
 	}
 	var req AiDiagnoseRequest
-	if err := json.NewDecoder(io.LimitReader(r.Body, 2*1024*1024)).Decode(&req); err != nil {
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4*1024*1024)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, domain.Failure("请求体格式错误", domain.ErrInvalidBody))
 		return
 	}
@@ -133,7 +163,13 @@ func (a *AdminAPI) runAiDiagnose(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	prompt := buildAiDiagPrompt(req)
+	diagCtx := a.collectDiagnosticContext(r.Context(), req)
+	prompt := buildConfigAdvisorPrompt(req, diagCtx)
+	if req.EnableReasoning && strings.TrimSpace(req.ReasoningEffort) != "" {
+		tCopy := *target
+		tCopy.OverrideReasoningEffort = strings.TrimSpace(req.ReasoningEffort)
+		target = &tCopy
+	}
 	rawBody := buildSimpleChatBody(target.ProtocolType, target.SiteModelName, prompt, req.EnableReasoning, req.ReasoningEffort)
 	ok, _, respBody, _, ferr := a.d.Executor.Forward(r.Context(), "OpenAI", target.ProtocolType, target, rawBody, 120)
 	if !ok {
@@ -144,7 +180,10 @@ func (a *AdminAPI) runAiDiagnose(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	content := extractTextFromCompletion(respBody)
-	parsed := parseAiDiagnosisJSON(content)
+	parsed := parseAndGroundAiDiagnosis(content, diagCtx)
+	if reasoning := extractReasoningFromCompletion(respBody); reasoning != "" {
+		parsed["reasoning"] = reasoning
+	}
 	parsed["success"] = true
 	parsed["content"] = content
 	writeJSON(w, http.StatusOK, domain.OK[any](parsed))
@@ -199,8 +238,14 @@ func (a *AdminAPI) runAutoDiagnoseLoop(w http.ResponseWriter, r *http.Request) {
 	for round := 1; round <= maxRounds; round++ {
 		prompt := fmt.Sprintf("第 %d/%d 轮协议调试：来源=%s，目标=%s，模型=%s，状态=%d，错误=%s，当前请求体=%s。请只输出 JSON {\"hypothesis\":\"...\",\"explanation\":\"...\",\"adjustedPayload\":{...}}。",
 			round, maxRounds, req.SourceProtocol, req.TargetProtocol, req.TargetModelName, currentStatus, currentErr, currentPayload)
-		aiBody := buildSimpleChatBody(diagTarget.ProtocolType, diagTarget.SiteModelName, prompt, req.EnableReasoning, req.ReasoningEffort)
-		ok, _, aiResp, _, _ := a.d.Executor.Forward(r.Context(), "OpenAI", diagTarget.ProtocolType, diagTarget, aiBody, 120)
+		aiTarget := diagTarget
+		if req.EnableReasoning && strings.TrimSpace(req.ReasoningEffort) != "" {
+			tCopy := *diagTarget
+			tCopy.OverrideReasoningEffort = strings.TrimSpace(req.ReasoningEffort)
+			aiTarget = &tCopy
+		}
+		aiBody := buildSimpleChatBody(aiTarget.ProtocolType, aiTarget.SiteModelName, prompt, req.EnableReasoning, req.ReasoningEffort)
+		ok, _, aiResp, _, _ := a.d.Executor.Forward(r.Context(), "OpenAI", aiTarget.ProtocolType, aiTarget, aiBody, 120)
 		hypothesis, explanation, adjusted := "模型建议参数修正", "", currentPayload
 		if ok {
 			aiText := extractTextFromCompletion(aiResp)
@@ -271,16 +316,18 @@ func (a *AdminAPI) resolveDiagTarget(ctx context.Context, modelID, mappingID str
 			return nil, "未选择诊断模型，且「设置 → AI 助手」尚未配置默认 AI 站点/模型"
 		}
 		rt, err := a.d.Metadata.GetRuntimeSettings(ctx)
-		if err != nil || rt == nil || rt.DefaultAiTargetMappingId == nil || !hasNonZeroGUID(*rt.DefaultAiTargetMappingId) {
+		if err != nil || rt == nil || rt.DefaultAiTargetMappingId == nil || metadata.ParseAiTargetSpec(*rt.DefaultAiTargetMappingId).Kind == "" {
 			return nil, "未选择诊断模型，且「设置 → AI 助手」尚未配置默认 AI 站点/模型"
 		}
-		targets, _ := a.d.Metadata.GetChatTargets(ctx, "")
-		for _, t := range targets {
-			if strings.EqualFold(t.MappingID, *rt.DefaultAiTargetMappingId) && t.Target != nil {
-				return t.Target, ""
-			}
+		candidates, cerr := a.d.Metadata.ResolveAiAssistantCandidates(ctx, *rt.DefaultAiTargetMappingId)
+		if cerr != nil || len(candidates) == 0 {
+			return nil, "没有可用的模型路由目标"
 		}
-		return nil, "没有可用的模型路由目标"
+		candCopy := *candidates[0]
+		if eff := rt.EffectiveDefaultAiReasoningEffort(); eff != "" {
+			candCopy.OverrideReasoningEffort = eff
+		}
+		return &candCopy, ""
 	}
 	if !hasNonZeroGUID(modelID) {
 		return nil, "invalid_model"
@@ -467,7 +514,10 @@ type Plugin struct {
 }
 
 func NewPlugin(d Deps) *Plugin {
-	return &Plugin{admin: &AdminAPI{d: d}}
+	return &Plugin{admin: &AdminAPI{
+		d:         d,
+		snapshots: newConfigSnapshotStore(d.SnapshotsPath),
+	}}
 }
 
 func (p *Plugin) Admin() *AdminAPI { return p.admin }
@@ -480,11 +530,12 @@ func (p *Plugin) Manifest() pluginsdk.PluginManifest {
 		Category: pluginsdk.CategoryDevTools,
 		Capabilities: []pluginsdk.Capability{
 			pluginsdk.CapStorageRead,
+			pluginsdk.CapStorageWrite,
 			pluginsdk.CapAdminRoutes,
 			pluginsdk.CapNetworkOutbound,
 		},
 		DefaultEnabled: true,
-		Description:    "离线协议转换/规则试运行及单次/多轮 AI 协议自愈归因闭环。",
+		Description:    "离线协议转换/规则试运行、AI 配置诊断对比替换回退及单次/多轮 AI 协议自愈归因闭环。",
 	}
 }
 

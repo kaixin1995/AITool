@@ -20,7 +20,8 @@ import {
   NTag,
   NTooltip,
   useMessage,
-  type DataTableColumns
+  type DataTableColumns,
+  type DataTableRowKey
 } from 'naive-ui'
 import {
   getDiagnosticSamplingStatus,
@@ -31,11 +32,13 @@ import {
   clearDiagnosticDumps,
   getDiagnosticConfig,
   updateDiagnosticConfig,
+  type DeveloperAiDiagnosePayload,
   type DiagnosticSamplingStatus,
   type DiagnosticDumpItem,
   type DiagnosticConfig
 } from '@/api/developer'
 import { useRouter } from 'vue-router'
+import DeveloperAiDiagnosisDrawer from './DeveloperAiDiagnosisDrawer.vue'
 import { setProtocolDiagnosticsPrefill } from './developerInvocationsState'
 
 const message = useMessage()
@@ -43,6 +46,9 @@ const message = useMessage()
 const loading = ref(false)
 const dumps = ref<DiagnosticDumpItem[]>([])
 const categoryFilter = ref<'all' | 'failure' | 'sample'>('all')
+const checkedDumpFiles = ref<DataTableRowKey[]>([])
+const showAiDrawer = ref(false)
+const aiDrawerContext = ref<DeveloperAiDiagnosePayload | null>(null)
 
 const samplingStatus = ref<DiagnosticSamplingStatus>({
   enabled: false,
@@ -225,7 +231,49 @@ function loadIntoProtocolDiagnostics(item: DiagnosticDumpItem, content: any): vo
   message.success(`已载入抓包现场至 AI 协议自愈调试工作台`)
 }
 
+function openSingleDumpAiDiagnose(item: DiagnosticDumpItem, content?: any): void {
+  const reqBody = content ? stringifyDumpField(content?.clientRequestBody) : ''
+  const preparedBody = content ? stringifyDumpField(content?.preparedRequestBody) : ''
+  const errBody = content
+    ? (stringifyDumpField(content?.upstreamResponseBody) || content?.diagnostic?.errorMessage || item.errorSummary || '')
+    : (item.errorSummary || '')
+
+  aiDrawerContext.value = {
+    mode: 'single',
+    clientProtocol: item.clientProtocol || content?.diagnostic?.clientProtocol || 'OpenAI',
+    requestPath: content?.diagnostic?.requestPath || '',
+    requestModel: item.requestModel || content?.diagnostic?.requestModel || '',
+    attemptedModel: item.attemptedModel || content?.diagnostic?.attemptedModel || '',
+    targetSiteId: content?.diagnostic?.siteId || content?.diagnostic?.targetSiteId || '',
+    targetSiteName: item.siteName || content?.diagnostic?.siteName || '',
+    upstreamProtocolType: item.upstreamProtocol || content?.diagnostic?.upstreamProtocol || 'OpenAI',
+    forwardingMode: item.forwardingMode || content?.diagnostic?.forwardingMode || '',
+    statusCode: item.statusCode ?? content?.diagnostic?.httpStatusCode ?? 0,
+    totalDurationMs: item.totalDurationMs || content?.diagnostic?.totalDurationMs || 0,
+    isStreaming: Boolean(content?.diagnostic?.isStreaming),
+    errorMessage: errBody,
+    originalRequestBody: reqBody,
+    preparedRequestBody: preparedBody,
+    dumpFileNames: [item.fileName]
+  }
+  showDetailDrawer.value = false
+  showAiDrawer.value = true
+}
+
+function openBatchDumpsAiDiagnose(): void {
+  const selected = checkedDumpFiles.value.map((k) => String(k)).filter(Boolean)
+  aiDrawerContext.value = {
+    mode: 'batch',
+    dumpFileNames: selected.length > 0 ? selected : undefined,
+    includeRecentDumps: selected.length === 0
+  }
+  showAiDrawer.value = true
+}
+
 const columns: DataTableColumns<DiagnosticDumpItem> = [
+  {
+    type: 'selection'
+  },
   {
     title: '类别',
     key: 'category',
@@ -305,19 +353,33 @@ const columns: DataTableColumns<DiagnosticDumpItem> = [
   {
     title: '操作',
     key: 'actions',
-    width: 110,
+    width: 185,
     fixed: 'right',
     render(row) {
-      return h(
-        NButton,
-        {
-          size: 'tiny',
-          type: 'primary',
-          ghost: true,
-          onClick: () => viewDumpDetail(row)
-        },
-        { default: () => '查看抓包' }
-      )
+      return h(NSpace, { size: 6 }, {
+        default: () => [
+          h(
+            NButton,
+            {
+              size: 'tiny',
+              type: 'primary',
+              ghost: true,
+              onClick: () => viewDumpDetail(row)
+            },
+            { default: () => '查看抓包' }
+          ),
+          h(
+            NButton,
+            {
+              size: 'tiny',
+              type: 'warning',
+              secondary: true,
+              onClick: () => openSingleDumpAiDiagnose(row)
+            },
+            { default: () => '🤖 AI 诊断' }
+          )
+        ]
+      })
     }
   }
 ]
@@ -364,6 +426,14 @@ onUnmounted(() => {
 
       <!-- 采样与配置控制 -->
       <div class="flex items-center gap-2.5 shrink-0 flex-wrap">
+        <NButton
+          type="primary"
+          size="small"
+          @click="openBatchDumpsAiDiagnose"
+        >
+          {{ checkedDumpFiles.length > 0 ? `🩺 AI 诊断已选抓包 (${checkedDumpFiles.length})` : '🩺 AI 配置综合体检' }}
+        </NButton>
+
         <NButton
           v-if="!samplingStatus.enabled"
           type="primary"
@@ -415,6 +485,8 @@ onUnmounted(() => {
       </div>
 
       <NDataTable
+        v-model:checked-row-keys="checkedDumpFiles"
+        :row-key="(row: DiagnosticDumpItem) => row.fileName"
         :columns="columns"
         :data="filteredDumps"
         :loading="loading"
@@ -460,9 +532,12 @@ onUnmounted(() => {
           </div>
 
           <!-- 一键复制复现 curl 与载入协议自愈 -->
-          <div class="flex items-center justify-between p-2.5 bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-900 rounded-lg">
-            <span class="text-blue-700 dark:text-blue-300">💡 快捷排障操作：</span>
-            <div class="flex items-center gap-2">
+          <div class="flex items-center justify-between p-2.5 bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-900 rounded-lg flex-wrap gap-2">
+            <span class="text-blue-700 dark:text-blue-300">💡 快捷排障与配置优化：</span>
+            <div class="flex items-center gap-2 flex-wrap">
+              <NButton size="tiny" type="primary" @click="openSingleDumpAiDiagnose(currentDumpItem!, currentDumpContent)">
+                🛠️ AI 诊断与配置替换对比
+              </NButton>
               <NButton size="tiny" type="warning" secondary @click="loadIntoProtocolDiagnostics(currentDumpItem!, currentDumpContent)">
                 🤖 载入至 AI 协议自愈调试
               </NButton>
@@ -561,6 +636,13 @@ onUnmounted(() => {
         </div>
       </template>
     </NModal>
+
+    <!-- AI 抓包诊断与配置对比替换抽屉 -->
+    <DeveloperAiDiagnosisDrawer
+      v-model:show="showAiDrawer"
+      :context="aiDrawerContext"
+      @open-diagnostics="void router.replace({ hash: '#developerProtocolDiagnosticsPane' })"
+    />
   </div>
 </template>
 

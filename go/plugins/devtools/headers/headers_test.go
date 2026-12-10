@@ -153,7 +153,7 @@ func TestExtractJSONBlockAndPrereleaseUpgrade(t *testing.T) {
 		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			if req.URL.String() == "https://www.workbuddy.ai/docs/workbuddy/Changelog" {
 				rec := httptest.NewRecorder()
-				_, _ = rec.WriteString(`<main><h1>Changelog</h1><h2>5.11.4 (2026-11-28) [Preview]</h2></main>`)
+				_, _ = rec.WriteString(`<main><h1>Changelog</h1><h2>5.12.0 (2026-12-05) [Preview]</h2></main>`)
 				return rec.Result(), nil
 			}
 			rec := httptest.NewRecorder()
@@ -167,7 +167,7 @@ func TestExtractJSONBlockAndPrereleaseUpgrade(t *testing.T) {
 		ReleaseFeed: NewReleaseFeedService(mockClient),
 		AiComplete: func(_ context.Context, prompt string) (string, error) {
 			seenPrompt = prompt
-			return "```json\n{\"version\":\"v5.11.4\",\"known\":true,\"note\":\"workbuddy.ai 官方更新页 5.11.4 测试版\"}\n```", nil
+			return "```json\n{\"version\":\"v5.12.0\",\"known\":true,\"note\":\"workbuddy.ai 官方更新页 5.12.0 测试版\"}\n```", nil
 		},
 	})
 	r := chi.NewRouter()
@@ -179,7 +179,7 @@ func TestExtractJSONBlockAndPrereleaseUpgrade(t *testing.T) {
 		t.Fatalf("WorkBuddyGlobal ai-latest-version status=%d body=%s", w.Code, w.Body.String())
 	}
 	body := w.Body.String()
-	if !strings.Contains(body, `"latestVersion":"5.11.4"`) || !strings.Contains(body, `"changed":true`) || !strings.Contains(body, `workbuddy-ai/5.11.4`) {
+	if !strings.Contains(body, `"latestVersion":"5.12.0"`) || !strings.Contains(body, `"changed":true`) || !strings.Contains(body, `workbuddy-ai/5.12.0`) {
 		t.Fatalf("WorkBuddyGlobal upgrade response mismatch: %s", body)
 	}
 	if !strings.Contains(seenPrompt, "workbuddy.ai/docs/workbuddy/Changelog") || !strings.Contains(seenPrompt, "允许灰度版") {
@@ -211,11 +211,11 @@ func TestDailyAutoUpgradeScheduleAndExecution(t *testing.T) {
 			rec := httptest.NewRecorder()
 			switch req.URL.String() {
 			case "https://www.workbuddy.cn/docs/workbuddy/Changelog":
-				_, _ = rec.WriteString(`<main><h1>WorkBuddy 更新日志</h1><h2>5.12.2 版本发布（2026-11-30）[灰度中]</h2></main>`)
+				_, _ = rec.WriteString(`<main><h1>WorkBuddy 更新日志</h1><h2>5.13.0 版本发布（2026-12-05）[灰度中]</h2></main>`)
 			case "https://www.workbuddy.ai/docs/workbuddy/Changelog":
-				_, _ = rec.WriteString(`<main><h1>Changelog</h1><h2>5.11.4</h2></main>`)
+				_, _ = rec.WriteString(`<main><h1>Changelog</h1><h2>5.12.0</h2></main>`)
 			case "https://api.github.com/repos/openai/codex/releases?per_page=5":
-				_, _ = rec.WriteString(`[{"tag_name":"rust-v0.155.0-alpha.1","prerelease":true,"published_at":"2026-12-03T00:00:00Z"}]`)
+				_, _ = rec.WriteString(`[{"tag_name":"rust-v0.177.0-alpha.1","prerelease":true,"published_at":"2026-12-05T00:00:00Z"}]`)
 			default:
 				rec.WriteHeader(http.StatusNotFound)
 			}
@@ -223,9 +223,10 @@ func TestDailyAutoUpgradeScheduleAndExecution(t *testing.T) {
 		}),
 	}
 	p := NewPlugin(Deps{
-		Catalog:          cat,
-		ReleaseFeed:      NewReleaseFeedService(mockClient),
-		AutoUpgradePause: -1, // 测试无等待
+		Catalog:                 cat,
+		ReleaseFeed:             NewReleaseFeedService(mockClient),
+		AutoUpgradePause:        -1, // 测试无等待
+		StartupAutoUpgradeDelay: -1, // 显式同步调用 RunAutoUpgradeOnce，禁用后台启动抢跑
 	})
 	if err := p.Start(context.Background(), nil); err != nil {
 		t.Fatalf("Start failed: %v", err)
@@ -239,17 +240,112 @@ func TestDailyAutoUpgradeScheduleAndExecution(t *testing.T) {
 
 	wb, _ := cat.GetByKey(headerprofile.KeyWorkBuddy)
 	wbHdrs, _ := wb.HeaderMap()
-	if wbHdrs["User-Agent"] != "WorkBuddy/5.12.2 WorkBuddy/5.12.2 CLI/2.165.0" || wbHdrs["X-IDE-Version"] != "5.12.2" {
+	if wbHdrs["User-Agent"] != "WorkBuddy/5.13.0 WorkBuddy/5.13.0 CLI/2.165.0" || wbHdrs["X-IDE-Version"] != "5.13.0" {
 		t.Fatalf("WorkBuddy auto-upgrade mismatch: %+v", wbHdrs)
 	}
 	wbg, _ := cat.GetByKey(headerprofile.KeyWorkBuddyGlobal)
 	wbgHdrs, _ := wbg.HeaderMap()
-	if wbgHdrs["User-Agent"] != "WorkBuddy/5.11.4 workbuddy-ai/5.11.4 CLI/2.165.0" || wbgHdrs["X-IDE-Version"] != "5.11.4" {
+	if wbgHdrs["User-Agent"] != "WorkBuddy/5.12.0 workbuddy-ai/5.12.0 CLI/2.165.0" || wbgHdrs["X-IDE-Version"] != "5.12.0" {
 		t.Fatalf("WorkBuddyGlobal auto-upgrade mismatch: %+v", wbgHdrs)
 	}
 	codex, _ := cat.GetByKey(headerprofile.KeyCodexCli)
 	codexHdrs, _ := codex.HeaderMap()
-	if !strings.Contains(codexHdrs["User-Agent"], "Codex Desktop/0.155.0-alpha.1") {
+	if !strings.Contains(codexHdrs["User-Agent"], "Codex Desktop/0.177.0-alpha.1") {
 		t.Fatalf("CodexCli prerelease auto-upgrade mismatch: %+v", codexHdrs)
 	}
+}
+
+func TestEnsureProfileFreshAndStartupAutoUpgrade(t *testing.T) {
+	t.Run("按需保鲜单模板且冷却生效、不调用AI", func(t *testing.T) {
+		dir := t.TempDir()
+		cat := headerprofile.NewCatalog(filepath.Join(dir, "profiles.json"), "")
+		now := time.Date(2026, 12, 5, 17, 0, 0, 0, time.UTC)
+		hits := 0
+		aiCalled := false
+		mockClient := &http.Client{
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				hits++
+				rec := httptest.NewRecorder()
+				switch req.URL.String() {
+				case "https://registry.npmjs.org/@openai/codex/latest":
+					_, _ = rec.WriteString(`{"version":"0.175.0"}`)
+				case "https://api.github.com/repos/openai/codex/releases?per_page=5":
+					_, _ = rec.WriteString(`[{"tag_name":"rust-v0.177.0-alpha.2","prerelease":true,"published_at":"2026-12-05T00:00:00Z"}]`)
+				default:
+					rec.WriteHeader(http.StatusNotFound)
+				}
+				return rec.Result(), nil
+			}),
+		}
+		feed := NewReleaseFeedService(mockClient)
+		feed.Now = func() time.Time { return now }
+		p := NewPlugin(Deps{
+			Catalog:     cat,
+			ReleaseFeed: feed,
+			Now:         func() time.Time { return now },
+			AiComplete: func(_ context.Context, _ string) (string, error) {
+				aiCalled = true
+				return `{"version":"9.9.9","known":true}`, nil
+			},
+		})
+
+		if !p.EnsureProfileFresh(context.Background(), headerprofile.KeyCodexCli) {
+			t.Fatal("首次按需保鲜应升级 CodexCli 并返回 true")
+		}
+		if aiCalled {
+			t.Fatal("EnsureProfileFresh 不应调用 AiComplete")
+		}
+		codex, _ := cat.GetByKey(headerprofile.KeyCodexCli)
+		codexHdrs, _ := codex.HeaderMap()
+		if !strings.Contains(codexHdrs["User-Agent"], "Codex Desktop/0.177.0-alpha.2") {
+			t.Fatalf("CodexCli 按需升级结果异常: %+v", codexHdrs)
+		}
+		firstHits := hits
+		// 冷却期内再次调用不得触发网络请求。
+		if p.EnsureProfileFresh(context.Background(), headerprofile.KeyCodexCli) {
+			t.Fatal("冷却期内不应重复升级")
+		}
+		if hits != firstHits {
+			t.Fatalf("冷却期内不应再打上游: before=%d after=%d", firstHits, hits)
+		}
+	})
+
+	t.Run("启动后短延迟自动触发一次升级", func(t *testing.T) {
+		dir := t.TempDir()
+		cat := headerprofile.NewCatalog(filepath.Join(dir, "profiles.json"), "")
+		mockClient := &http.Client{
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				rec := httptest.NewRecorder()
+				if req.URL.String() == "https://registry.npmjs.org/@openai/codex/latest" {
+					_, _ = rec.WriteString(`{"version":"0.178.0"}`)
+					return rec.Result(), nil
+				}
+				rec.WriteHeader(http.StatusNotFound)
+				return rec.Result(), nil
+			}),
+		}
+		p := NewPlugin(Deps{
+			Catalog:                 cat,
+			ReleaseFeed:             NewReleaseFeedService(mockClient),
+			AutoUpgradePause:        -1,
+			StartupAutoUpgradeDelay: 15 * time.Millisecond,
+		})
+		if err := p.Start(context.Background(), nil); err != nil {
+			t.Fatalf("Start failed: %v", err)
+		}
+		defer func() { _ = p.Stop(context.Background()) }()
+
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			codex, _ := cat.GetByKey(headerprofile.KeyCodexCli)
+			if codex != nil {
+				hdrs, _ := codex.HeaderMap()
+				if strings.Contains(hdrs["User-Agent"], "Codex Desktop/0.178.0") {
+					return
+				}
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		t.Fatal("启动后自动升级未在预期时间内将 CodexCli 升级到 0.178.0")
+	})
 }

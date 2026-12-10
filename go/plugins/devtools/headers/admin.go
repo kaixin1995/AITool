@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -16,7 +17,6 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/kaixin1995/AITool/go/internal/clientemulation"
-	"github.com/kaixin1995/AITool/go/internal/clientversion"
 	"github.com/kaixin1995/AITool/go/internal/domain"
 	"github.com/kaixin1995/AITool/go/internal/headerprofile"
 	"github.com/kaixin1995/AITool/go/internal/metadata"
@@ -37,14 +37,16 @@ type HeaderResolver func(preset string, extra map[string]string, modelName, proj
 
 // Deps 请求头模板子插件依赖。
 type Deps struct {
-	Catalog          *headerprofile.Catalog
-	Metadata         *metadata.Cache
-	ReleaseFeed      *ReleaseFeedService
-	AiComplete       AiCompleter
-	ResolveHeaders   HeaderResolver
-	Logger           *slog.Logger
-	Now              func() time.Time
-	AutoUpgradePause time.Duration // 定时自动升级相邻模板间的间隔（0 表示默认 2s，负值表示测试无间隔）
+	Catalog                 *headerprofile.Catalog
+	Metadata                *metadata.Cache
+	ReleaseFeed             *ReleaseFeedService
+	AiComplete              AiCompleter
+	ResolveHeaders          HeaderResolver
+	Logger                  *slog.Logger
+	Now                     func() time.Time
+	OperationLogPath        string        // 可选：查版操作与调用日志持久化路径（空表示仅内存保存）
+	AutoUpgradePause        time.Duration // 定时自动升级相邻模板间的间隔（0 表示默认 2s，负值表示测试无间隔）
+	StartupAutoUpgradeDelay time.Duration // 启动后首次异步自动升级延迟（0 表示默认 10s，负值表示禁用）
 }
 
 // HeaderProfilePayload 创建与更新入参（对齐 .NET HeaderProfilePayload）。
@@ -67,18 +69,24 @@ type PreviewHeadersRequest struct {
 }
 
 type AdminAPI struct {
-	d Deps
+	d       Deps
+	tracker *VersionCheckTracker
 }
 
 func (a *AdminAPI) Mount(r chi.Router) {
 	r.Get("/", a.list)
-	r.Get("/{id}", a.get)
 	r.Post("/", a.create)
-	r.Put("/{id}", a.update)
-	r.Delete("/{id}", a.remove)
 	r.Post("/reset-builtins", a.resetBuiltIns)
 	r.Post("/preview", a.preview)
+	r.Get("/ai-latest-version/logs", a.listVersionCheckLogs)
+	r.Delete("/ai-latest-version/logs", a.clearVersionCheckLogs)
+	r.Get("/ai-latest-version/tasks/{taskId}", a.getAiLatestVersionTask)
+	r.Post("/ai-latest-version/tasks/{taskId}/cancel", a.cancelAiLatestVersionTask)
+	r.Get("/{id}", a.get)
+	r.Put("/{id}", a.update)
+	r.Delete("/{id}", a.remove)
 	r.Post("/{id}/ai-latest-version", a.aiLatestVersion)
+	r.Post("/{id}/ai-latest-version/start", a.startAiLatestVersionTask)
 }
 
 func (a *AdminAPI) invalidateMetadata() {
@@ -87,6 +95,22 @@ func (a *AdminAPI) invalidateMetadata() {
 	}
 }
 
+func (a *AdminAPI) requireDeveloperEnabled(w http.ResponseWriter, r *http.Request) bool {
+	if a.d.Metadata == nil {
+		return true
+	}
+	rt, err := a.d.Metadata.GetRuntimeSettings(r.Context())
+	if err != nil || rt == nil {
+		return true
+	}
+	if !rt.DeveloperFeaturesEnabled {
+		w.WriteHeader(http.StatusNotFound)
+		return false
+	}
+	return true
+}
+
+// list 保持对已登录管理员始终开放（无 DeveloperFeaturesEnabled 门控），供模型管理等核心页面读取请求头预设列表。
 func (a *AdminAPI) list(w http.ResponseWriter, r *http.Request) {
 	list, err := a.d.Catalog.GetAll()
 	if err != nil {
@@ -102,6 +126,9 @@ func (a *AdminAPI) list(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *AdminAPI) get(w http.ResponseWriter, r *http.Request) {
+	if !a.requireDeveloperEnabled(w, r) {
+		return
+	}
 	id := chi.URLParam(r, "id")
 	if !mvcbind.IsValidGuid(id) {
 		writeJSON(w, http.StatusNotFound, domain.Failure("请求头方案不存在", "profile_not_found"))
@@ -116,6 +143,9 @@ func (a *AdminAPI) get(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *AdminAPI) create(w http.ResponseWriter, r *http.Request) {
+	if !a.requireDeveloperEnabled(w, r) {
+		return
+	}
 	var in HeaderProfilePayload
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&in); err != nil {
 		writeJSON(w, http.StatusBadRequest, domain.Failure("请求体格式错误", domain.ErrInvalidBody))
@@ -171,6 +201,9 @@ func (a *AdminAPI) create(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *AdminAPI) update(w http.ResponseWriter, r *http.Request) {
+	if !a.requireDeveloperEnabled(w, r) {
+		return
+	}
 	id := chi.URLParam(r, "id")
 	if !mvcbind.IsValidGuid(id) {
 		writeJSON(w, http.StatusNotFound, domain.Failure("请求头方案不存在", "profile_not_found"))
@@ -238,6 +271,9 @@ func (a *AdminAPI) update(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *AdminAPI) remove(w http.ResponseWriter, r *http.Request) {
+	if !a.requireDeveloperEnabled(w, r) {
+		return
+	}
 	id := chi.URLParam(r, "id")
 	if !mvcbind.IsValidGuid(id) {
 		writeJSON(w, http.StatusNotFound, domain.Failure("请求头方案不存在", "profile_not_found"))
@@ -261,7 +297,10 @@ func (a *AdminAPI) remove(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, domain.OK[any](nil, "请求头方案已删除"))
 }
 
-func (a *AdminAPI) resetBuiltIns(w http.ResponseWriter, _ *http.Request) {
+func (a *AdminAPI) resetBuiltIns(w http.ResponseWriter, r *http.Request) {
+	if !a.requireDeveloperEnabled(w, r) {
+		return
+	}
 	list, err := a.d.Catalog.ResetBuiltIns()
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, domain.Failure(err.Error(), domain.ErrInternal))
@@ -276,32 +315,14 @@ func (a *AdminAPI) resetBuiltIns(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (a *AdminAPI) preview(w http.ResponseWriter, r *http.Request) {
+	if !a.requireDeveloperEnabled(w, r) {
+		return
+	}
 	var in PreviewHeadersRequest
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&in); err != nil {
 		writeJSON(w, http.StatusBadRequest, domain.Failure("请求体格式错误", domain.ErrInvalidBody))
 		return
 	}
-	inputMap := map[string]string{}
-	if in.HeadersJson != nil && strings.TrimSpace(*in.HeadersJson) != "" {
-		if err := json.Unmarshal([]byte(*in.HeadersJson), &inputMap); err != nil {
-			writeJSON(w, http.StatusBadRequest, domain.Failure("Headers JSON 解析失败: "+err.Error(), "json_parse_error"))
-			return
-		}
-	}
-	var tplOverrides map[string]string
-	if in.EmulationPreset != "" && a.d.Catalog != nil {
-		if prof, _ := a.d.Catalog.GetByKey(in.EmulationPreset); prof != nil && prof.IsEnabled && prof.HeadersJson != nil {
-			_ = json.Unmarshal([]byte(*prof.HeadersJson), &tplOverrides)
-		}
-	}
-	mergedExtra := map[string]string{}
-	for k, v := range tplOverrides {
-		mergedExtra[k] = v
-	}
-	for k, v := range inputMap {
-		mergedExtra[k] = v
-	}
-
 	modelName := ""
 	if in.ModelName != nil {
 		modelName = *in.ModelName
@@ -310,12 +331,41 @@ func (a *AdminAPI) preview(w http.ResponseWriter, r *http.Request) {
 	if in.ProjectID != nil {
 		projectID = *in.ProjectID
 	}
+
+	// 若调用方显式传入编辑器 headersJson，直接按该 JSON 求值预览，不再回并已保存或内置预设头，
+	// 防止用户在编辑器中刚删除的内置头在预览结果中“复活”。
+	if in.HeadersJson != nil && strings.TrimSpace(*in.HeadersJson) != "" {
+		inputMap := map[string]string{}
+		if err := json.Unmarshal([]byte(*in.HeadersJson), &inputMap); err != nil {
+			writeJSON(w, http.StatusBadRequest, domain.Failure("Headers JSON 解析失败: "+err.Error(), "json_parse_error"))
+			return
+		}
+		resolved := make(map[string]string, len(inputMap))
+		for k, v := range inputMap {
+			ev := clientemulation.EvaluatePlaceholders(v, modelName, projectID)
+			if ev != "" {
+				resolved[k] = ev
+			}
+		}
+		writeJSON(w, http.StatusOK, domain.OK[any](map[string]any{
+			"previewHeaders": resolved,
+			"evaluatedCount": len(resolved),
+		}))
+		return
+	}
+
+	var tplOverrides map[string]string
+	if in.EmulationPreset != "" && a.d.Catalog != nil {
+		if prof, _ := a.d.Catalog.GetByKey(in.EmulationPreset); prof != nil && prof.IsEnabled && prof.HeadersJson != nil {
+			_ = json.Unmarshal([]byte(*prof.HeadersJson), &tplOverrides)
+		}
+	}
 	var resolved map[string]string
 	if a.d.ResolveHeaders != nil {
-		resolved = a.d.ResolveHeaders(in.EmulationPreset, mergedExtra, modelName, projectID, in.IsAntigravity)
+		resolved = a.d.ResolveHeaders(in.EmulationPreset, tplOverrides, modelName, projectID, in.IsAntigravity)
 	} else {
-		resolved = make(map[string]string, len(mergedExtra))
-		for k, v := range mergedExtra {
+		resolved = make(map[string]string, len(tplOverrides))
+		for k, v := range tplOverrides {
 			ev := clientemulation.EvaluatePlaceholders(v, modelName, projectID)
 			if ev != "" {
 				resolved[k] = ev
@@ -334,6 +384,9 @@ var (
 )
 
 func (a *AdminAPI) aiLatestVersion(w http.ResponseWriter, r *http.Request) {
+	if !a.requireDeveloperEnabled(w, r) {
+		return
+	}
 	id := chi.URLParam(r, "id")
 	if !mvcbind.IsValidGuid(id) {
 		writeJSON(w, http.StatusNotFound, domain.Failure("请求头方案不存在", "profile_not_found"))
@@ -344,187 +397,92 @@ func (a *AdminAPI) aiLatestVersion(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, domain.Failure("请求头方案不存在", "profile_not_found"))
 		return
 	}
-	if a.d.AiComplete == nil {
-		writeJSON(w, http.StatusOK, domain.OK[any](map[string]any{"success": false, "error": "AI 助手服务不可用"}))
-		return
-	}
-	if prof.HeadersJson == nil || strings.TrimSpace(*prof.HeadersJson) == "" {
-		writeJSON(w, http.StatusOK, domain.OK[any](map[string]any{"success": false, "error": "该方案没有配置任何请求头，无法识别版本"}))
-		return
-	}
-	hdrs, err := prof.HeaderMap()
-	if err != nil || len(hdrs) == 0 {
-		writeJSON(w, http.StatusOK, domain.OK[any](map[string]any{"success": false, "error": "该方案没有配置任何请求头，无法识别版本"}))
-		return
-	}
+	res := a.executeVersionCheck(r.Context(), *prof, "", "", "manual-sync")
+	writeJSON(w, http.StatusOK, domain.OK[any](res))
+}
 
-	userAgent := findHeaderCI(hdrs, "User-Agent")
-	if strings.TrimSpace(userAgent) == "" {
-		writeJSON(w, http.StatusOK, domain.OK[any](map[string]any{"success": false, "error": "该方案未配置 User-Agent 请求头，无法识别版本"}))
+func (a *AdminAPI) startAiLatestVersionTask(w http.ResponseWriter, r *http.Request) {
+	if !a.requireDeveloperEnabled(w, r) {
 		return
 	}
-	curVer := clientversion.ExtractVersion(userAgent)
-	if curVer == "" {
-		writeJSON(w, http.StatusOK, domain.OK[any](map[string]any{"success": false, "error": "无法从 User-Agent 中识别版本号：" + userAgent}))
+	id := chi.URLParam(r, "id")
+	if !mvcbind.IsValidGuid(id) {
+		writeJSON(w, http.StatusNotFound, domain.Failure("请求头方案不存在", "profile_not_found"))
 		return
 	}
+	prof, err := a.d.Catalog.GetById(id)
+	if err != nil || prof == nil {
+		writeJSON(w, http.StatusNotFound, domain.Failure("请求头方案不存在", "profile_not_found"))
+		return
+	}
+	if a.tracker == nil {
+		a.tracker = NewVersionCheckTracker(a.d.OperationLogPath, a.d.Logger, a.d.Now)
+	}
+	taskCtx, cancel := context.WithTimeout(context.Background(), versionCheckTaskTimeout)
+	snap := a.tracker.CreateTask(*prof, cancel)
+	profCopy := *prof
+	go func() {
+		defer cancel()
+		a.executeVersionCheck(taskCtx, profCopy, snap.TaskID, snap.LogID, "manual")
+	}()
+	writeJSON(w, http.StatusOK, domain.OK[any](snap))
+}
 
-	if strings.EqualFold(prof.Key, headerprofile.KeyClaudeCodeDesktop) {
-		if !reClaudeCLIUA.MatchString(userAgent) {
-			writeJSON(w, http.StatusOK, domain.OK[any](map[string]any{"success": false, "error": "该方案的 User-Agent 未包含可识别的 claude-cli 版本"}))
-			return
-		}
-		if a.d.ReleaseFeed == nil {
-			writeJSON(w, http.StatusOK, domain.OK[any](map[string]any{"success": false, "error": "版本来源查询不可用"}))
-			return
-		}
-		sources := a.d.ReleaseFeed.LookupClaudeDesktop(r.Context())
-		var cli, npm, desk *string
-		for _, s := range sources {
-			switch s.Key {
-			case "cli":
-				cli = s.Version
-			case "npm":
-				npm = s.Version
-			case "desktop":
-				desk = s.Version
-			}
-		}
-		conflict := cli != nil && npm != nil && *cli != *npm
-		var curDesk *string
-		if d := strings.TrimSpace(findHeaderCI(hdrs, "Anthropic-Client-Version")); reStrictVer.MatchString(d) {
-			curDesk = &d
-		}
-		var latestCLI *string
-		if !conflict {
-			if cli != nil {
-				latestCLI = cli
-			} else {
-				latestCLI = npm
-			}
-		}
-		var sumPtr *string
-		if content, err := a.d.AiComplete(r.Context(), fmt.Sprintf("请简要归纳 Claude Desktop 最新版本差异，当前 CLI %s，npm=%v，desktop=%v。", curVer, ptrStr(npm), ptrStr(desk))); err == nil && content != "" {
-			sumPtr = &content
-		}
-		writeJSON(w, http.StatusOK, domain.OK[any](map[string]any{
-			"success":               true,
-			"currentVersion":        curVer,
-			"currentDesktopVersion": curDesk,
-			"latestVersion":         latestCLI,
-			"latestDesktopVersion":  desk,
-			"cliConflict":           conflict,
-			"sources":               sources,
-			"summary":               sumPtr,
-			"checkedAt":             time.Now().UTC(),
-			"currentHeadersJson":    prof.HeadersJson,
-			"note":                  "Desktop 来源为第三方，Windows 版本未核实；SDK、Node、Stainless 和 beta 不自动推算。",
-		}))
+func (a *AdminAPI) getAiLatestVersionTask(w http.ResponseWriter, r *http.Request) {
+	if !a.requireDeveloperEnabled(w, r) {
 		return
 	}
+	taskID := chi.URLParam(r, "taskId")
+	snap, ok := a.tracker.GetTask(taskID)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, domain.Failure("查询任务不存在或已过期", "task_not_found"))
+		return
+	}
+	writeJSON(w, http.StatusOK, domain.OK[any](snap))
+}
 
-	var feed ReleaseFeedResult
-	if a.d.ReleaseFeed != nil {
-		feed = a.d.ReleaseFeed.Lookup(r.Context(), prof.Key)
-	}
-	if !feed.Success && (strings.EqualFold(prof.Key, headerprofile.KeyAntigravityDesktop) || strings.EqualFold(prof.Key, headerprofile.KeyAntigravity)) {
-		writeJSON(w, http.StatusOK, domain.OK[any](map[string]any{"success": false, "error": "未能从 Antigravity 官方更新日志识别对应产品板块，请手动核实；不会使用 AI 记忆推算版本。"}))
+func (a *AdminAPI) cancelAiLatestVersionTask(w http.ResponseWriter, r *http.Request) {
+	if !a.requireDeveloperEnabled(w, r) {
 		return
 	}
+	taskID := chi.URLParam(r, "taskId")
+	snap, ok := a.tracker.CancelTask(taskID)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, domain.Failure("查询任务不存在或已过期", "task_not_found"))
+		return
+	}
+	writeJSON(w, http.StatusOK, domain.OK[any](snap, "已中止版本查询"))
+}
 
-	var prompt string
-	if feed.Success {
-		prompt = fmt.Sprintf("下面是从客户端「%s」（标识：%s）官方更新页提取的文本摘要（来自 %s）。\n%s\n\n当前 User-Agent：%s\n当前使用的版本：%s\n\n请只根据上面的摘要归纳：\n1. version 填该客户端已发布的最新版本（允许灰度版 [灰度中]、测试版、beta、alpha、rc、preview 等预发布版本；去掉 v / rust-v 等 tag 前缀，只留版本号本身，如 5.12.2 或 0.149.0-alpha.4；没有比当前版本更新的版本时，填当前版本号）。\n2. 只要摘要中存在比当前版本更新的版本（包括灰度版/测试版/预发布版），就应返回该最新版本并将 known 填 true；确实没有更新时 known 填 true 并填当前版本号。\n3. note 用一句话说明依据（来源、版本号与发布日期，若为灰度/测试版可注明）。摘要中完全找不到版本号时 known 填 false。\n4. 只输出一个 JSON 对象：{\"version\":\"x.y.z\",\"known\":true,\"note\":\"一句话说明\"}。不要输出其他任何文字或代码块围栏。",
-			prof.Name, prof.Key, feed.SourceLabels, feed.Facts, userAgent, curVer)
-	} else {
-		prompt = fmt.Sprintf("请告诉我以下软件客户端当前官方最新发布的版本号（允许灰度版、测试版、beta、alpha、rc、preview 等已公开发布的版本）。\n\n客户端名称：%s（标识：%s）\n当前 User-Agent：%s\n当前使用的版本：%s\n\n要求：\n1. version 只填版本号本身（例如 1.2.3 或 1.2.3-beta.1，不要 v 前缀，不要整段 User-Agent）。\n2. 如果你确定该客户端的最新版本，known 填 true；不确定或不知道该客户端时 known 填 false，此时 version 可留空。\n3. 只输出一个 JSON 对象，格式：{\"version\":\"x.y.z\",\"known\":true,\"note\":\"一句话说明\"}。不要输出其他任何文字或代码块围栏。",
-			prof.Name, prof.Key, userAgent, curVer)
-	}
-	aiText, aerr := a.d.AiComplete(r.Context(), prompt)
-	if aerr != nil {
-		writeJSON(w, http.StatusOK, domain.OK[any](map[string]any{"success": false, "error": aerr.Error()}))
+func (a *AdminAPI) listVersionCheckLogs(w http.ResponseWriter, r *http.Request) {
+	if !a.requireDeveloperEnabled(w, r) {
 		return
 	}
-
-	parsed := extractJSONBlock(aiText)
-	var verInfo struct {
-		Version any    `json:"version"`
-		Known   any    `json:"known"`
-		Note    string `json:"note"`
-	}
-	if json.Unmarshal([]byte(parsed), &verInfo) != nil {
-		writeJSON(w, http.StatusOK, domain.OK[any](map[string]any{"success": false, "error": "AI 返回内容无法解析为版本信息，请重试或手动更新"}))
-		return
-	}
-	known := parseBoolAny(verInfo.Known)
-	rawVer := ""
-	switch v := verInfo.Version.(type) {
-	case string:
-		rawVer = v
-	case float64:
-		rawVer = fmt.Sprintf("%g", v)
-	}
-	latest := normalizeVersionTag(rawVer)
-	useVer := false
-	if latest != "" {
-		if feed.Success {
-			useVer = strings.EqualFold(latest, curVer) || strings.Contains(strings.ToLower(feed.Facts), strings.ToLower(latest))
-		} else {
-			useVer = known
+	q := r.URL.Query()
+	profileID := q.Get("profileId")
+	status := q.Get("status")
+	limit := 50
+	if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			limit = n
 		}
 	}
-	var sourceNote *string
-	if feed.Success {
-		s := "数据来源：" + feed.SourceLabels
-		sourceNote = &s
-	}
-	if !useVer || latest == "" {
-		note := verInfo.Note
-		if note == "" {
-			note = "AI 表示无法确定该客户端的最新版本，请手动核实"
-		}
-		writeJSON(w, http.StatusOK, domain.OK[any](map[string]any{
-			"success":             true,
-			"upToDate":            true,
-			"changed":             false,
-			"currentVersion":      curVer,
-			"latestVersion":       nil,
-			"note":                note,
-			"sourceNote":          sourceNote,
-			"currentHeadersJson":  prof.HeadersJson,
-			"proposedHeadersJson": prof.HeadersJson,
-		}))
-		return
-	}
-
-	upToDate := clientversion.CompareVersions(latest, curVer) <= 0
-	proposedJSON := *prof.HeadersJson
-	if !upToDate {
-		updated := make(map[string]string, len(hdrs))
-		for k, v := range hdrs {
-			if strings.EqualFold(k, "User-Agent") {
-				updated[k] = clientversion.ReplaceProductVersions(userAgent, curVer, latest)
-			} else if strings.EqualFold(strings.TrimSpace(v), curVer) {
-				updated[k] = latest
-			} else {
-				updated[k] = v
-			}
-		}
-		if b, merr := json.MarshalIndent(updated, "", "  "); merr == nil {
-			proposedJSON = string(b)
-		}
+	items := a.tracker.ListLogs(profileID, status, limit)
+	if items == nil {
+		items = []VersionCheckLogEntry{}
 	}
 	writeJSON(w, http.StatusOK, domain.OK[any](map[string]any{
-		"success":             true,
-		"upToDate":            upToDate,
-		"changed":             !upToDate,
-		"currentVersion":      curVer,
-		"latestVersion":       latest,
-		"note":                verInfo.Note,
-		"sourceNote":          sourceNote,
-		"currentHeadersJson":  prof.HeadersJson,
-		"proposedHeadersJson": proposedJSON,
+		"items": items,
+		"total": len(items),
 	}))
+}
+
+func (a *AdminAPI) clearVersionCheckLogs(w http.ResponseWriter, r *http.Request) {
+	if !a.requireDeveloperEnabled(w, r) {
+		return
+	}
+	a.tracker.ClearLogs()
+	writeJSON(w, http.StatusOK, domain.OK[any](nil, "查版操作与调用日志已清空"))
 }
 
 func validateHeadersJSON(raw *string) string {
@@ -656,18 +614,27 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 // Plugin 请求头模板子插件。
 type Plugin struct {
-	d          Deps
-	admin      *AdminAPI
-	autoMu     sync.Mutex
-	autoCancel context.CancelFunc
-	autoDone   chan struct{}
+	d                  Deps
+	tracker            *VersionCheckTracker
+	admin              *AdminAPI
+	autoMu             sync.Mutex
+	autoCancel         context.CancelFunc
+	autoDone           chan struct{}
+	freshMu            sync.Mutex
+	freshCooldownUntil map[string]time.Time
 }
 
 func NewPlugin(d Deps) *Plugin {
 	if d.ReleaseFeed == nil {
 		d.ReleaseFeed = NewReleaseFeedService(nil)
 	}
-	return &Plugin{d: d, admin: &AdminAPI{d: d}}
+	tracker := NewVersionCheckTracker(d.OperationLogPath, d.Logger, d.Now)
+	return &Plugin{
+		d:                  d,
+		tracker:            tracker,
+		admin:              &AdminAPI{d: d, tracker: tracker},
+		freshCooldownUntil: make(map[string]time.Time),
+	}
 }
 
 func (p *Plugin) Admin() *AdminAPI { return p.admin }
@@ -709,6 +676,9 @@ func (p *Plugin) Start(ctx context.Context, _ pluginsdk.Runtime) error {
 func (p *Plugin) Reload(context.Context, json.RawMessage) error { return nil }
 
 func (p *Plugin) Stop(ctx context.Context) error {
+	if p.tracker != nil {
+		p.tracker.CancelAllRunning()
+	}
 	p.autoMu.Lock()
 	cancel := p.autoCancel
 	done := p.autoDone

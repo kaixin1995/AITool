@@ -55,10 +55,132 @@ import {
   serializeCompatibilityRules,
   type CompatibilityRuleForm
 } from './compatibilityState'
+import {
+  runProtocolDiagnostics,
+  type ProtocolDiagnosticsDirection,
+  type ProtocolDiagnosticsResult,
+  type ProtocolDiagnosticsTrialRule,
+  type ProtocolName
+} from '@/api/protocolDiagnostics'
 import JsonDiffView from '@/components/JsonDiffView.vue'
-import { takeProtocolDiagnosticsPrefill } from './developerInvocationsState'
+import {
+  resolveDiagnosticsWorkspaceForPrefill,
+  takeProtocolDiagnosticsPrefill,
+  type DiagnosticsWorkspaceMode
+} from './developerInvocationsState'
 
 const message = useMessage()
+
+// ────────────────────────────────────────────────
+// 工作台双模式切换：离线协议转换诊断 vs AI 实操自愈调试台
+// ────────────────────────────────────────────────
+const workspaceMode = ref<DiagnosticsWorkspaceMode>('ai-loop')
+
+function normalizeProtocolName(raw?: string | null): ProtocolName {
+  const low = (raw || '').trim().toLowerCase()
+  if (low === 'anthropic') return 'Anthropic'
+  if (low === 'responses') return 'Responses'
+  if (low === 'gemini') return 'Gemini'
+  return 'OpenAI'
+}
+
+// ────────────────────────────────────────────────
+// 离线协议转换诊断状态（请求转换 / 响应转换 / cURL 导出）
+// ────────────────────────────────────────────────
+const offlineDirection = ref<ProtocolDiagnosticsDirection>('request')
+const offlineSourceProtocol = ref<ProtocolName>('OpenAI')
+const offlineTargetProtocol = ref<ProtocolName>('Anthropic')
+const offlineModelName = ref('claude-sonnet-4-5')
+const offlineStreaming = ref(false)
+const offlineReasoningEffort = ref('')
+const offlineEventName = ref('')
+const offlineInputTokens = ref<number | null>(null)
+const offlineCachedTokens = ref<number | null>(null)
+const offlineOutputTokens = ref<number | null>(null)
+const offlinePayload = ref('{\n  "model": "claude-sonnet-4-5",\n  "messages": [\n    { "role": "user", "content": "hello" }\n  ]\n}')
+const offlineTrialRulesJson = ref('')
+const offlineLoading = ref(false)
+const offlineResult = ref<ProtocolDiagnosticsResult | null>(null)
+
+const reasoningEffortSelectOptions = [
+  { label: '不覆盖（透传）', value: '' },
+  { label: 'none', value: 'none' },
+  { label: 'minimal', value: 'minimal' },
+  { label: 'low', value: 'low' },
+  { label: 'medium', value: 'medium' },
+  { label: 'high', value: 'high' },
+  { label: 'xhigh', value: 'xhigh' }
+]
+
+async function handleRunOfflineDiagnostics(): Promise<void> {
+  if (!offlinePayload.value.trim()) {
+    message.warning('请先输入待诊断的请求或响应正文')
+    return
+  }
+  let rules: ProtocolDiagnosticsTrialRule[] | undefined
+  if (offlineTrialRulesJson.value.trim()) {
+    try {
+      const parsed = JSON.parse(offlineTrialRulesJson.value)
+      if (!Array.isArray(parsed)) {
+        message.warning('试用兼容规则必须是 JSON 数组')
+        return
+      }
+      rules = parsed as ProtocolDiagnosticsTrialRule[]
+    } catch (err: any) {
+      message.warning(`试用兼容规则 JSON 无效：${err?.message || '解析失败'}`)
+      return
+    }
+  }
+
+  offlineLoading.value = true
+  offlineResult.value = null
+  try {
+    const res = await runProtocolDiagnostics({
+      direction: offlineDirection.value,
+      sourceProtocol: offlineSourceProtocol.value,
+      targetProtocol: offlineTargetProtocol.value,
+      streaming: offlineStreaming.value,
+      modelName: offlineModelName.value.trim() || 'gpt-4o',
+      payload: offlinePayload.value,
+      eventName: offlineDirection.value === 'response' && offlineEventName.value.trim() ? offlineEventName.value.trim() : undefined,
+      overrideReasoningEffort: offlineDirection.value === 'request' && offlineReasoningEffort.value ? offlineReasoningEffort.value : undefined,
+      inputTokens: offlineDirection.value === 'response' && offlineInputTokens.value != null ? offlineInputTokens.value : undefined,
+      cachedTokens: offlineDirection.value === 'response' && offlineCachedTokens.value != null ? offlineCachedTokens.value : undefined,
+      outputTokens: offlineDirection.value === 'response' && offlineOutputTokens.value != null ? offlineOutputTokens.value : undefined,
+      rules
+    })
+    offlineResult.value = res
+    if (res.conversionFailed) {
+      message.warning(res.failureReason || '离线转换检测到不兼容或失败')
+    } else {
+      message.success('离线协议转换完成')
+    }
+  } catch (err: any) {
+    message.error(err?.message || '离线协议转换请求失败')
+  } finally {
+    offlineLoading.value = false
+  }
+}
+
+function buildOfflineCurl(): string {
+  const body = offlineResult.value?.convertedPayload || offlinePayload.value
+  const proto = offlineResult.value?.targetProtocol || offlineTargetProtocol.value
+  const endpointByProto: Record<ProtocolName, string> = {
+    OpenAI: 'https://api.example.com/v1/chat/completions',
+    Anthropic: 'https://api.example.com/v1/messages',
+    Responses: 'https://api.example.com/v1/responses',
+    Gemini: 'https://api.example.com/v1internal:streamGenerateContent?alt=sse'
+  }
+  const authHeader = proto === 'Anthropic'
+    ? `-H 'x-api-key: $API_KEY' -H 'anthropic-version: 2023-06-01'`
+    : `-H 'Authorization: Bearer $API_KEY'`
+  const escaped = body.replace(/'/g, `'\\''`)
+  return `curl -X POST '${endpointByProto[proto]}' \\\n  -H 'Content-Type: application/json' \\\n  ${authHeader} \\\n  -d '${escaped}'`
+}
+
+function copyOfflineCurl(): void {
+  copyText(buildOfflineCurl(), '已复制 cURL 命令到剪贴板')
+}
 
 // ────────────────────────────────────────────────
 // AI 自动试错与自愈调试状态
@@ -334,9 +456,45 @@ function applyPendingPrefill(): void {
   const prefill = takeProtocolDiagnosticsPrefill()
   if (!prefill) return
 
-  sourceProtocol.value = prefill.sourceProtocol || 'OpenAI'
-  targetProtocol.value = prefill.targetProtocol || 'Gemini'
-  targetModelName.value = prefill.attemptedModel || prefill.modelName || ''
+  const srcProto = normalizeProtocolName(prefill.sourceProtocol)
+  const tgtProto = normalizeProtocolName(prefill.targetProtocol)
+  const model = prefill.attemptedModel || prefill.modelName || ''
+
+  // 响应诊断必须落入「离线协议转换诊断（响应方向）」，绝不能误填进 AI 自愈调试台的请求输入框。
+  if (prefill.direction === 'response') {
+    workspaceMode.value = 'offline'
+    offlineDirection.value = 'response'
+    offlineSourceProtocol.value = srcProto
+    offlineTargetProtocol.value = tgtProto
+    offlineModelName.value = model
+    offlineStreaming.value = Boolean(prefill.streaming)
+    offlinePayload.value = prefill.payload || ''
+    offlineEventName.value = prefill.eventName || ''
+    offlineInputTokens.value = prefill.inputTokens ?? null
+    offlineCachedTokens.value = prefill.cachedTokens ?? null
+    offlineOutputTokens.value = prefill.outputTokens ?? null
+    offlineResult.value = null
+    return
+  }
+
+  // 请求方向：同步写入离线请求诊断与 AI 实操自愈调试台，并按是否带上游故障上下文选择默认模式。
+  workspaceMode.value = resolveDiagnosticsWorkspaceForPrefill(prefill)
+
+  offlineDirection.value = 'request'
+  offlineSourceProtocol.value = srcProto
+  offlineTargetProtocol.value = tgtProto
+  offlineModelName.value = model
+  offlineStreaming.value = Boolean(prefill.streaming)
+  offlinePayload.value = prefill.payload || ''
+  offlineResult.value = null
+  if (prefill.trialRules && prefill.trialRules.length > 0) {
+    offlineTrialRulesJson.value = JSON.stringify(prefill.trialRules, null, 2)
+    draftRules.value = prefill.trialRules
+  }
+
+  sourceProtocol.value = srcProto
+  targetProtocol.value = tgtProto
+  targetModelName.value = model
   originalRequestBody.value = prefill.payload || ''
   if (prefill.preparedPayload) {
     initialPreparedRequestBody.value = prefill.preparedPayload
@@ -408,13 +566,21 @@ onMounted(async () => {
   <div class="protocol-diagnostics-tab flex flex-col gap-4">
     <!-- 顶部工作台头部 -->
     <div class="p-4 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-gradient-to-r from-slate-50 to-blue-50/50 dark:from-slate-900 dark:to-slate-800/60 flex flex-col md:flex-row md:items-center justify-between gap-4">
-      <div class="flex flex-col gap-1">
-        <div class="flex items-center gap-2">
-          <span class="font-bold text-base text-slate-800 dark:text-slate-100">AI 智能协议自愈与实操调试工作台</span>
-          <NTag type="primary" size="small" round>实机自动循环微调</NTag>
+      <div class="flex flex-col gap-1.5">
+        <div class="flex items-center gap-2 flex-wrap">
+          <span class="font-bold text-base text-slate-800 dark:text-slate-100">协议转换诊断与 AI 智能自愈工作台</span>
+          <NRadioGroup v-model:value="workspaceMode" size="small">
+            <NRadioButton value="offline">🧪 离线协议转换诊断</NRadioButton>
+            <NRadioButton value="ai-loop">🤖 AI 实操自愈调试台</NRadioButton>
+          </NRadioGroup>
         </div>
         <div class="text-xs text-slate-500 max-w-3xl leading-relaxed">
-          当代理请求因参数不兼容（如 Google Gemini / Anthropic / OpenAI 报 400/422）失败时，借助 AI 深度分析根因 ➔ 自动修改请求体 ➔ 向上游发起真实试探 ➔ 若失败反馈给 AI 迭代微调 ➔ 成功后输出归因报告并一键保存为兼容规则。
+          <template v-if="workspaceMode === 'offline'">
+            纯本地离线执行请求 / 响应跨协议转换（不发真实上游请求），查看转换后载荷、字段映射、转换链路与 cURL 导出，支持载入兼容规则试跑验证。
+          </template>
+          <template v-else>
+            当代理请求因参数不兼容（如 Google Gemini / Anthropic / OpenAI 报 400/422）失败时，借助 AI 深度分析根因 ➔ 自动修改请求体 ➔ 向上游发起真实试探 ➔ 若失败反馈给 AI 迭代微调 ➔ 成功后输出归因报告并一键保存为兼容规则。
+          </template>
         </div>
       </div>
 
@@ -423,14 +589,202 @@ onMounted(async () => {
         <NButton size="small" secondary @click="showConfigModal = true">
           ⚙️ 限制设置 (当前 {{ configForm.maxBodyLengthMb }}MB)
         </NButton>
-        <NButton size="small" secondary type="info" @click="openLoadDumpModal">
+        <NButton v-if="workspaceMode === 'ai-loop'" size="small" secondary type="info" @click="openLoadDumpModal">
           📁 从抓包现场载入
         </NButton>
       </div>
     </div>
 
+    <!-- 离线协议转换诊断工作台 -->
+    <div v-if="workspaceMode === 'offline'" class="flex flex-col gap-4">
+      <NCard title="离线协议转换参数" size="small">
+        <NGrid :cols="24" :x-gap="12" :y-gap="12">
+          <NGridItem :span="6">
+            <div class="flex flex-col gap-1">
+              <label class="text-xs font-bold text-slate-600 dark:text-slate-300">诊断方向</label>
+              <NRadioGroup v-model:value="offlineDirection" size="small">
+                <NRadioButton value="request">请求转换</NRadioButton>
+                <NRadioButton value="response">响应转换</NRadioButton>
+              </NRadioGroup>
+            </div>
+          </NGridItem>
+
+          <NGridItem :span="6">
+            <div class="flex flex-col gap-1">
+              <label class="text-xs font-bold text-slate-600 dark:text-slate-300">
+                {{ offlineDirection === 'request' ? '客户端源协议' : '上游源协议' }}
+              </label>
+              <NSelect v-model:value="offlineSourceProtocol" :options="protocolOptions" size="small" />
+            </div>
+          </NGridItem>
+
+          <NGridItem :span="6">
+            <div class="flex flex-col gap-1">
+              <label class="text-xs font-bold text-slate-600 dark:text-slate-300">
+                {{ offlineDirection === 'request' ? '上游目标协议' : '客户端目标协议' }}
+              </label>
+              <NSelect v-model:value="offlineTargetProtocol" :options="protocolOptions" size="small" />
+            </div>
+          </NGridItem>
+
+          <NGridItem :span="6">
+            <div class="flex flex-col gap-1">
+              <label class="text-xs font-bold text-slate-600 dark:text-slate-300">目标模型名称</label>
+              <NInput v-model:value="offlineModelName" placeholder="例如: claude-sonnet-4-5" size="small" />
+            </div>
+          </NGridItem>
+
+          <NGridItem :span="6">
+            <div class="flex items-center gap-2 pt-5">
+              <span class="text-xs text-slate-500">流式 (SSE):</span>
+              <NSwitch v-model:value="offlineStreaming" size="small" />
+            </div>
+          </NGridItem>
+
+          <template v-if="offlineDirection === 'request'">
+            <NGridItem :span="6">
+              <div class="flex flex-col gap-1">
+                <label class="text-xs font-bold text-slate-600 dark:text-slate-300">思考等级覆盖</label>
+                <NSelect v-model:value="offlineReasoningEffort" :options="reasoningEffortSelectOptions" size="small" />
+              </div>
+            </NGridItem>
+            <NGridItem :span="12">
+              <div class="flex flex-col gap-1">
+                <label class="text-xs font-bold text-slate-600 dark:text-slate-300">试用兼容规则 JSON（可选数组）</label>
+                <NInput
+                  v-model:value="offlineTrialRulesJson"
+                  placeholder='例如: [{"op":"strip","target":"frequency_penalty","scope":"all"}]'
+                  size="small"
+                  style="font-family: monospace; font-size: 12px;"
+                />
+              </div>
+            </NGridItem>
+          </template>
+
+          <template v-else>
+            <NGridItem :span="6">
+              <div class="flex flex-col gap-1">
+                <label class="text-xs font-bold text-slate-600 dark:text-slate-300">SSE 事件名（可选）</label>
+                <NInput v-model:value="offlineEventName" placeholder="如 message_start" size="small" />
+              </div>
+            </NGridItem>
+            <NGridItem :span="4">
+              <div class="flex flex-col gap-1">
+                <label class="text-xs font-bold text-slate-600 dark:text-slate-300">输入 Tokens</label>
+                <NInputNumber v-model:value="offlineInputTokens" :min="0" size="small" placeholder="自动" />
+              </div>
+            </NGridItem>
+            <NGridItem :span="4">
+              <div class="flex flex-col gap-1">
+                <label class="text-xs font-bold text-slate-600 dark:text-slate-300">缓存 Tokens</label>
+                <NInputNumber v-model:value="offlineCachedTokens" :min="0" size="small" placeholder="自动" />
+              </div>
+            </NGridItem>
+            <NGridItem :span="4">
+              <div class="flex flex-col gap-1">
+                <label class="text-xs font-bold text-slate-600 dark:text-slate-300">输出 Tokens</label>
+                <NInputNumber v-model:value="offlineOutputTokens" :min="0" size="small" placeholder="自动" />
+              </div>
+            </NGridItem>
+          </template>
+        </NGrid>
+
+        <NDivider style="margin: 14px 0 10px 0" />
+
+        <div class="flex items-center justify-between mb-1">
+          <span class="text-xs font-bold text-slate-700 dark:text-slate-200">
+            {{ offlineDirection === 'request' ? '输入请求正文 (Source Request JSON)' : '输入上游响应正文 (Source Response JSON / SSE)' }}
+          </span>
+          <NButton size="tiny" tertiary @click="copyText(offlinePayload)">复制输入</NButton>
+        </div>
+        <NInput
+          v-model:value="offlinePayload"
+          type="textarea"
+          :placeholder="offlineDirection === 'request' ? '粘贴待转换的客户端请求 JSON...' : '粘贴待转换的上游响应 JSON 或 SSE 事件流...'"
+          :autosize="{ minRows: 7, maxRows: 16 }"
+          style="font-family: monospace; font-size: 12px;"
+        />
+
+        <div class="mt-4 flex justify-end gap-2">
+          <NButton v-if="offlineDirection === 'request'" size="medium" secondary @click="copyOfflineCurl">
+            📋 复制 cURL
+          </NButton>
+          <NButton type="primary" size="medium" :loading="offlineLoading" @click="handleRunOfflineDiagnostics">
+            🧪 执行离线协议转换
+          </NButton>
+        </div>
+      </NCard>
+
+      <NCard v-if="offlineResult" title="离线协议转换结果" size="small">
+        <template #header-extra>
+          <NSpace :size="8" align="center">
+            <NTag :type="offlineResult.conversionFailed ? 'error' : 'success'" size="small" round>
+              {{ offlineResult.conversionFailed ? '转换失败' : '转换成功' }}
+            </NTag>
+            <NTag v-if="offlineResult.conversionPath" size="small" :bordered="false">
+              {{ offlineResult.conversionPath }}
+            </NTag>
+            <NTag v-if="offlineResult.streaming" size="small" type="info" :bordered="false">
+              事件数: {{ offlineResult.eventCount }} · 终态: {{ offlineResult.completionDetected ? '已检测' : '未检测' }}
+            </NTag>
+            <NButton v-if="offlineResult.direction === 'request'" size="tiny" secondary @click="copyOfflineCurl">
+              复制 cURL
+            </NButton>
+            <NButton size="tiny" type="primary" ghost @click="copyText(offlineResult.convertedPayload, '已复制转换结果')">
+              复制转换结果
+            </NButton>
+          </NSpace>
+        </template>
+
+        <NAlert v-if="offlineResult.failureReason" type="error" :bordered="false" class="mb-3 text-xs">
+          {{ offlineResult.failureReason }}
+        </NAlert>
+
+        <div v-if="offlineResult.chain?.stages?.length" class="mb-3 flex items-center gap-2 flex-wrap text-xs">
+          <span class="font-bold text-slate-600 dark:text-slate-300">转换链路：</span>
+          <template v-for="(st, idx) in offlineResult.chain.stages" :key="idx">
+            <NTag size="small" :type="st.isBridge ? 'info' : 'default'" :bordered="false">
+              {{ st.label }} ({{ st.protocol }})
+            </NTag>
+            <span v-if="idx < offlineResult.chain.stages.length - 1" class="text-slate-400">➔</span>
+          </template>
+        </div>
+
+        <div v-if="offlineResult.missingFields?.length" class="mb-3 text-xs">
+          <NAlert type="warning" :bordered="false">
+            <strong>缺失 / 未映射字段：</strong>{{ offlineResult.missingFields.join('、') }}
+          </NAlert>
+        </div>
+
+        <pre class="p-3 bg-slate-950 text-slate-100 rounded-lg font-mono text-xs overflow-auto max-h-96">{{ offlineResult.convertedPayload || '(空输出)' }}</pre>
+
+        <div v-if="offlineResult.fieldMappings?.length" class="mt-3 text-xs">
+          <NCollapse>
+            <NCollapseItem :title="`字段映射明细 (${offlineResult.fieldMappings.length} 项)`" name="mappings">
+              <div class="flex flex-col gap-1">
+                <div v-for="(fm, idx) in offlineResult.fieldMappings" :key="idx" class="font-mono text-[11px]">
+                  <span class="text-blue-600 dark:text-blue-400">{{ fm.source }}</span>
+                  <span class="mx-1 text-slate-400">➔</span>
+                  <span class="text-emerald-600 dark:text-emerald-400">{{ fm.target }}</span>
+                  <span v-if="fm.note" class="ml-2 text-slate-500">({{ fm.note }})</span>
+                </div>
+              </div>
+            </NCollapseItem>
+          </NCollapse>
+        </div>
+
+        <div v-if="offlineResult.direction === 'request' && !offlineResult.conversionFailed && offlineResult.convertedPayload" class="mt-3">
+          <NCollapse>
+            <NCollapseItem title="查看转换前后 JSON Diff 对比" name="diff">
+              <JsonDiffView :before="offlinePayload" :after="offlineResult.convertedPayload" />
+            </NCollapseItem>
+          </NCollapse>
+        </div>
+      </NCard>
+    </div>
+
     <!-- AI 自动试错与自愈调试工作台 -->
-    <div class="flex flex-col gap-4">
+    <div v-else class="flex flex-col gap-4">
       <!-- 参数配置与输入卡片 -->
       <NCard title="调试参数与目标配置" size="small">
         <NGrid :cols="24" :x-gap="12" :y-gap="12">

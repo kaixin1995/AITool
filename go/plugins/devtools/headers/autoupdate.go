@@ -15,10 +15,14 @@ import (
 )
 
 const (
-	autoUpgradeHour             = 3
-	autoUpgradeMinute           = 0
-	autoUpgradePerProfileBudget = 45 * time.Second
-	defaultAutoUpgradePause     = 2 * time.Second
+	autoUpgradeHour                = 3
+	autoUpgradeMinute              = 0
+	autoUpgradePerProfileBudget    = 45 * time.Second
+	defaultAutoUpgradePause        = 2 * time.Second
+	defaultStartupAutoUpgradeDelay = 10 * time.Second
+	defaultEnsureFreshCooldown     = 30 * time.Minute
+	defaultEnsureFreshFailCooldown = 5 * time.Minute
+	defaultEnsureFreshBudget       = 5 * time.Second
 )
 
 var (
@@ -62,8 +66,29 @@ func (p *Plugin) pauseDuration() time.Duration {
 	return defaultAutoUpgradePause
 }
 
+func (p *Plugin) startupAutoUpgradeDelay() time.Duration {
+	if p.d.StartupAutoUpgradeDelay > 0 {
+		return p.d.StartupAutoUpgradeDelay
+	}
+	if p.d.StartupAutoUpgradeDelay < 0 {
+		return -1
+	}
+	return defaultStartupAutoUpgradeDelay
+}
+
 func (p *Plugin) runDailyAutoUpgradeLoop(ctx context.Context, done chan struct{}) {
 	defer close(done)
+	// 桌面端常在白天启停、难等到凌晨 03:00：启动后短暂延迟先异步跑一次自动升级。
+	if startupDelay := p.startupAutoUpgradeDelay(); startupDelay >= 0 {
+		timer := time.NewTimer(startupDelay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+			p.safeRunAutoUpgradeOnce(ctx, "启动后")
+		}
+	}
 	for {
 		now := p.nowLocal()
 		next := nextDailyRun(now, autoUpgradeHour, autoUpgradeMinute)
@@ -80,26 +105,86 @@ func (p *Plugin) runDailyAutoUpgradeLoop(ctx context.Context, done chan struct{}
 			timer.Stop()
 			return
 		case <-timer.C:
-			p.safeRunAutoUpgradeOnce(ctx)
+			p.safeRunAutoUpgradeOnce(ctx, "每日凌晨")
 		}
 	}
 }
 
-func (p *Plugin) safeRunAutoUpgradeOnce(ctx context.Context) {
+func (p *Plugin) safeRunAutoUpgradeOnce(ctx context.Context, trigger string) {
 	defer func() {
 		if r := recover(); r != nil {
-			p.logger().Error("请求头模板定时自动升级捕获异常", "panic", r)
+			p.logger().Error("请求头模板定时自动升级捕获异常", "trigger", trigger, "panic", r)
 		}
 	}()
-	upgraded := p.RunAutoUpgradeOnce(ctx)
-	if upgraded > 0 {
-		p.logger().Info("请求头模板每日凌晨自动升级完成", "upgradedCount", upgraded)
+	logTrigger := "auto-daily"
+	if trigger == "启动后" {
+		logTrigger = "auto-startup"
 	}
+	upgraded := p.runAutoUpgradeWithTrigger(ctx, logTrigger)
+	if upgraded > 0 {
+		p.logger().Info("请求头模板自动升级完成", "trigger", trigger, "upgradedCount", upgraded)
+	}
+}
+
+// EnsureProfileFresh 按需刷新单个客户端请求头模板到官方发布源最新版本（带短超时与冷却期）。
+// 仅走确定性官方发布源，不调用 AI，不阻塞主流程；成功升级时立即刷新元数据缓存并返回 true。
+func (p *Plugin) EnsureProfileFresh(ctx context.Context, profileKey string) bool {
+	if p == nil || p.d.Catalog == nil || p.d.ReleaseFeed == nil {
+		return false
+	}
+	key := strings.ToLower(strings.TrimSpace(profileKey))
+	if key == "" {
+		return false
+	}
+	now := p.nowLocal()
+	p.freshMu.Lock()
+	if p.freshCooldownUntil == nil {
+		p.freshCooldownUntil = make(map[string]time.Time)
+	}
+	if until, ok := p.freshCooldownUntil[key]; ok && now.Before(until) {
+		p.freshMu.Unlock()
+		return false
+	}
+	// 先占短租约，防止并发请求重复打官方发布源。
+	p.freshCooldownUntil[key] = now.Add(defaultEnsureFreshBudget)
+	p.freshMu.Unlock()
+
+	prof, err := p.d.Catalog.GetByKey(profileKey)
+	if err != nil || prof == nil || !prof.IsEnabled || prof.HeadersJson == nil || strings.TrimSpace(*prof.HeadersJson) == "" {
+		p.setFreshCooldown(key, p.nowLocal().Add(defaultEnsureFreshFailCooldown))
+		return false
+	}
+	fctx, cancel := context.WithTimeout(ctx, defaultEnsureFreshBudget)
+	defer cancel()
+
+	upgraded, feedOK := p.upgradeSingleProfileMode(fctx, *prof, false, "auto-fresh")
+	if feedOK {
+		p.setFreshCooldown(key, p.nowLocal().Add(defaultEnsureFreshCooldown))
+	} else {
+		p.setFreshCooldown(key, p.nowLocal().Add(defaultEnsureFreshFailCooldown))
+	}
+	if upgraded && p.d.Metadata != nil {
+		p.d.Metadata.Invalidate()
+	}
+	return upgraded
+}
+
+func (p *Plugin) setFreshCooldown(key string, until time.Time) {
+	p.freshMu.Lock()
+	if p.freshCooldownUntil == nil {
+		p.freshCooldownUntil = make(map[string]time.Time)
+	}
+	p.freshCooldownUntil[key] = until
+	p.freshMu.Unlock()
 }
 
 // RunAutoUpgradeOnce 在后台串行遍历所有已启用的请求头模板，发现新版本后自动替换版本号并落盘。
 // 全程使用独立超时上下文且每个模板间留有短暂间隔，不阻塞主链路与其他功能。
 func (p *Plugin) RunAutoUpgradeOnce(ctx context.Context) int {
+	return p.runAutoUpgradeWithTrigger(ctx, "auto-daily")
+}
+
+func (p *Plugin) runAutoUpgradeWithTrigger(ctx context.Context, trigger string) int {
 	if p.d.Catalog == nil || p.d.ReleaseFeed == nil {
 		return 0
 	}
@@ -125,7 +210,7 @@ func (p *Plugin) RunAutoUpgradeOnce(ctx context.Context) int {
 			}
 		}
 		pctx, cancel := context.WithTimeout(ctx, autoUpgradePerProfileBudget)
-		ok := p.upgradeSingleProfile(pctx, prof)
+		ok, _ := p.upgradeSingleProfileMode(pctx, prof, true, trigger)
 		cancel()
 		if ok {
 			upgraded++
@@ -137,56 +222,88 @@ func (p *Plugin) RunAutoUpgradeOnce(ctx context.Context) int {
 	return upgraded
 }
 
-func (p *Plugin) upgradeSingleProfile(ctx context.Context, prof headerprofile.Profile) bool {
+func (p *Plugin) upgradeSingleProfileMode(ctx context.Context, prof headerprofile.Profile, allowAI bool, trigger string) (upgraded bool, feedOK bool) {
+	startedAt := time.Now().UTC()
 	hdrs, err := prof.HeaderMap()
 	if err != nil || len(hdrs) == 0 {
-		return false
+		return false, false
 	}
 	userAgent := findHeaderCI(hdrs, "User-Agent")
 	curVer := clientversion.ExtractVersion(userAgent)
 	if curVer == "" {
-		return false
+		return false, false
 	}
 
 	// 1. ClaudeCodeDesktop 走多源探测（CLI + Desktop 各自升级，不冲突才升级 CLI）。
 	if strings.EqualFold(prof.Key, headerprofile.KeyClaudeCodeDesktop) {
-		return p.upgradeClaudeDesktopProfile(ctx, prof, hdrs, userAgent, curVer)
+		ok := p.upgradeClaudeDesktopProfile(ctx, prof, hdrs, userAgent, curVer, trigger, startedAt)
+		return ok, true
 	}
 
 	// 2. 其余模板优先从官方发布源确定性解析最新版本（零 AI 消耗，不影响代理流量）；
-	//    无确定性结果时再回退 AI 查版（若已配置默认 AI 助手）。
+	//    无确定性结果时按需回退 AI 查版（若已配置默认 AI 助手且允许 AI 回退）。
 	feed := p.d.ReleaseFeed.Lookup(ctx, prof.Key)
 	latest := extractLatestVersionFromFeed(prof.Key, feed)
-	if latest == "" && p.d.AiComplete != nil {
-		if !feed.Success && (strings.EqualFold(prof.Key, headerprofile.KeyAntigravity) || strings.EqualFold(prof.Key, headerprofile.KeyAntigravityDesktop)) {
-			return false
+	var aiAttempts []AiCallAttemptTrace
+	var aiDur int64
+	if latest == "" && allowAI && p.d.AiComplete != nil {
+		// 官方发布源抓取失败时严禁仅凭 AI 记忆自动改写并落盘，避免幻觉版本号污染线上请求头。
+		if !feed.Success {
+			if len(feed.Probes) > 0 && trigger != "auto-fresh" {
+				p.recordAutoLog(prof, trigger, startedAt, curVer, "", false, false, "failed", "官方发布源探测失败，已跳过自动升级", feed.DurationMs, feed.Cached, feed.Probes, 0, nil)
+			}
+			return false, false
 		}
-		aiVer, ok := p.queryAiVersionForAutoUpgrade(ctx, prof, userAgent, curVer, feed)
+		aiStart := time.Now()
+		aiVer, ok, traces := p.queryAiVersionForAutoUpgrade(ctx, prof, userAgent, curVer, feed)
+		aiDur = time.Since(aiStart).Milliseconds()
+		aiAttempts = traces
 		if ok {
 			latest = aiVer
 		}
 	}
 	if latest == "" || clientversion.CompareVersions(latest, curVer) <= 0 {
-		return false
+		if len(aiAttempts) > 0 && trigger != "auto-fresh" {
+			p.recordAutoLog(prof, trigger, startedAt, curVer, latest, false, true, "succeeded", "自动检查完成：当前已是最新或未发现更高版本", feed.DurationMs, feed.Cached, feed.Probes, aiDur, aiAttempts)
+		}
+		return false, feed.Success
 	}
 
 	proposedJSON, changed := buildUpgradedHeadersJSON(hdrs, userAgent, curVer, latest)
 	if !changed || clientemulation.ValidateHeadersJSON(proposedJSON) != nil {
-		return false
+		return false, feed.Success
 	}
 	if _, uerr := p.d.Catalog.Update(prof.Id, func(cur *headerprofile.Profile) {
 		cp := proposedJSON
 		cur.HeadersJson = &cp
 	}); uerr != nil {
 		p.logger().Warn("请求头模板自动升级写回失败", "key", prof.Key, "from", curVer, "to", latest, "error", uerr)
-		return false
+		p.recordAutoLog(prof, trigger, startedAt, curVer, latest, false, false, "failed", "自动升级写回失败: "+uerr.Error(), feed.DurationMs, feed.Cached, feed.Probes, aiDur, aiAttempts)
+		return false, feed.Success
 	}
 	p.logger().Info("请求头模板已自动升级到最新版本", "key", prof.Key, "from", curVer, "to", latest)
-	return true
+	p.recordAutoLog(prof, trigger, startedAt, curVer, latest, true, false, "succeeded", fmt.Sprintf("已自动升级：%s → %s", curVer, latest), feed.DurationMs, feed.Cached, feed.Probes, aiDur, aiAttempts)
+	return true, true
 }
 
-func (p *Plugin) upgradeClaudeDesktopProfile(ctx context.Context, prof headerprofile.Profile, hdrs map[string]string, userAgent, curVer string) bool {
+func (p *Plugin) upgradeClaudeDesktopProfile(ctx context.Context, prof headerprofile.Profile, hdrs map[string]string, userAgent, curVer, trigger string, startedAt time.Time) bool {
+	feedStart := time.Now()
 	sources := p.d.ReleaseFeed.LookupClaudeDesktop(ctx)
+	feedDur := time.Since(feedStart).Milliseconds()
+	probes := make([]ReleaseSourceProbe, 0, len(sources))
+	for _, s := range sources {
+		pr := ReleaseSourceProbe{Key: s.Key, Label: s.Label, URL: s.URL, HttpStatus: s.HttpStatus, DurationMs: s.DurationMs}
+		if s.Version != nil && *s.Version != "" {
+			pr.Status = "ok"
+			pr.ParsedInfo = *s.Version
+		} else {
+			pr.Status = "failed"
+			if s.Error != nil {
+				pr.Error = *s.Error
+			}
+		}
+		probes = append(probes, pr)
+	}
 	var cli, npm, desk string
 	for _, s := range sources {
 		if s.Version == nil || strings.TrimSpace(*s.Version) == "" {
@@ -241,13 +358,63 @@ func (p *Plugin) upgradeClaudeDesktopProfile(ctx context.Context, prof headerpro
 		cur.HeadersJson = &cp
 	}); uerr != nil {
 		p.logger().Warn("ClaudeCodeDesktop 模板自动升级写回失败", "error", uerr)
+		p.recordAutoLog(prof, trigger, startedAt, curVer, latestCLI, false, false, "failed", "自动升级写回失败: "+uerr.Error(), feedDur, false, probes, 0, nil)
 		return false
 	}
 	p.logger().Info("ClaudeCodeDesktop 模板已自动升级", "cliFrom", curVer, "cliTo", latestCLI, "desktopFrom", curDesk, "desktopTo", desk)
+	p.recordAutoLog(prof, trigger, startedAt, curVer, latestCLI, true, false, "succeeded", fmt.Sprintf("ClaudeCodeDesktop 自动升级（CLI %s→%s，Desktop %s→%s）", curVer, latestCLI, curDesk, desk), feedDur, false, probes, 0, nil)
 	return true
 }
 
-func (p *Plugin) queryAiVersionForAutoUpgrade(ctx context.Context, prof headerprofile.Profile, userAgent, curVer string, feed ReleaseFeedResult) (string, bool) {
+func (p *Plugin) recordAutoLog(
+	prof headerprofile.Profile,
+	trigger string,
+	startedAt time.Time,
+	curVer, latestVer string,
+	changed, upToDate bool,
+	status, summary string,
+	feedDur int64,
+	feedCached bool,
+	probes []ReleaseSourceProbe,
+	aiDur int64,
+	aiAttempts []AiCallAttemptTrace,
+) {
+	if p == nil || p.tracker == nil {
+		return
+	}
+	fin := time.Now().UTC()
+	dur := fin.Sub(startedAt).Milliseconds()
+	if dur < 0 {
+		dur = 0
+	}
+	errMsg := ""
+	if status == "failed" {
+		errMsg = summary
+	}
+	p.tracker.RecordLog(VersionCheckLogEntry{
+		Trigger:        trigger,
+		ProfileID:      prof.Id,
+		ProfileKey:     prof.Key,
+		ProfileName:    prof.Name,
+		Status:         status,
+		StartedAt:      startedAt,
+		FinishedAt:     &fin,
+		DurationMs:     dur,
+		CurrentVersion: curVer,
+		LatestVersion:  latestVer,
+		Changed:        changed,
+		UpToDate:       upToDate,
+		Summary:        summary,
+		Error:          errMsg,
+		FeedDurationMs: feedDur,
+		FeedCached:     feedCached,
+		FeedSources:    probes,
+		AiDurationMs:   aiDur,
+		AiAttempts:     aiAttempts,
+	})
+}
+
+func (p *Plugin) queryAiVersionForAutoUpgrade(ctx context.Context, prof headerprofile.Profile, userAgent, curVer string, feed ReleaseFeedResult) (string, bool, []AiCallAttemptTrace) {
 	var prompt string
 	if feed.Success {
 		prompt = fmt.Sprintf("下面是从客户端「%s」（标识：%s）官方更新页提取的文本摘要（来自 %s）。\n%s\n\n当前 User-Agent：%s\n当前使用的版本：%s\n\n请只根据上面的摘要归纳：\n1. version 填该客户端已发布的最新版本（允许灰度版 [灰度中]、测试版、beta、alpha、rc、preview 等预发布版本；去掉 v / rust-v 等 tag 前缀，只留版本号本身，如 5.12.2 或 0.149.0-alpha.4；没有比当前版本更新的版本时，填当前版本号）。\n2. 只要摘要中存在比当前版本更新的版本（包括灰度版/测试版/预发布版），就应返回该最新版本并将 known 填 true；确实没有更新时 known 填 true 并填当前版本号。\n3. note 用一句话说明依据。\n4. 只输出一个 JSON 对象：{\"version\":\"x.y.z\",\"known\":true,\"note\":\"一句话说明\"}。",
@@ -256,9 +423,20 @@ func (p *Plugin) queryAiVersionForAutoUpgrade(ctx context.Context, prof headerpr
 		prompt = fmt.Sprintf("请告诉我以下软件客户端当前官方最新发布的版本号（允许灰度版、测试版、beta、alpha、rc、preview 等已公开发布的版本）。\n\n客户端名称：%s（标识：%s）\n当前 User-Agent：%s\n当前使用的版本：%s\n\n只输出一个 JSON 对象：{\"version\":\"x.y.z\",\"known\":true,\"note\":\"一句话说明\"}。",
 			prof.Name, prof.Key, userAgent, curVer)
 	}
-	aiText, err := p.d.AiComplete(ctx, prompt)
+	var traces []AiCallAttemptTrace
+	aiCtx := WithAiCallPurpose(ctx, "header-auto-upgrade:"+prof.Key)
+	aiCtx = WithAiCallObserver(aiCtx, func(ev AiCallAttemptTrace) {
+		for i := range traces {
+			if traces[i].AttemptIndex == ev.AttemptIndex {
+				traces[i] = ev
+				return
+			}
+		}
+		traces = append(traces, ev)
+	})
+	aiText, err := p.d.AiComplete(aiCtx, prompt)
 	if err != nil {
-		return "", false
+		return "", false, traces
 	}
 	parsed := extractJSONBlock(aiText)
 	var verInfo struct {
@@ -266,7 +444,7 @@ func (p *Plugin) queryAiVersionForAutoUpgrade(ctx context.Context, prof headerpr
 		Known   any `json:"known"`
 	}
 	if json.Unmarshal([]byte(parsed), &verInfo) != nil {
-		return "", false
+		return "", false, traces
 	}
 	rawVer := ""
 	switch v := verInfo.Version.(type) {
@@ -277,18 +455,18 @@ func (p *Plugin) queryAiVersionForAutoUpgrade(ctx context.Context, prof headerpr
 	}
 	latest := normalizeVersionTag(rawVer)
 	if latest == "" {
-		return "", false
+		return "", false, traces
 	}
 	if feed.Success {
 		if !strings.EqualFold(latest, curVer) && !strings.Contains(strings.ToLower(feed.Facts), strings.ToLower(latest)) {
-			return "", false
+			return "", false, traces
 		}
-		return latest, true
+		return latest, true, traces
 	}
 	if !parseBoolAny(verInfo.Known) {
-		return "", false
+		return "", false, traces
 	}
-	return latest, true
+	return latest, true, traces
 }
 
 // extractLatestVersionFromFeed 从已知官方发布源摘要直接解析最高版本号（含灰度/测试/预发布版）。

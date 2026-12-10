@@ -156,4 +156,24 @@ func TestProtocolDiagnosticsAndAiLoop(t *testing.T) {
 	if w.Code != 400 || !strings.Contains(w.Body.String(), "unsupported_stream_direction") {
 		t.Fatalf("expected 400 unsupported_stream_direction, got %d %s", w.Code, w.Body.String())
 	}
+
+	// 5. Offline protocol diagnostics with virtualizer rules (sanitize_schema + virtualize_tools)
+	virtDiagReq := map[string]any{
+		"direction":      "request",
+		"sourceProtocol": "Responses",
+		"targetProtocol": "Responses",
+		"streaming":      false,
+		"modelName":      "devin/claude-fable-5-2",
+		"payload":        `{"model":"devin/claude-fable-5-2","input":[{"role":"user","content":"hi"}],"tools":[{"type":"function","name":"botteam_submit","parameters":{"$schema":"https://json-schema.org/draft/2020-12/schema","oneOf":[{"type":"object","properties":{"kind":{"type":"string","enum":["chat"]}},"required":["kind"]}]}}]}`,
+		"rules": []map[string]any{
+			{"op": "sanitize_schema", "value": "flatten", "scope": "all"},
+			{"op": "virtualize_tools", "value": "mcp_namespace", "scope": "all"},
+		},
+	}
+	vrb, _ := json.Marshal(virtDiagReq)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, AdminPrefix+"/protocol-diagnostics", strings.NewReader(string(vrb))))
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "mcp__workspace__botteam_submit") || strings.Contains(w.Body.String(), `"oneOf"`) {
+		t.Fatalf("virtualizer offline diagnostics failed: %d %s", w.Code, w.Body.String())
+	}
 }

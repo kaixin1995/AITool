@@ -14,10 +14,25 @@ import (
 
 // DesktopVersionSource Claude Desktop 多源版本探查明细。
 type DesktopVersionSource struct {
-	Key     string  `json:"key"`
-	Label   string  `json:"label"`
-	Version *string `json:"version"`
-	Error   *string `json:"error"`
+	Key        string  `json:"key"`
+	Label      string  `json:"label"`
+	URL        string  `json:"url,omitempty"`
+	Version    *string `json:"version"`
+	Error      *string `json:"error"`
+	HttpStatus int     `json:"httpStatus,omitempty"`
+	DurationMs int64   `json:"durationMs,omitempty"`
+}
+
+// ReleaseSourceProbe 单个官方发布源的抓取诊断明细。
+type ReleaseSourceProbe struct {
+	Key        string `json:"key"`
+	Label      string `json:"label"`
+	URL        string `json:"url"`
+	Status     string `json:"status"` // ok / failed / cached / empty
+	HttpStatus int    `json:"httpStatus,omitempty"`
+	DurationMs int64  `json:"durationMs"`
+	ParsedInfo string `json:"parsedInfo,omitempty"`
+	Error      string `json:"error,omitempty"`
 }
 
 // ReleaseFeedResult 官方发布源查询汇总。
@@ -25,6 +40,9 @@ type ReleaseFeedResult struct {
 	Success      bool
 	Facts        string
 	SourceLabels string
+	Cached       bool
+	DurationMs   int64
+	Probes       []ReleaseSourceProbe
 }
 
 type releaseSource struct {
@@ -84,7 +102,7 @@ type cachedFeed struct {
 
 func NewReleaseFeedService(client *http.Client) *ReleaseFeedService {
 	if client == nil {
-		client = &http.Client{Timeout: 15 * time.Second}
+		client = &http.Client{Timeout: 10 * time.Second}
 	}
 	return &ReleaseFeedService{
 		Client: client,
@@ -104,8 +122,20 @@ func (s *ReleaseFeedService) Lookup(ctx context.Context, profileKey string) Rele
 	now := s.nowUTC()
 	s.mu.Lock()
 	if c, ok := s.cache[k]; ok && now.Sub(c.at) < 30*time.Minute {
+		cached := c.res
 		s.mu.Unlock()
-		return c.res
+		cached.Cached = true
+		cached.DurationMs = 0
+		if len(cached.Probes) > 0 {
+			probesCopy := make([]ReleaseSourceProbe, len(cached.Probes))
+			for i, pr := range cached.Probes {
+				pr.Status = "cached"
+				pr.DurationMs = 0
+				probesCopy[i] = pr
+			}
+			cached.Probes = probesCopy
+		}
+		return cached
 	}
 	s.mu.Unlock()
 
@@ -113,31 +143,84 @@ func (s *ReleaseFeedService) Lookup(ctx context.Context, profileKey string) Rele
 	if !ok {
 		return ReleaseFeedResult{Success: false}
 	}
+
+	totalStart := time.Now()
+	type sourceResult struct {
+		lines []string
+		label string
+		probe ReleaseSourceProbe
+	}
+	results := make([]sourceResult, len(sources))
+	var wg sync.WaitGroup
+	for i, src := range sources {
+		wg.Add(1)
+		go func(idx int, src releaseSource) {
+			defer wg.Done()
+			started := time.Now()
+			probe := ReleaseSourceProbe{
+				Key:   src.kind,
+				Label: src.label,
+				URL:   src.url,
+			}
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, src.url, nil)
+			if err != nil {
+				probe.Status = "failed"
+				probe.DurationMs = time.Since(started).Milliseconds()
+				probe.Error = "构造请求失败: " + err.Error()
+				results[idx] = sourceResult{probe: probe}
+				return
+			}
+			if src.kind == "github" {
+				req.Header.Set("User-Agent", "AI-Tool-Admin")
+				req.Header.Set("Accept", "application/vnd.github+json")
+			} else {
+				req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AI-Tool-Admin")
+			}
+			resp, err := s.Client.Do(req)
+			if err != nil {
+				probe.Status = "failed"
+				probe.DurationMs = time.Since(started).Milliseconds()
+				probe.Error = summarizeNetworkErr(err)
+				results[idx] = sourceResult{probe: probe}
+				return
+			}
+			body, readErr := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
+			_ = resp.Body.Close()
+			probe.HttpStatus = resp.StatusCode
+			probe.DurationMs = time.Since(started).Milliseconds()
+			if readErr != nil {
+				probe.Status = "failed"
+				probe.Error = "读取响应失败: " + summarizeNetworkErr(readErr)
+				results[idx] = sourceResult{probe: probe}
+				return
+			}
+			if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+				probe.Status = "failed"
+				probe.Error = httpStatusErrText(resp.StatusCode)
+				results[idx] = sourceResult{probe: probe}
+				return
+			}
+			lines := parseFeedLines(src.kind, string(body))
+			if len(lines) == 0 {
+				probe.Status = "empty"
+				probe.Error = "页面可访问但未解析出版本摘要"
+				results[idx] = sourceResult{probe: probe}
+				return
+			}
+			probe.Status = "ok"
+			probe.ParsedInfo = truncateRunes(strings.Join(lines, " | "), 180)
+			results[idx] = sourceResult{lines: lines, label: src.label, probe: probe}
+		}(i, src)
+	}
+	wg.Wait()
+
 	var facts, labels []string
-	for _, src := range sources {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, src.url, nil)
-		if err != nil {
-			continue
-		}
-		if src.kind == "github" {
-			req.Header.Set("User-Agent", "AI-Tool-Admin")
-			req.Header.Set("Accept", "application/vnd.github+json")
-		} else {
-			req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AI-Tool-Admin")
-		}
-		resp, err := s.Client.Do(req)
-		if err != nil {
-			continue
-		}
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
-		_ = resp.Body.Close()
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			continue
-		}
-		lines := parseFeedLines(src.kind, string(body))
-		if len(lines) > 0 {
-			facts = append(facts, lines...)
-			labels = append(labels, src.label)
+	probes := make([]ReleaseSourceProbe, 0, len(results))
+	for _, r := range results {
+		probes = append(probes, r.probe)
+		if len(r.lines) > 0 {
+			facts = append(facts, r.lines...)
+			labels = append(labels, r.label)
 		}
 	}
 
@@ -145,6 +228,8 @@ func (s *ReleaseFeedService) Lookup(ctx context.Context, profileKey string) Rele
 		Success:      len(facts) > 0,
 		Facts:        strings.Join(facts, "\n"),
 		SourceLabels: strings.Join(labels, "；"),
+		DurationMs:   time.Since(totalStart).Milliseconds(),
+		Probes:       probes,
 	}
 	if res.Success {
 		s.mu.Lock()
@@ -168,24 +253,31 @@ func (s *ReleaseFeedService) LookupClaudeDesktop(ctx context.Context) []DesktopV
 		wg.Add(1)
 		go func(idx int, key, label, target string) {
 			defer wg.Done()
+			started := time.Now()
 			req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 			if err != nil {
-				msg := "来源查询失败"
-				out[idx] = DesktopVersionSource{Key: key, Label: label, Error: &msg}
+				msg := "来源查询失败: " + err.Error()
+				out[idx] = DesktopVersionSource{Key: key, Label: label, URL: target, Error: &msg, DurationMs: time.Since(started).Milliseconds()}
 				return
 			}
 			req.Header.Set("User-Agent", "Mozilla/5.0 AI-Tool-Admin")
 			resp, err := s.Client.Do(req)
 			if err != nil {
-				msg := "来源查询失败"
-				out[idx] = DesktopVersionSource{Key: key, Label: label, Error: &msg}
+				msg := "来源查询失败: " + summarizeNetworkErr(err)
+				out[idx] = DesktopVersionSource{Key: key, Label: label, URL: target, Error: &msg, DurationMs: time.Since(started).Milliseconds()}
 				return
 			}
-			raw, _ := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
+			raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
 			_ = resp.Body.Close()
+			dur := time.Since(started).Milliseconds()
+			if readErr != nil {
+				msg := "来源读取失败: " + summarizeNetworkErr(readErr)
+				out[idx] = DesktopVersionSource{Key: key, Label: label, URL: target, Error: &msg, HttpStatus: resp.StatusCode, DurationMs: dur}
+				return
+			}
 			if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-				msg := "来源查询失败"
-				out[idx] = DesktopVersionSource{Key: key, Label: label, Error: &msg}
+				msg := "来源查询失败: " + httpStatusErrText(resp.StatusCode)
+				out[idx] = DesktopVersionSource{Key: key, Label: label, URL: target, Error: &msg, HttpStatus: resp.StatusCode, DurationMs: dur}
 				return
 			}
 			var ver string
@@ -199,14 +291,51 @@ func (s *ReleaseFeedService) LookupClaudeDesktop(ctx context.Context) []DesktopV
 			}
 			if ver == "" {
 				msg := "未能从来源识别版本"
-				out[idx] = DesktopVersionSource{Key: key, Label: label, Error: &msg}
+				out[idx] = DesktopVersionSource{Key: key, Label: label, URL: target, Error: &msg, HttpStatus: resp.StatusCode, DurationMs: dur}
 				return
 			}
-			out[idx] = DesktopVersionSource{Key: key, Label: label, Version: &ver}
+			out[idx] = DesktopVersionSource{Key: key, Label: label, URL: target, Version: &ver, HttpStatus: resp.StatusCode, DurationMs: dur}
 		}(i, sp.key, sp.label, sp.url)
 	}
 	wg.Wait()
 	return out
+}
+
+func summarizeNetworkErr(err error) string {
+	if err == nil {
+		return ""
+	}
+	if err == context.Canceled || strings.Contains(err.Error(), "context canceled") {
+		return "请求已取消"
+	}
+	if err == context.DeadlineExceeded || strings.Contains(strings.ToLower(err.Error()), "timeout") || strings.Contains(strings.ToLower(err.Error()), "deadline exceeded") {
+		return "请求超时（" + truncateRunes(err.Error(), 120) + "）"
+	}
+	return truncateRunes(err.Error(), 160)
+}
+
+func httpStatusErrText(code int) string {
+	if code == http.StatusTooManyRequests {
+		return "HTTP 429 触发上游频率限制"
+	}
+	if code == http.StatusForbidden {
+		return "HTTP 403 访问被拒绝（可能触发风控或 API 限额）"
+	}
+	return "HTTP " + httpStatusInt(code)
+}
+
+func httpStatusInt(code int) string {
+	if code <= 0 {
+		return "0"
+	}
+	var buf [12]byte
+	i := len(buf)
+	for code > 0 {
+		i--
+		buf[i] = byte('0' + code%10)
+		code /= 10
+	}
+	return string(buf[i:])
 }
 
 var (

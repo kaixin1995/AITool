@@ -47,24 +47,100 @@ export interface DeveloperConcurrencyItem {
   lastSeenAt: string
 }
 
+export type ConfigProposalScope =
+  | 'system_settings'
+  | 'site'
+  | 'model'
+  | 'model_mapping'
+  | 'compatibility_rules'
+
+export type ConfigProposalSeverity = 'critical' | 'recommended' | 'optional'
+
+export interface AiConfigProposalItem {
+  id: string
+  targetScope: ConfigProposalScope
+  targetId: string
+  targetName: string
+  fieldKey: string
+  fieldLabel: string
+  currentValue: unknown
+  proposedValue: unknown
+  severity: ConfigProposalSeverity
+  currentDrawback: string
+  pros: string[]
+  cons: string[]
+}
+
+export interface TraceDiagSummaryItem {
+  requestModel: string
+  attemptedModel: string
+  targetSiteName: string
+  clientProtocol: string
+  upstreamProtocolType: string
+  forwardingMode: string
+  status: string
+  statusCode: number
+  totalDurationMs: number
+  attemptCount: number
+  errorMessage: string
+}
+
+export interface ConfigSnapshotChange {
+  targetScope: ConfigProposalScope
+  targetId: string
+  targetName: string
+  fieldKey: string
+  fieldLabel: string
+  beforeValue: unknown
+  afterValue: unknown
+  beforeProfileId?: string | null
+  createdProfileId?: string | null
+}
+
+export interface ConfigPatchSnapshot {
+  snapshotId: string
+  createdAt: string
+  summary: string
+  changes: ConfigSnapshotChange[]
+  revertedAt?: string | null
+}
+
+export interface ApplyAiConfigProposalsPayload {
+  sourceSummary?: string
+  items: AiConfigProposalItem[]
+}
+
+export interface ApplyAiConfigProposalsResult {
+  appliedCount: number
+  snapshot: ConfigPatchSnapshot | null
+}
+
 export interface DeveloperAiDiagnosePayload {
   /** 诊断用 AI 模型；缺省时后端使用「设置 → AI 助手」配置的默认站点/模型。 */
   modelId?: string
   mappingId?: string
   enableReasoning?: boolean
   reasoningEffort?: string
+  mode?: 'single' | 'batch'
 
-  clientProtocol: string
-  requestPath: string
-  requestModel: string
-  attemptedModel: string
-  targetSiteName: string
-  upstreamProtocolType: string
-  forwardingMode: string
-  statusCode: number
-  errorMessage: string
-  originalRequestBody: string
-  preparedRequestBody: string
+  clientProtocol?: string
+  requestPath?: string
+  requestModel?: string
+  attemptedModel?: string
+  targetSiteId?: string
+  targetSiteName?: string
+  upstreamProtocolType?: string
+  forwardingMode?: string
+  statusCode?: number
+  totalDurationMs?: number
+  isStreaming?: boolean
+  errorMessage?: string
+  originalRequestBody?: string
+  preparedRequestBody?: string
+
+  dumpFileNames?: string[]
+  includeRecentDumps?: boolean
+  traceSummaries?: TraceDiagSummaryItem[]
 }
 
 export interface DeveloperAiDiagnoseResult {
@@ -75,7 +151,10 @@ export interface DeveloperAiDiagnoseResult {
   summary?: string
   rootCause?: string
   suggestedAction?: string
+  configHealthScore?: number | null
+  analyzedCount?: number
   rules?: CompatibilityRuleForm[]
+  configProposals?: AiConfigProposalItem[]
 }
 
 export interface AutoDiagnoseRoundItem {
@@ -211,4 +290,19 @@ export async function getDeveloperConcurrency(): Promise<{ refreshedAt: string; 
 }
 export async function runAiDiagnose(payload: DeveloperAiDiagnosePayload): Promise<DeveloperAiDiagnoseResult> {
   return httpPost<DeveloperAiDiagnoseResult>('/api/admin/developer/invocations/ai-diagnose', payload)
+}
+
+export async function applyAiConfigProposals(payload: ApplyAiConfigProposalsPayload): Promise<ApplyAiConfigProposalsResult> {
+  return httpPost<ApplyAiConfigProposalsResult>('/api/admin/developer/invocations/ai-config-proposals/apply', payload)
+}
+
+export async function listAiConfigSnapshots(): Promise<ConfigPatchSnapshot[]> {
+  return httpGet<ConfigPatchSnapshot[]>('/api/admin/developer/invocations/ai-config-snapshots')
+}
+
+export async function revertAiConfigSnapshot(snapshotId: string): Promise<{ snapshot: ConfigPatchSnapshot }> {
+  return httpPost<{ snapshot: ConfigPatchSnapshot }>(
+    `/api/admin/developer/invocations/ai-config-snapshots/${encodeURIComponent(snapshotId)}/revert`,
+    {}
+  )
 }

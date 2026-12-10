@@ -3,9 +3,10 @@ import { computed, ref, watch } from 'vue'
 import {
   NAlert,
   NButton,
+  NCollapse,
+  NCollapseItem,
   NDrawer,
   NDrawerContent,
-  NModal,
   NSelect,
   NSpace,
   NSwitch,
@@ -14,10 +15,17 @@ import {
   type SelectOption
 } from 'naive-ui'
 import { getChatTargets, type ChatModelTarget } from '@/api/chat'
-import { runAiDiagnose, type DeveloperAiDiagnosePayload, type DeveloperAiDiagnoseResult } from '@/api/developer'
-import { createProfile, getProfile, listProfiles, updateProfile } from '@/api/compatibility'
-import { listModels, updateModel } from '@/api/models'
-import { parseCompatibilityRules, serializeCompatibilityRules, type CompatibilityRuleForm } from './compatibilityState'
+import {
+  applyAiConfigProposals,
+  listAiConfigSnapshots,
+  revertAiConfigSnapshot,
+  runAiDiagnose,
+  type ConfigPatchSnapshot,
+  type DeveloperAiDiagnosePayload,
+  type DeveloperAiDiagnoseResult
+} from '@/api/developer'
+import ConfigProposalComparePanel from '@/components/ConfigProposalComparePanel.vue'
+import { buildApplyPayload } from './aiConfigProposalState'
 import { setProtocolDiagnosticsPrefill } from './developerInvocationsState'
 
 const props = defineProps<{
@@ -28,20 +36,35 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: 'update:show', value: boolean): void
   (e: 'openDiagnostics'): void
+  (e: 'configUpdated'): void
 }>()
 
 const message = useMessage()
 const targets = ref<ChatModelTarget[]>([])
 const selectedMappingId = ref<string | null>(null)
 const selectedModelId = ref<string | null>(null)
+const enableReasoning = ref(false)
 const diagnosing = ref(false)
 const result = ref<DeveloperAiDiagnoseResult | null>(null)
-const showApplyModal = ref(false)
-const applyMode = ref<'create' | 'existing'>('create')
-const newProfileName = ref('')
-const selectedProfileId = ref<string | null>(null)
-const availableProfiles = ref<Array<{ label: string; value: string }>>([])
-const applying = ref(false)
+
+const snapshots = ref<ConfigPatchSnapshot[]>([])
+const applyingProposals = ref(false)
+const revertingId = ref<string | null>(null)
+
+const isBatchMode = computed(() => props.context?.mode === 'batch')
+
+const drawerTitle = computed(() =>
+  isBatchMode.value
+    ? '🩺 AI 抓包综合体检与配置优化'
+    : '🤖 AI 智能诊断与配置优化'
+)
+
+const statusCodeTagType = computed<'success' | 'warning' | 'error'>(() => {
+  const code = props.context?.statusCode ?? 0
+  if (code >= 200 && code < 300) return 'success'
+  if (code >= 300 && code < 400) return 'warning'
+  return 'error'
+})
 
 function formatTargetLabel(target: ChatModelTarget): string {
   const siteName = target.siteName?.trim() || '未命名站点'
@@ -65,10 +88,17 @@ const targetOptions = computed<SelectOption[]>(() => {
 async function loadTargets(): Promise<void> {
   try {
     targets.value = await getChatTargets()
-    // 不自动选中第一个目标：未选择时后端使用「设置 → AI 助手」配置的默认 AI 站点/模型，
-    // 在下拉中显式选择则覆盖默认值。
   } catch {
-    // 静默
+    // 静默降级：缺省使用设置页默认 AI 助手模型
+  }
+}
+
+async function loadSnapshots(): Promise<void> {
+  try {
+    const list = await listAiConfigSnapshots()
+    snapshots.value = Array.isArray(list) ? list : []
+  } catch {
+    // 静默忽略
   }
 }
 
@@ -80,7 +110,7 @@ watch(selectedMappingId, (mappingId) => {
 watch(() => props.show, async (val) => {
   if (val) {
     result.value = null
-    await loadTargets()
+    await Promise.all([loadTargets(), loadSnapshots()])
   }
 })
 
@@ -94,18 +124,63 @@ async function handleStartDiagnose(): Promise<void> {
     const res = await runAiDiagnose({
       ...props.context,
       modelId: selectedModelId.value || undefined,
-      mappingId: selectedMappingId.value || undefined
+      mappingId: selectedMappingId.value || undefined,
+      enableReasoning: enableReasoning.value
     })
     result.value = res
     if (!res.success) {
       message.error(res.error || 'AI 诊断失败')
     } else {
-      message.success('AI 诊断完成')
+      const proposalCount = res.configProposals?.length ?? 0
+      message.success(
+        proposalCount > 0
+          ? `AI 诊断完成，已生成 ${proposalCount} 项配置替换对比方案`
+          : 'AI 诊断完成'
+      )
     }
   } catch (err) {
     message.error(err instanceof Error ? err.message : '诊断请求失败')
   } finally {
     diagnosing.value = false
+  }
+}
+
+async function handleApplyProposals(selectedIds: string[]): Promise<void> {
+  const proposals = result.value?.configProposals ?? []
+  if (proposals.length === 0 || selectedIds.length === 0) return
+
+  applyingProposals.value = true
+  try {
+    const sourceSummary = isBatchMode.value
+      ? `抓包综合体检优化（${result.value?.analyzedCount ?? 1} 条样本）`
+      : `单条抓包诊断优化（${props.context?.requestModel || props.context?.targetSiteName || '系统配置'}）`
+    const payload = buildApplyPayload(proposals, selectedIds, sourceSummary)
+    const res = await applyAiConfigProposals(payload)
+    if (res.appliedCount > 0) {
+      message.success(`已一键替换 ${res.appliedCount} 项配置并立即热生效！已自动保存回退快照。`)
+      await loadSnapshots()
+      emit('configUpdated')
+    } else {
+      message.info('所选配置与当前生效值一致，无需重复写入')
+    }
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : '一键替换配置失败')
+  } finally {
+    applyingProposals.value = false
+  }
+}
+
+async function handleRevertSnapshot(snapshotId: string): Promise<void> {
+  revertingId.value = snapshotId
+  try {
+    await revertAiConfigSnapshot(snapshotId)
+    message.success('已成功一键回退到替换前配置并立即热生效！')
+    await loadSnapshots()
+    emit('configUpdated')
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : '回退快照失败')
+  } finally {
+    revertingId.value = null
   }
 }
 
@@ -127,105 +202,23 @@ function handleGoToDiagnostics(): void {
   emit('update:show', false)
   emit('openDiagnostics')
 }
-
-async function openApplyModal(): Promise<void> {
-  if (!result.value?.rules?.length || !props.context) return
-  try {
-    const profs = await listProfiles()
-    availableProfiles.value = profs.filter(p => p.isEnabled).map(p => ({
-      label: p.name,
-      value: p.id
-    }))
-    applyMode.value = availableProfiles.value.length > 0 ? 'existing' : 'create'
-    selectedProfileId.value = availableProfiles.value[0]?.value || null
-    newProfileName.value = `修复规则-${props.context.requestModel || '通用'}`
-    showApplyModal.value = true
-  } catch {
-    message.error('加载规则集列表失败')
-  }
-}
-
-async function handleConfirmApply(): Promise<void> {
-  if (!result.value?.rules?.length || !props.context) return
-  applying.value = true
-  try {
-    let targetProfileId: string | null = null
-    const rulesToApply = result.value.rules
-
-    if (applyMode.value === 'create') {
-      const name = newProfileName.value.trim() || '新建修复规则集'
-      await createProfile({
-        name,
-        description: `由 AI 诊断自动生成于 ${new Date().toLocaleString()}`,
-        rulesJson: serializeCompatibilityRules(rulesToApply),
-        isEnabled: true
-      })
-      // 重新查一次取创建的 id
-      const profs = await listProfiles()
-      const created = profs.find(p => p.name === name)
-      targetProfileId = created?.id ?? null
-    } else if (selectedProfileId.value) {
-      targetProfileId = selectedProfileId.value
-      const detail = await getProfile(targetProfileId)
-      const existing = parseCompatibilityRules(detail.rulesJson)
-      // 追加规则并去重
-      const merged = [...existing, ...rulesToApply]
-      await updateProfile(targetProfileId, {
-        name: detail.name,
-        description: detail.description,
-        rulesJson: serializeCompatibilityRules(merged),
-        isEnabled: detail.isEnabled
-      })
-    }
-
-    // 如果能找到对应的 ModelLibraryItem，自动为其绑定该规则集
-    if (targetProfileId && props.context.requestModel) {
-      const modelsResp = await listModels()
-      let matchedModel: { id: string; modelName: string; displayName?: string; isEnabled: boolean; overrideReasoningEffort?: string } | undefined
-      for (const group of modelsResp.vendorGroups) {
-        matchedModel = group.models.find(m => m.modelName === props.context?.requestModel)
-        if (matchedModel) break
-      }
-      if (matchedModel) {
-        await updateModel(matchedModel.id, {
-          modelName: matchedModel.modelName,
-          displayName: matchedModel.displayName,
-          isEnabled: matchedModel.isEnabled,
-          overrideReasoningEffort: matchedModel.overrideReasoningEffort,
-          compatibilityProfileId: targetProfileId
-        })
-        message.success(`已为模型【${matchedModel.modelName}】绑定修复规则集并热生效！`)
-      } else {
-        message.success('规则集已更新！')
-      }
-    } else {
-      message.success('规则集已更新！')
-    }
-
-    showApplyModal.value = false
-    emit('update:show', false)
-  } catch (err) {
-    message.error(err instanceof Error ? err.message : '应用规则失败')
-  } finally {
-    applying.value = false
-  }
-}
 </script>
 
 <template>
   <NDrawer
     :show="show"
-    :width="680"
+    :width="880"
+    style="max-width: 96vw;"
     placement="right"
     @update:show="(v) => emit('update:show', v)"
   >
-    <NDrawerContent title="🤖 AI 智能故障诊断" closable>
+    <NDrawerContent :title="drawerTitle" closable>
       <div class="ai-diagnose-container">
-        <!-- 顶部选择诊断模型区（参考 ChatTestPane）；不选则使用设置页默认 AI 模型 -->
+        <!-- 顶部选择诊断模型区；不选则使用设置页默认 AI 助手模型 -->
         <div class="ai-model-selector-bar">
           <div class="selector-row">
             <div class="selector-item flex-1">
-              <span class="selector-label">诊断模型</span>
+              <span class="selector-label">诊断 AI 模型</span>
               <NSelect
                 v-model:value="selectedMappingId"
                 :options="targetOptions"
@@ -235,44 +228,106 @@ async function handleConfirmApply(): Promise<void> {
                 size="small"
               />
             </div>
-            <div class="pt-5">
+
+            <div class="reasoning-toggle">
+              <span class="selector-label">深度思考</span>
+              <NSwitch v-model:value="enableReasoning" size="small" />
+            </div>
+
+            <div class="selector-btn-wrap">
               <NButton
                 type="primary"
                 size="small"
                 :loading="diagnosing"
                 @click="handleStartDiagnose"
               >
-                {{ diagnosing ? '诊断中...' : '开始诊断' }}
+                {{ diagnosing ? 'AI 诊断分析中...' : (isBatchMode ? '开始配置体检' : '开始诊断分析') }}
               </NButton>
             </div>
           </div>
         </div>
 
-        <!-- 现场快照 -->
-        <div v-if="context" class="context-snapshot-card">
-          <div class="snapshot-header">
-            <span class="snapshot-title">故障现场快照</span>
-            <NTag size="small" type="error">HTTP {{ context.statusCode || 500 }}</NTag>
-          </div>
-          <div class="snapshot-grid">
-            <div class="snapshot-item">
-              <span class="snapshot-label">目标模型</span>
-              <strong>{{ context.requestModel }} ➔ {{ context.attemptedModel || '-' }}</strong>
+        <!-- 分析现场摘要 -->
+        <div
+          v-if="context"
+          class="context-snapshot-card"
+          :class="isBatchMode ? 'context-snapshot-batch' : (statusCodeTagType === 'success' ? 'context-snapshot-ok' : '')"
+        >
+          <template v-if="isBatchMode">
+            <div class="snapshot-header">
+              <span class="snapshot-title-info">🩺 综合体检范围（含当前全局/站点/模型/映射/兼容规则脱敏快照）</span>
+              <NTag size="small" type="info" round>
+                {{
+                  (context.dumpFileNames?.length || 0) > 0
+                    ? `已选 ${context.dumpFileNames?.length} 条抓包`
+                    : ((context.traceSummaries?.length || 0) > 0
+                      ? `近期 ${context.traceSummaries?.length} 条调用 + 最近抓包`
+                      : '自动拉取最近抓包样本')
+                }}
+              </NTag>
             </div>
-            <div class="snapshot-item">
-              <span class="snapshot-label">上游站点</span>
-              <strong>{{ context.targetSiteName || '-' }}</strong>
+            <div v-if="context.dumpFileNames && context.dumpFileNames.length > 0" class="batch-file-tags">
+              <NTag
+                v-for="fn in context.dumpFileNames.slice(0, 6)"
+                :key="fn"
+                size="tiny"
+                :bordered="false"
+              >
+                {{ fn }}
+              </NTag>
+              <NTag v-if="context.dumpFileNames.length > 6" size="tiny" type="info">
+                +{{ context.dumpFileNames.length - 6 }} 条
+              </NTag>
             </div>
-            <div class="snapshot-item">
-              <span class="snapshot-label">协议链路</span>
-              <strong>{{ context.clientProtocol }} ➔ {{ context.upstreamProtocolType }} ({{ context.forwardingMode }})</strong>
+            <div class="batch-hint">
+              AI 将综合分析延迟、超时、429 限流、流中断与协议报错规律，结合当前实际生效配置逐项给出「当前短板 vs 建议替换的优缺点」对比方案。
             </div>
-          </div>
-          <div v-if="context.errorMessage" class="snapshot-error">
-            <div class="snapshot-label">上游报错原文</div>
-            <pre class="error-pre">{{ context.errorMessage }}</pre>
-          </div>
+          </template>
+
+          <template v-else>
+            <div class="snapshot-header">
+              <span :class="statusCodeTagType === 'success' ? 'snapshot-title-ok' : 'snapshot-title'">
+                {{ statusCodeTagType === 'success' ? '调用与抓包现场快照' : '故障现场快照' }}
+              </span>
+              <NSpace :size="6" align="center">
+                <NTag v-if="context.totalDurationMs" size="small" type="default">
+                  耗时 {{ context.totalDurationMs }}ms
+                </NTag>
+                <NTag size="small" :type="statusCodeTagType">
+                  HTTP {{ context.statusCode || '-' }}
+                </NTag>
+              </NSpace>
+            </div>
+            <div class="snapshot-grid">
+              <div class="snapshot-item">
+                <span class="snapshot-label">目标模型</span>
+                <strong>{{ context.requestModel || '-' }} ➔ {{ context.attemptedModel || '-' }}</strong>
+              </div>
+              <div class="snapshot-item">
+                <span class="snapshot-label">上游站点</span>
+                <strong>{{ context.targetSiteName || '-' }}</strong>
+              </div>
+              <div class="snapshot-item">
+                <span class="snapshot-label">协议链路</span>
+                <strong>{{ context.clientProtocol || '-' }} ➔ {{ context.upstreamProtocolType || '-' }} ({{ context.forwardingMode || '-' }})</strong>
+              </div>
+            </div>
+            <div v-if="context.errorMessage" class="snapshot-error">
+              <div class="snapshot-label">上游报错原文</div>
+              <pre class="error-pre">{{ context.errorMessage }}</pre>
+            </div>
+          </template>
         </div>
+
+        <!-- 未诊断时仍保留可回退快照栏，方便随时一键撤回上次替换 -->
+        <ConfigProposalComparePanel
+          v-if="!result && snapshots.length > 0"
+          :proposals="[]"
+          :snapshots="snapshots"
+          :has-diagnosed="false"
+          :reverting-id="revertingId"
+          @revert="handleRevertSnapshot"
+        />
 
         <!-- 诊断结果区 -->
         <div v-if="result" class="diagnosis-result-card">
@@ -296,51 +351,41 @@ async function handleConfirmApply(): Promise<void> {
             </div>
 
             <div v-if="result.rootCause" class="result-section">
-              <div class="section-title">🔍 根因分析</div>
+              <div class="section-title">🔍 根因与现状配置短板分析</div>
               <div class="section-content">{{ result.rootCause }}</div>
             </div>
 
             <div v-if="result.suggestedAction" class="result-section">
-              <div class="section-title">🛠️ 建议操作</div>
+              <div class="section-title">🛠️ 总体调优建议</div>
               <div class="section-content">{{ result.suggestedAction }}</div>
             </div>
 
-            <!-- 推荐规则 -->
-            <div v-if="result.rules && result.rules.length > 0" class="rules-section">
-              <div class="rules-header">
-                <span class="rules-title">⚡ AI 推荐生成的兼容规则</span>
-                <span class="rules-count">共 {{ result.rules.length }} 条</span>
-              </div>
-              <div class="rules-list">
-                <div v-for="(rule, idx) in result.rules" :key="idx" class="rule-chip">
-                  <NTag type="info" size="small">{{ rule.op }}</NTag>
-                  <span v-if="rule.op === 'strip'" class="rule-detail">剔除字段: <code>{{ rule.target }}</code></span>
-                  <span v-else-if="rule.op === 'rename'" class="rule-detail">重命名: <code>{{ rule.from }} ➔ {{ rule.to }}</code></span>
-                  <span v-else-if="rule.op === 'default'" class="rule-detail">补默认值: <code>{{ rule.key }} = {{ rule.value }}</code></span>
-                  <span v-else-if="rule.op === 'keep_reasoning'" class="rule-detail">保留 assistant 思维链 (reasoning_content)</span>
-                  <NTag size="tiny" secondary class="ml-auto">{{ rule.scope }}</NTag>
-                </div>
-              </div>
+            <!-- 核心：左右配置对比与一键替换/回退面板 -->
+            <ConfigProposalComparePanel
+              :proposals="result.configProposals ?? []"
+              :config-health-score="result.configHealthScore"
+              :snapshots="snapshots"
+              :applying="applyingProposals"
+              :reverting-id="revertingId"
+              :has-diagnosed="true"
+              @apply="handleApplyProposals"
+              @revert="handleRevertSnapshot"
+            />
+
+            <!-- 原始诊断详情折叠 -->
+            <div v-if="result.content" class="raw-content-collapse">
+              <NCollapse>
+                <NCollapseItem title="📋 查看 AI 诊断原始输出" name="raw">
+                  <pre class="raw-pre">{{ result.content }}</pre>
+                </NCollapseItem>
+              </NCollapse>
             </div>
 
-            <!-- 完整回答展开 -->
-            <div v-if="result.content" class="raw-content-box mt-2">
-              <div class="text-xs font-bold text-slate-500 mb-1">📋 AI 诊断报告完整详情</div>
-              <pre class="raw-pre">{{ result.content }}</pre>
-            </div>
-
-            <!-- 底部操作按钮 -->
-            <div class="result-actions-bar">
+            <!-- 辅助操作按钮（单条模式下可带入协议诊断台试跑） -->
+            <div v-if="!isBatchMode" class="result-actions-bar">
               <NSpace>
-                <NButton
-                  v-if="result.rules && result.rules.length > 0"
-                  type="primary"
-                  @click="openApplyModal"
-                >
-                  ⚡ 一键应用并修复此模型
-                </NButton>
-                <NButton secondary @click="handleGoToDiagnostics">
-                  🧪 带规则到协议诊断台调试
+                <NButton secondary size="small" @click="handleGoToDiagnostics">
+                  🧪 带现场/规则到协议诊断台调试
                 </NButton>
               </NSpace>
             </div>
@@ -348,107 +393,82 @@ async function handleConfirmApply(): Promise<void> {
         </div>
 
         <div v-else-if="!diagnosing" class="empty-hint">
-          点击上方【开始诊断】，AI 将结合调用现场和报错信息，为您深度分析根因并生成修复规则。
+          点击上方【{{ isBatchMode ? '开始配置体检' : '开始诊断分析' }}】，AI 将读取抓包现场与当前脱敏系统配置，为您输出左右配置差异、优缺点评估，并支持勾选一键热替换与随时回退。
         </div>
       </div>
     </NDrawerContent>
   </NDrawer>
-
-  <!-- 应用修复规则弹窗 -->
-  <NModal
-    v-model:show="showApplyModal"
-    preset="dialog"
-    title="应用并绑定修复规则"
-    positive-text="确认应用"
-    negative-text="取消"
-    :loading="applying"
-    @positive-click="handleConfirmApply"
-  >
-    <div class="apply-modal-content">
-      <p class="mb-3 text-sm text-slate-600 dark:text-slate-300">
-        确认将 AI 推荐的 <strong>{{ result?.rules?.length }}</strong> 条兼容规则保存并绑定到模型
-        <NTag size="small" type="primary">{{ context?.requestModel }}</NTag>：
-      </p>
-
-      <div class="space-y-3">
-        <div>
-          <span class="block text-xs text-slate-500 mb-1">保存方式</span>
-          <NSelect
-            v-model:value="applyMode"
-            :options="[
-              { label: '新建兼容规则集', value: 'create' },
-              { label: '追加到已有规则集', value: 'existing', disabled: availableProfiles.length === 0 }
-            ]"
-            size="small"
-          />
-        </div>
-
-        <div v-if="applyMode === 'create'">
-          <span class="block text-xs text-slate-500 mb-1">规则集名称</span>
-          <input
-            v-model="newProfileName"
-            type="text"
-            class="w-full px-2.5 py-1.5 text-sm rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 focus:outline-none focus:ring-1 focus:ring-primary"
-            placeholder="请输入规则集名称"
-          />
-        </div>
-
-        <div v-else>
-          <span class="block text-xs text-slate-500 mb-1">选择已有规则集</span>
-          <NSelect
-            v-model:value="selectedProfileId"
-            :options="availableProfiles"
-            size="small"
-          />
-        </div>
-      </div>
-    </div>
-  </NModal>
 </template>
 
 <style scoped>
 .ai-diagnose-container {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 14px;
 }
 
 .ai-model-selector-bar {
   padding: 12px;
   background: var(--bg-card, #f8fafc);
-  border: 1px solid var(--border-color, #e2e8f0);
+  border: 1px solid var(--border-color-global, #e2e8f0);
   border-radius: 8px;
 }
 
 .selector-row {
   display: flex;
-  align-items: flex-start;
+  align-items: flex-end;
   gap: 12px;
+  flex-wrap: wrap;
 }
 
 .selector-item {
   display: flex;
   flex-direction: column;
   gap: 4px;
+  min-width: 220px;
+}
+
+.reasoning-toggle {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding-bottom: 3px;
+}
+
+.selector-btn-wrap {
+  padding-bottom: 1px;
 }
 
 .selector-label {
   font-size: 11px;
   font-weight: 600;
-  color: var(--text-muted, #64748b);
+  color: var(--text-color-secondary, #64748b);
 }
 
 .context-snapshot-card {
   padding: 12px;
   background: rgba(239, 68, 68, 0.04);
-  border: 1px solid rgba(239, 68, 68, 0.2);
+  border: 1px solid rgba(239, 68, 68, 0.22);
   border-radius: 8px;
+}
+
+.context-snapshot-batch {
+  background: rgba(59, 130, 246, 0.05);
+  border-color: rgba(59, 130, 246, 0.24);
+}
+
+.context-snapshot-ok {
+  background: rgba(16, 185, 129, 0.05);
+  border-color: rgba(16, 185, 129, 0.24);
 }
 
 .snapshot-header {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
   margin-bottom: 8px;
 }
 
@@ -458,12 +478,51 @@ async function handleConfirmApply(): Promise<void> {
   color: #ef4444;
 }
 
+.snapshot-title-info {
+  font-size: 13px;
+  font-weight: 700;
+  color: #2563eb;
+}
+
+.snapshot-title-ok {
+  font-size: 13px;
+  font-weight: 700;
+  color: #059669;
+}
+
+[data-theme='dark'] .snapshot-title-info {
+  color: #60a5fa;
+}
+
+[data-theme='dark'] .snapshot-title-ok {
+  color: #34d399;
+}
+
+.batch-file-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.batch-hint {
+  font-size: 12px;
+  color: var(--text-color-secondary, #64748b);
+  line-height: 1.5;
+}
+
 .snapshot-grid {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
   font-size: 12px;
   margin-bottom: 8px;
+}
+
+@media (max-width: 640px) {
+  .snapshot-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .snapshot-item {
@@ -495,20 +554,25 @@ async function handleConfirmApply(): Promise<void> {
   overflow-y: auto;
 }
 
+[data-theme='dark'] .error-pre {
+  background: rgba(0, 0, 0, 0.28);
+  color: #fca5a5;
+}
+
 .diagnosis-result-card {
   display: flex;
   flex-direction: column;
   gap: 12px;
   padding: 14px;
   background: var(--bg-card, #ffffff);
-  border: 1px solid var(--border-color, #e2e8f0);
+  border: 1px solid var(--border-color-global, #e2e8f0);
   border-radius: 8px;
 }
 
 .reasoning-box {
   padding: 10px;
   background: rgba(147, 51, 234, 0.05);
-  border: 1px solid rgba(147, 51, 234, 0.2);
+  border: 1px solid rgba(147, 51, 234, 0.22);
   border-radius: 6px;
 }
 
@@ -517,6 +581,10 @@ async function handleConfirmApply(): Promise<void> {
   font-weight: 600;
   color: #9333ea;
   margin-bottom: 4px;
+}
+
+[data-theme='dark'] .reasoning-title {
+  color: #c084fc;
 }
 
 .reasoning-text {
@@ -529,8 +597,12 @@ async function handleConfirmApply(): Promise<void> {
   overflow-y: auto;
 }
 
+[data-theme='dark'] .reasoning-text {
+  color: #e9d5ff;
+}
+
 .result-summary-box {
-  padding: 10px;
+  padding: 10px 12px;
   background: rgba(16, 185, 129, 0.08);
   border-left: 4px solid #10b981;
   border-radius: 4px;
@@ -544,13 +616,13 @@ async function handleConfirmApply(): Promise<void> {
 }
 
 [data-theme='dark'] .summary-title {
-  color: #34D399;
+  color: #34d399;
 }
 
 .summary-text {
   margin: 0;
   font-size: 13px;
-  color: var(--text-color, #1e293b);
+  color: var(--text-primary, #1e293b);
   line-height: 1.5;
 }
 
@@ -563,109 +635,42 @@ async function handleConfirmApply(): Promise<void> {
 .section-title {
   font-size: 12px;
   font-weight: 700;
-  color: var(--text-color, #334155);
+  color: var(--text-primary, #334155);
 }
 
 .section-content {
   font-size: 12px;
   line-height: 1.6;
-  /* --text-color 变量并不存在（恒走回退值），改用主题感知的主文字色 */
   color: var(--text-primary, #475569);
+  white-space: pre-wrap;
 }
 
-.rules-section {
-  padding: 10px;
-  background: #f1f5f9;
-  border-radius: 6px;
-}
-
-/* 应用以 data-theme 属性切换暗色（html 上无 .dark 类），:global(.dark) 选择器永不命中 */
-[data-theme='dark'] .rules-section {
-  background: #1e293b;
-}
-
-.rules-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 8px;
-}
-
-.rules-title {
-  font-size: 12px;
-  font-weight: 700;
-  color: #0284c7;
-}
-
-[data-theme='dark'] .rules-title {
-  color: #7DD3FC;
-}
-
-.rules-count {
-  font-size: 11px;
-  color: #64748b;
-}
-
-.rules-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.rule-chip {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 10px;
-  background: #ffffff;
-  border: 1px solid #e2e8f0;
-  border-radius: 4px;
-  font-size: 12px;
-}
-
-[data-theme='dark'] .rule-chip {
-  background: #0f172a;
-  border-color: #334155;
-}
-
-[data-theme='dark'] .rule-detail code {
-  background: rgba(255, 255, 255, 0.08);
-}
-
-.rule-detail {
-  font-size: 12px;
-}
-
-.rule-detail code {
-  padding: 2px 4px;
-  background: rgba(0, 0, 0, 0.06);
-  border-radius: 3px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-}
-
-.result-actions-bar {
-  margin-top: 8px;
-  padding-top: 12px;
-  border-top: 1px solid var(--border-color, #e2e8f0);
-}
-
-.empty-hint {
-  text-align: center;
-  padding: 40px 20px;
-  color: var(--text-muted, #94a3b8);
-  font-size: 13px;
-}
-
-.raw-content-box {
-  font-size: 12px;
-  background: var(--bg-card, #f8fafc);
-  padding: 10px;
-  border-radius: 6px;
+.raw-content-collapse {
+  border-top: 1px dashed var(--border-color-global, #e2e8f0);
+  padding-top: 8px;
 }
 
 .raw-pre {
   margin: 0;
+  font-size: 11px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   white-space: pre-wrap;
   word-break: break-all;
+  max-height: 240px;
+  overflow-y: auto;
+  color: var(--text-primary, #334155);
+}
+
+.result-actions-bar {
+  padding-top: 10px;
+  border-top: 1px solid var(--border-color-global, #e2e8f0);
+}
+
+.empty-hint {
+  text-align: center;
+  padding: 36px 20px;
+  color: var(--text-color-secondary, #94a3b8);
+  font-size: 13px;
+  line-height: 1.6;
 }
 </style>

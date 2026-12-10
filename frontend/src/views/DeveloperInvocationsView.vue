@@ -50,6 +50,7 @@ import {
 
 interface DeveloperInvocationAttempt {
   attemptId: string
+  targetSiteId?: string | null
   targetSiteName: string
   attemptedModel: string
   forwardingMode: string
@@ -82,6 +83,7 @@ interface DeveloperInvocationDetail {
   requestHeaders: Record<string, string>
   preparedRequestHeaders?: Record<string, string>
   requestBody: string
+  targetSiteId?: string | null
   targetSiteName: string
   attemptedModel: string
   status: string
@@ -364,18 +366,44 @@ function toggleAttemptDiff(attemptId: string): void {
 
 function openAiDiagnose(entry: DeveloperInvocationDetail, attempt: DeveloperInvocationAttempt): void {
   aiDrawerContext.value = {
+    mode: 'single',
     modelId: '',
     clientProtocol: clientProtocolFromPath(entry.requestPath),
     requestPath: entry.requestPath,
     requestModel: entry.requestModel,
     attemptedModel: attempt.attemptedModel,
+    targetSiteId: attempt.targetSiteId || entry.targetSiteId || '',
     targetSiteName: attempt.targetSiteName,
     upstreamProtocolType: attempt.upstreamProtocolType,
     forwardingMode: attempt.forwardingMode,
     statusCode: attempt.statusCode,
+    totalDurationMs: attempt.totalDurationMs,
+    isStreaming: attempt.isStreaming,
     errorMessage: attempt.errorMessage || details.value[entry.traceId]?.errorMessage || '',
     originalRequestBody: entry.requestBody,
     preparedRequestBody: attempt.preparedRequestBody
+  }
+  showAiDrawer.value = true
+}
+
+function openBatchTracesAiDiagnose(): void {
+  const summaries: api.TraceDiagSummaryItem[] = entries.value.slice(0, 20).map((e) => ({
+    requestModel: e.requestModel || '',
+    attemptedModel: e.attemptedModel || '',
+    targetSiteName: e.targetSiteName || '',
+    clientProtocol: clientProtocolFromPath(e.requestPath),
+    upstreamProtocolType: e.protocolType || '',
+    forwardingMode: '',
+    status: e.status || '',
+    statusCode: e.statusCode || 0,
+    totalDurationMs: e.totalDurationMs || 0,
+    attemptCount: e.attemptCount || 0,
+    errorMessage: details.value[e.traceId]?.errorMessage || ''
+  }))
+  aiDrawerContext.value = {
+    mode: 'batch',
+    includeRecentDumps: true,
+    traceSummaries: summaries
   }
   showAiDrawer.value = true
 }
@@ -595,6 +623,7 @@ onUnmounted(() => {
                 <NSwitch v-model:value="summarizeDetail" size="small" @update:value="handleSummarizeChange" />
                 <span>精简显示</span>
               </label>
+              <NButton type="warning" secondary @click="openBatchTracesAiDiagnose">🩺 AI 配置综合体检</NButton>
               <NButton type="primary" :loading="loading" @click="loadInvocations()">立即刷新</NButton>
             </div>
           </div>
@@ -809,6 +838,7 @@ onUnmounted(() => {
                               >
                                 {{ expandedDiffAttemptIds.has(attempt.attemptId || String(index)) ? '收起 Diff' : '对比 Diff' }}
                               </NButton>
+                              <NButton size="tiny" type="warning" secondary class="trace-copy-btn" @click="openAiDiagnose(details[entry.traceId], attempt)">🤖 配置诊断</NButton>
                               <NButton size="tiny" type="primary" ghost class="trace-copy-btn" @click="openProtocolDiagnosticsWithAttempt(details[entry.traceId], attempt)">诊断</NButton>
                               <NButton
                                 size="tiny"

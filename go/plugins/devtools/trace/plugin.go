@@ -47,7 +47,7 @@ func (p *Plugin) Manifest() pluginsdk.PluginManifest {
 			pluginsdk.CapBackgroundJobs,
 		},
 		DefaultEnabled: true,
-		Description:    "40 条 20 分钟滑动调用追踪（128K 截断+敏感头脱敏）、并发占有及熔断管理。",
+		Description:    "40 条 20 分钟滑动调用追踪（128K 截断，后台管理员完整排障头展示）、并发占有及熔断管理。",
 	}
 }
 

@@ -7,13 +7,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/kaixin1995/AITool/go/internal/bridge/declarative"
 	"github.com/kaixin1995/AITool/go/internal/clientemulation"
+	"github.com/kaixin1995/AITool/go/internal/domain"
 	"github.com/kaixin1995/AITool/go/internal/kernel"
 	"github.com/kaixin1995/AITool/go/internal/metadata"
 	"github.com/kaixin1995/AITool/go/internal/vendorcatalog"
@@ -53,6 +58,7 @@ func (a *TraceConcurrencyAdapter) ListRecent() []trace.ConcurrencyEntry {
 			ActiveCount:    it.ActiveCount,
 			Max:            it.Max,
 			QueueCount:     it.QueueCount,
+			LastSeenAt:     it.LastSeenAt,
 		})
 	}
 	return out
@@ -85,6 +91,7 @@ func (a *TraceCircuitAdapter) ListStates() []trace.CircuitStateView {
 			CircuitKey:   hex.EncodeToString(s.Key[:]),
 			IsBlocked:    s.Blocked,
 			BlockedUntil: untilPtr,
+			FailureCount: s.FailureCount,
 			SiteName:     siteName,
 			SiteModel:    siteModel,
 		})
@@ -137,8 +144,24 @@ func (a *DiagnosticsExecutorAdapter) Forward(ctx context.Context, clientProto, a
 	return res.Forward.Success, res.Forward.StatusCode, body, res.Forward.TotalDurationMs, res.Forward.ErrorMessage
 }
 
+const (
+	aiAssistantUsageSource = "ai-assistant"
+	emptyUsageAccessKeyID  = "00000000-0000-0000-0000-000000000000"
+)
+
+// AiCompleterOptions AI 助手可观测配置（写入使用日志与结构化日志）。
+type AiCompleterOptions struct {
+	RecordLog func(*domain.ProxyUsageLog)
+	Logger    *slog.Logger
+}
+
 // NewHeadersAiCompleter 返回调用「设置 -> AI 助手」配置的默认 AI 站点/模型完成单轮文本补全的函数（对齐 .NET AiAssistantService）。
 func NewHeadersAiCompleter(cache *metadata.Cache, inPlugin *inbound.Plugin) headers.AiCompleter {
+	return NewHeadersAiCompleterWithOptions(cache, inPlugin, AiCompleterOptions{})
+}
+
+// NewHeadersAiCompleterWithOptions 带使用日志记录与结构化日志的 AI 助手文本补全适配器。
+func NewHeadersAiCompleterWithOptions(cache *metadata.Cache, inPlugin *inbound.Plugin, opts AiCompleterOptions) headers.AiCompleter {
 	return func(ctx context.Context, prompt string) (string, error) {
 		if strings.TrimSpace(prompt) == "" {
 			return "", errors.New("提示词为空")
@@ -150,69 +173,270 @@ func NewHeadersAiCompleter(cache *metadata.Cache, inPlugin *inbound.Plugin) head
 		if err != nil || rt == nil || rt.DefaultAiTargetMappingId == nil {
 			return "", errors.New("尚未配置默认 AI 站点/模型，请先到「设置 → AI 助手」选择")
 		}
-		mappingID := strings.TrimSpace(*rt.DefaultAiTargetMappingId)
-		if mappingID == "" || strings.Trim(mappingID, "0-") == "" {
-			return "", errors.New("尚未配置默认 AI 站点/模型，请先到「设置 → AI 助手」选择")
-		}
-		targets, err := cache.GetChatTargets(ctx, "")
+		targetSpec := strings.TrimSpace(*rt.DefaultAiTargetMappingId)
+		candidates, err := cache.ResolveAiAssistantCandidates(ctx, targetSpec)
 		if err != nil {
-			return "", errors.New("读取 AI 助手目标失败: " + err.Error())
-		}
-		var target *metadata.RouteTarget
-		for _, opt := range targets {
-			if strings.EqualFold(opt.MappingID, mappingID) && opt.Target != nil {
-				target = opt.Target
-				break
-			}
-		}
-		if target == nil {
-			return "", errors.New("配置的默认 AI 站点/模型已不存在或被禁用，请到「设置 → AI 助手」重新选择")
+			return "", err
 		}
 
 		timeoutSec := rt.ProxyRequestTimeoutSeconds
 		if timeoutSec < 120 {
 			timeoutSec = 120
 		}
-		reqJSON, _ := json.Marshal(map[string]any{
-			"model":      target.SiteModelName,
-			"stream":     false,
-			"max_tokens": 8192,
-			"messages": []map[string]any{
-				{"role": "user", "content": prompt},
-			},
-		})
+		effort := rt.EffectiveDefaultAiReasoningEffort()
+		maxTokens := 8192
+		if effort == "high" || effort == "xhigh" || effort == "max" || effort == "ultra" {
+			maxTokens = 16384
+		}
 
-		const maxAttempts = 2
-		for attempt := 1; attempt <= maxAttempts; attempt++ {
-			res := inPlugin.ForwardTarget(ctx, inbound.TargetExecInput{
-				ClientProtocol: "OpenAI",
-				ActualProtocol: target.ProtocolType,
-				Candidate:      target,
-				RawBody:        reqJSON,
-				TimeoutSeconds: timeoutSec,
-				EgressPurpose:  "proxy",
-			})
-			if res.Forward == nil {
-				return "", errors.New("AI 调用失败：无转发响应")
+		// 单号目标保留 2 次重试（兼容思考型模型空正文）；号池目标按候选顺位自动故障转移（上限 5 个候选）。
+		const maxPoolCandidates = 5
+		if len(candidates) > maxPoolCandidates {
+			candidates = candidates[:maxPoolCandidates]
+		}
+		purpose := headers.AiCallPurposeFromContext(ctx)
+		reqID := uuid.NewString()
+		logger := opts.Logger
+		if logger == nil {
+			logger = slog.Default()
+		}
+
+		var lastErr error
+		globalAttempt := 0
+		for idx, target := range candidates {
+			if ctx.Err() != nil {
+				lastErr = ctx.Err()
+				break
 			}
-			if !res.Forward.Success {
-				return "", fmt.Errorf("AI 调用失败 (HTTP %d): %s", res.Forward.StatusCode, res.Forward.ErrorMessage)
+			candCopy := *target
+			reqPayload := map[string]any{
+				"model":      candCopy.SiteModelName,
+				"stream":     false,
+				"max_tokens": maxTokens,
+				"messages": []map[string]any{
+					{"role": "user", "content": prompt},
+				},
 			}
-			if txt := extractAssistantText(res.AdaptedBody); strings.TrimSpace(txt) != "" {
-				return txt, nil
+			if effort != "" {
+				// 显式指定 AI 助手思考等级时，同时写入请求体并覆盖候选 OverrideReasoningEffort，
+				// 确保 OpenAI / Responses / Anthropic / Gemini 四协议全部准确生效。
+				candCopy.OverrideReasoningEffort = effort
+				reqPayload["reasoning_effort"] = effort
 			}
-			if txt := extractAssistantText(res.Forward.Body); strings.TrimSpace(txt) != "" {
-				return txt, nil
+			reqJSON, _ := json.Marshal(reqPayload)
+			maxAttempts := 1
+			if len(candidates) == 1 {
+				maxAttempts = 2
 			}
-			if attempt >= maxAttempts {
-				if hasReasoningWithoutText(res.AdaptedBody) || hasReasoningWithoutText(res.Forward.Body) {
-					return "", fmt.Errorf("AI 返回了空内容（已自动重试 %d 次）（模型只返回了思考内容没有正文，多为思考型模型在输出上限内未完成推理——建议在「设置 → AI 助手」换用非思考模型）", maxAttempts-1)
+			for attempt := 1; attempt <= maxAttempts; attempt++ {
+				if ctx.Err() != nil {
+					lastErr = ctx.Err()
+					break
 				}
-				return "", fmt.Errorf("AI 返回了空内容（已自动重试 %d 次）", maxAttempts-1)
+				globalAttempt++
+				traceEv := headers.AiCallAttemptTrace{
+					AttemptIndex:    globalAttempt,
+					CandidateIndex:  idx + 1,
+					CandidateTotal:  len(candidates),
+					TargetSpec:      targetSpec,
+					SiteID:          candCopy.SiteId,
+					SiteName:        candCopy.SiteName,
+					ModelName:       candCopy.SiteModelName,
+					ProtocolType:    candCopy.ProtocolType,
+					ReasoningEffort: effort,
+					Status:          "running",
+				}
+				headers.NotifyAiCallObserver(ctx, traceEv)
+
+				started := time.Now()
+				res := inPlugin.ForwardTarget(ctx, inbound.TargetExecInput{
+					ClientProtocol:  "OpenAI",
+					ActualProtocol:  candCopy.ProtocolType,
+					Candidate:       &candCopy,
+					RawBody:         reqJSON,
+					ReasoningEffort: effort,
+					TimeoutSeconds:  timeoutSec,
+					EgressPurpose:   "proxy",
+				})
+				elapsedMs := time.Since(started).Milliseconds()
+
+				var (
+					succeeded   bool
+					txt         string
+					attemptErr  string
+					httpStatus  int
+					firstTokMs  int64
+					streamDurMs int64
+					inTok       int64
+					cachedTok   int64
+					outTok      int64
+					rateRetries int
+					streamInt   bool
+					actualProto = candCopy.ProtocolType
+				)
+				if strings.TrimSpace(res.ActualProtocol) != "" {
+					actualProto = res.ActualProtocol
+				}
+				if res.Forward == nil {
+					attemptErr = "AI 调用失败：无转发响应"
+					lastErr = errors.New(attemptErr)
+				} else {
+					httpStatus = res.Forward.StatusCode
+					if res.Forward.TotalDurationMs > 0 {
+						elapsedMs = res.Forward.TotalDurationMs
+					}
+					firstTokMs = res.Forward.FirstTokenMs
+					streamDurMs = res.Forward.StreamDurationMs
+					inTok = res.Forward.InputTokens
+					cachedTok = res.Forward.CachedTokens
+					outTok = res.Forward.OutputTokens
+					rateRetries = res.Forward.RateLimitRetryCount
+					streamInt = res.Forward.IsStreamInterrupted
+					if !res.Forward.Success {
+						attemptErr = fmt.Sprintf("AI 调用失败 (HTTP %d): %s", res.Forward.StatusCode, res.Forward.ErrorMessage)
+						lastErr = errors.New(attemptErr)
+					} else {
+						if t := extractAssistantText(res.AdaptedBody); strings.TrimSpace(t) != "" {
+							txt = t
+							succeeded = true
+						} else if t := extractAssistantText(res.Forward.Body); strings.TrimSpace(t) != "" {
+							txt = t
+							succeeded = true
+						} else if hasReasoningWithoutText(res.AdaptedBody) || hasReasoningWithoutText(res.Forward.Body) {
+							attemptErr = "AI 返回了空内容（模型只返回了思考内容没有正文，多为思考型模型在输出上限内未完成推理——建议在「设置 → AI 助手」降低思考等级或换用非思考模型）"
+							lastErr = errors.New(attemptErr)
+						} else if len(candidates) == 1 {
+							attemptErr = fmt.Sprintf("AI 返回了空内容（第 %d/%d 次尝试）", attempt, maxAttempts)
+							if attempt >= maxAttempts {
+								lastErr = fmt.Errorf("AI 返回了空内容（已自动重试 %d 次）", maxAttempts-1)
+							}
+						} else {
+							attemptErr = fmt.Sprintf("AI 返回了空内容（已尝试 %d/%d 个号池候选）", idx+1, len(candidates))
+							lastErr = errors.New(attemptErr)
+						}
+					}
+				}
+
+				willRetrySame := !succeeded && res.Forward != nil && res.Forward.Success && attempt < maxAttempts && ctx.Err() == nil
+				willFallbackNext := !succeeded && !willRetrySame && idx+1 < len(candidates) && ctx.Err() == nil
+				isFinal := succeeded || (!willRetrySame && !willFallbackNext)
+
+				traceEv.ProtocolType = actualProto
+				traceEv.HttpStatus = httpStatus
+				traceEv.FirstTokenMs = firstTokMs
+				traceEv.DurationMs = elapsedMs
+				traceEv.InputTokens = inTok
+				traceEv.CachedTokens = cachedTok
+				traceEv.OutputTokens = outTok
+				if succeeded {
+					traceEv.Status = "success"
+					traceEv.ResponsePreview = previewTextRunes(txt, 240)
+				} else {
+					traceEv.Status = "fail"
+					traceEv.Error = attemptErr
+				}
+				headers.NotifyAiCallObserver(ctx, traceEv)
+
+				if opts.RecordLog != nil {
+					reqModel := strings.TrimSpace(candCopy.ExternalModelName)
+					if reqModel == "" {
+						reqModel = candCopy.SiteModelName
+					}
+					statusWord := "fail"
+					if succeeded {
+						statusWord = "success"
+					}
+					var httpCodePtr *int
+					if httpStatus > 0 {
+						c := httpStatus
+						httpCodePtr = &c
+					}
+					errForLog := attemptErr
+					if errForLog != "" && purpose != "" {
+						errForLog = "[" + purpose + "] " + errForLog
+					}
+					opts.RecordLog(&domain.ProxyUsageLog{
+						Id:                  uuid.NewString(),
+						RequestId:           reqID,
+						AccessKeyId:         emptyUsageAccessKeyID,
+						ProtocolType:        actualProto,
+						RequestModel:        reqModel,
+						AttemptedModel:      candCopy.SiteModelName,
+						TargetSiteId:        candCopy.SiteId,
+						Status:              statusWord,
+						Source:              aiAssistantUsageSource,
+						RetryCount:          globalAttempt - 1,
+						RateLimitRetries:    rateRetries,
+						AttemptIndex:        globalAttempt,
+						IsFinalResult:       isFinal,
+						FallbackTriggered:   !succeeded && !isFinal,
+						ErrorMessage:        errForLog,
+						HttpStatusCode:      httpCodePtr,
+						InputTokens:         int(inTok),
+						CachedTokens:        int(cachedTok),
+						OutputTokens:        int(outTok),
+						TotalTokens:         int(inTok + cachedTok + outTok),
+						IsStreaming:         false,
+						IsStreamInterrupted: streamInt,
+						FirstTokenLatencyMs: int(firstTokMs),
+						StreamDurationMs:    int(streamDurMs),
+						TotalDurationMs:     int(elapsedMs),
+						ReasoningEffort:     effort,
+						RequestedAt:         domain.NewDbTime(time.Now().UTC()),
+					})
+				}
+
+				if succeeded {
+					logger.Info("AI 助手调用成功",
+						"purpose", purpose,
+						"site", candCopy.SiteName,
+						"model", candCopy.SiteModelName,
+						"protocol", actualProto,
+						"reasoningEffort", effort,
+						"attempt", globalAttempt,
+						"httpStatus", httpStatus,
+						"durationMs", elapsedMs,
+						"inputTokens", inTok,
+						"outputTokens", outTok,
+					)
+					return txt, nil
+				}
+				logger.Warn("AI 助手调用失败",
+					"purpose", purpose,
+					"site", candCopy.SiteName,
+					"model", candCopy.SiteModelName,
+					"protocol", actualProto,
+					"reasoningEffort", effort,
+					"attempt", globalAttempt,
+					"httpStatus", httpStatus,
+					"durationMs", elapsedMs,
+					"error", attemptErr,
+				)
+				if !willRetrySame {
+					break
+				}
 			}
+		}
+		if lastErr != nil {
+			return "", lastErr
 		}
 		return "", errors.New("AI completion failed")
 	}
+}
+
+func previewTextRunes(s string, maxRunes int) string {
+	s = strings.TrimSpace(s)
+	if maxRunes <= 0 || len(s) <= maxRunes {
+		return s
+	}
+	count := 0
+	for i := range s {
+		if count == maxRunes {
+			return s[:i] + "…"
+		}
+		count++
+	}
+	return s
 }
 
 func extractAssistantText(raw []byte) string {

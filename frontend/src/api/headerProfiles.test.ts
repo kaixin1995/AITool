@@ -1,12 +1,19 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { httpGet, httpPost } from './http'
+import { httpDelete, httpGet, httpPost } from './http'
 import {
   aiFetchLatestVersion,
+  cancelAiLatestVersionTask,
+  clearAiLatestVersionLogs,
   createHeaderProfile,
+  getAiLatestVersionLogs,
+  getAiLatestVersionTask,
   getHeaderProfile,
   previewHeaders,
+  startAiLatestVersionTask,
   type AiLatestVersionResponse,
-  type PreviewHeadersResponse
+  type PreviewHeadersResponse,
+  type VersionCheckLogsResponse,
+  type VersionCheckTaskSnapshot
 } from './headerProfiles'
 
 // 回归背景：httpGet/httpPost 内部已把 ApiResponse.data 外层解包，resolve 的就是业务载荷。
@@ -22,6 +29,7 @@ vi.mock('./http', () => ({
 
 const mockedHttpGet = vi.mocked(httpGet)
 const mockedHttpPost = vi.mocked(httpPost)
+const mockedHttpDelete = vi.mocked(httpDelete)
 
 beforeEach(() => {
   vi.resetAllMocks()
@@ -82,5 +90,56 @@ describe('请求头方案 API 合同（ApiResponse 已由 http 层解包）', ()
       id: 'p2',
       key: 'custom'
     })
+  })
+
+  it('异步查版任务启动、轮询、取消与日志查询接口直接解包返回', async () => {
+    const snap = {
+      taskId: 't-1',
+      profileId: 'p-1',
+      profileKey: 'CodexCli',
+      profileName: 'Codex CLI',
+      status: 'running',
+      percent: 25,
+      stage: 'fetch_feeds',
+      stageLabel: '抓取官方发布源',
+      startedAt: '2026-12-05T13:00:00Z',
+      updatedAt: '2026-12-05T13:00:01Z',
+      elapsedMs: 1000,
+      feedDurationMs: 0,
+      feedCached: false,
+      aiDurationMs: 0
+    } as VersionCheckTaskSnapshot
+    mockedHttpPost.mockResolvedValueOnce(snap)
+    await expect(startAiLatestVersionTask('p-1')).resolves.toEqual(snap)
+    expect(mockedHttpPost).toHaveBeenCalledWith(
+      '/api/admin/developer/header-profiles/p-1/ai-latest-version/start',
+      {}
+    )
+
+    mockedHttpGet.mockResolvedValueOnce(snap)
+    await expect(getAiLatestVersionTask('t-1')).resolves.toEqual(snap)
+    expect(mockedHttpGet).toHaveBeenCalledWith(
+      '/api/admin/developer/header-profiles/ai-latest-version/tasks/t-1'
+    )
+
+    mockedHttpPost.mockResolvedValueOnce({ ...snap, status: 'canceled' })
+    await expect(cancelAiLatestVersionTask('t-1')).resolves.toMatchObject({ status: 'canceled' })
+    expect(mockedHttpPost).toHaveBeenCalledWith(
+      '/api/admin/developer/header-profiles/ai-latest-version/tasks/t-1/cancel',
+      {}
+    )
+
+    const logsResp: VersionCheckLogsResponse = { items: [], total: 0 }
+    mockedHttpGet.mockResolvedValueOnce(logsResp)
+    await expect(getAiLatestVersionLogs({ profileId: 'p-1', status: 'failed', limit: 30 })).resolves.toEqual(logsResp)
+    expect(mockedHttpGet).toHaveBeenCalledWith(
+      '/api/admin/developer/header-profiles/ai-latest-version/logs?profileId=p-1&status=failed&limit=30'
+    )
+
+    mockedHttpDelete.mockResolvedValueOnce(undefined)
+    await clearAiLatestVersionLogs()
+    expect(mockedHttpDelete).toHaveBeenCalledWith(
+      '/api/admin/developer/header-profiles/ai-latest-version/logs'
+    )
   })
 })

@@ -39,6 +39,19 @@ export function takeProtocolDiagnosticsPrefill(): ProtocolDiagnosticsPrefill | n
   return prefill
 }
 
+export type DiagnosticsWorkspaceMode = 'ai-loop' | 'offline'
+
+export function resolveDiagnosticsWorkspaceForPrefill(prefill: ProtocolDiagnosticsPrefill): DiagnosticsWorkspaceMode {
+  if (prefill.direction === 'response') {
+    return 'offline'
+  }
+  const hasFailureContext = Boolean(
+    prefill.errorMessage?.trim()
+    || (typeof prefill.statusCode === 'number' && prefill.statusCode >= 400)
+  )
+  return hasFailureContext ? 'ai-loop' : 'offline'
+}
+
 const hashToTab: Record<string, DeveloperToolTab> = {
   '#developerInvocationsPane': 'invocations',
   '#developerDiagnosticDumpsPane': 'diagnostic-dumps',
