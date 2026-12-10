@@ -44,10 +44,37 @@ func TestServerStaticSPARoutingAndSecurityGuards(t *testing.T) {
 		t.Fatalf("SPA fallback failed: %d %s", rec.Code, rec.Body.String())
 	}
 
-	// Immutable asset cache header
+	// Immutable asset cache header + explicit JS content type
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/assets/app.js", nil))
 	if rec.Code != 200 || !strings.Contains(rec.Header().Get("Cache-Control"), "immutable") {
 		t.Fatalf("asset serve failed: %d cc=%s", rec.Code, rec.Header().Get("Cache-Control"))
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "javascript") {
+		t.Fatalf("expected javascript Content-Type, got %q", ct)
+	}
+
+	// Missing asset -> 404 (never SPA fallback)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/assets/missing-404.js", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 on missing asset, got %d", rec.Code)
+	}
+}
+
+func TestStaticContentTypeOverrides(t *testing.T) {
+	cases := map[string]string{
+		".js":    "text/javascript",
+		".mjs":   "text/javascript",
+		".css":   "text/css",
+		".html":  "text/html",
+		".svg":   "image/svg+xml",
+		".woff2": "font/woff2",
+		".wasm":  "application/wasm",
+	}
+	for ext, want := range cases {
+		if got := staticContentType(ext); !strings.Contains(got, want) {
+			t.Errorf("staticContentType(%q) = %q, want contains %q", ext, got, want)
+		}
 	}
 }

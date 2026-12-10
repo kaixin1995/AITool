@@ -5,7 +5,6 @@ package web
 import (
 	"embed"
 	"io/fs"
-	"mime"
 	"net/http"
 	"path"
 	"strings"
@@ -45,7 +44,7 @@ func serveEmbeddedSPA(w http.ResponseWriter, r *http.Request) bool {
 	clean := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
 	if clean != "" && strings.HasPrefix(clean, "assets/") {
 		if data, err := fs.ReadFile(sub, clean); err == nil {
-			if ct := mime.TypeByExtension(path.Ext(clean)); ct != "" {
+			if ct := staticContentType(path.Ext(clean)); ct != "" {
 				w.Header().Set("Content-Type", ct)
 			}
 			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
@@ -54,6 +53,19 @@ func serveEmbeddedSPA(w http.ResponseWriter, r *http.Request) bool {
 			return true
 		}
 		return false
+	}
+	if clean != "" && clean != "." {
+		if fi, err := fs.Stat(sub, clean); err == nil && !fi.IsDir() {
+			if data, rerr := fs.ReadFile(sub, clean); rerr == nil {
+				if ct := staticContentType(path.Ext(clean)); ct != "" {
+					w.Header().Set("Content-Type", ct)
+				}
+				w.Header().Set("Cache-Control", "no-cache")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write(data)
+				return true
+			}
+		}
 	}
 	if data, err := fs.ReadFile(sub, "index.html"); err == nil {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")

@@ -1,8 +1,12 @@
 # AI-Tool 项目全局开发与架构说明文档（新窗口速览指南）
 
-> **文档定位**：本文档专为新开启的开发/AI 协作窗口编写，旨在**阅读这一份文档即可掌握项目全貌并直接动手改代码**。所有文件路径、类名、表结构、端点、配置与工程命令均按当前代码库（`AITool.Web.csproj` 版本 `1.0.1.64`）核实整理。
+> **⚠️ 2026-12 Go v2.0+ 主工程演进说明**：本文档原为 `.NET 8`（`v1.0.1.64`）时期编写的架构索引，原 `.NET` 源码已归档至 `_reference/dotnet/`。当前活跃主工程已切换至 **`go/`（Go 插件化微内核 v2.0+）**，部署与主工程结构请优先阅读 [README.md](../README.md)、[docs/go-deploy-and-rollback.md](go-deploy-and-rollback.md) 与 [docs/go-rewrite-plan.md](go-rewrite-plan.md)。以下业务口径相对下文历史描述已有演进：
+> 1. **前端构建产物目录**：`frontend/vite.config.ts` 输出至 `go/wwwroot`（不再输出到 `src/AITool.Web/wwwroot`），且支持 `-tags embed_frontend` 单文件内嵌。
+> 2. **网关增强范围**：独立 `/gateway-enhancements` 路由与 Codex/Claude 本机文件读写配置已下线；共享搜索/识图与共享 MCP 托管于 `/developer/invocations`（`#search-tools`、`#shared-mcp`）。
+> 3. **认证初始化与排障头策略**：首次未设密实例 `/setup` 直接引导初始化管理密码（免 `BootstrapToken`，并已解除命中历史泄露哈希时的 400/409 死锁）；后台 Trace 与 Dumps 保留排障完整头，Dump 目录权限收紧为 `0700`、文件 `0600`。
+> 4. **Antigravity 防风控与反代域名**：Antigravity 协议桥采用 CLI 防风控指纹（`maxOutputTokens=262144`、采样参数剥离、官方 `systemInstruction` + `<USER_REQUEST>` 包装、顶层固定键序 `project→requestId→model→userAgent→requestType→request`），并支持 `ManagedSource=Google` 托管站点的自定义反代域名。
 >
-> **文档可信度提示**：仓库 `docs/` 目录下另有十余篇专题文档。其中专题细节文档（如 `docs/account-network-isolation.md`、`docs/protocol-bridge.md`、`docs/proxy-pipeline.md`、`docs/gateway-enhancements.md`、`docs/project-handoff.md`、`docs/tools.md`）仍很有参考价值；但早期的总览文档（如 `docs/architecture.md`、`docs/frontend.md`、`docs/testing.md` 中的汇总计数、版本号、Hangfire、17 张表等旧描述）**已滞后于当前代码**。涉及具体逻辑与数量，一律以**源码及本文档**为准，并请在修改前按第 10 / 11 节索引回看对应源码。
+> **文档定位（历史参考）**：下文完整保留了业务域模型、路由/熔断/号池/OAuth 与前端视图等核心概念索引，阅读具体文件实现时请映射到 `go/internal/` 与 `go/plugins/` 对应包。
 
 ---
 

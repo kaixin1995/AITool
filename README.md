@@ -15,7 +15,7 @@ AI Tool 是一个 **AI API 网关 / 反向代理**，用于统一管理和转发
 - 实时流式透传（OpenAI / Anthropic / Responses 三协议原生 SSE 流式转发）
 - 跨协议桥接（OpenAI Chat Completions、Anthropic Messages、OpenAI Responses 三协议**任意两两转换**，流式与非流式都支持；独立 `AITool.Protocol` 项目承载）
 - 并发控制（站点+模型维度限制最大并发，SkipOnFull 跳过 / WaitForSlot 排队两种策略）
-- 网关增强（可选流式保活、扩展首包缓冲、重复输出终止、HTTP/WS token 与金额预算、搜索/识图工具、HTTP MCP 路由、Codex/Claude 本机配置预览与恢复；当前支持范围见 [docs/gateway-enhancements.md](docs/gateway-enhancements.md)）
+- 网关增强（可选流式保活、扩展首包缓冲、重复输出终止、HTTP/WS token 与金额预算、搜索/识图工具、HTTP MCP 路由；当前支持范围见 [docs/gateway-enhancements.md](docs/gateway-enhancements.md)）
 - 访问密钥（统一对外 API Key 认证，支持**绑定允许的路由入口集合**）
 - 模型检测（定时/手动探测模型可用性，Cron 任务 + 增量进度）
 - 健康监控（模型可用率时间线）
@@ -25,9 +25,9 @@ AI Tool 是一个 **AI API 网关 / 反向代理**，用于统一管理和转发
 - 模型价格（**本地 JSON 价格表**（`model-pricing.json`，不入数据库），内置主流模型 USD 单价 seed；模型页可编辑、保存即生效；支持 **DeepSeek 类峰谷分档计价**；匹配自动归一化 namespace/日期/effort 后缀）
 - **查价格**（模型页一键查询：**公开价格源优先**——models.dev 与 LiteLLM 双源拉取、本地匹配（单位统一换算为 USD/百万 tokens、第一方厂商优先、聚合前缀/思考后缀容错）；服务**完全无状态零常驻**（每次现拉现解析，内存优先，代价是每次查询数秒~数十秒）；未收录模型可 **AI 补漏**（分批查询 + 实时进度 + 可停止，单批失败不中断）；另有**一键清理**价格表中不在本地模型库的条目；结果新旧对比、确认后应用，保留峰谷配置）
 - **AI 助手**（设置页选定默认站点/模型，供「查版本 / 查价格 / AI 诊断」全系统共用；`AiAssistantService` 复用代理转发链路，支持 OpenAI/Anthropic/Responses/Gemini 四协议目标；响应提取兼容字符串/数组 content 等形态，思考型模型空正文自动重试）
-- **开发者调试**（进程内环形调用追踪 + 客户端模拟器 + 并发/熔断监控 + **离线协议诊断台**（转换链路可视化/字段级对比/规则试运行/一键保存规则）+ **SQL 迁移执行**（密码确认+事务+试运行+全量审计）+ **请求头模板库**（11 套内置客户端指纹档案 + 动态占位符引擎 + **AI 查最新版**：先抓官方发布源（GitHub Releases / npm / `workbuddy.cn` 与 `workbuddy.ai` 等官网 changelog），**允许灰度版/测试版/预发布版升级**，UA 与独立版本头同步替换；另内置**每日凌晨 03:00 后台静默自动升级**协程，逐个检查并升级，不阻塞主链路）+ **网络代理池**（出口代理方案管理/测速））
+- **开发者调试**（进程内环形调用追踪 + 诊断抓包与样本 + 客户端模拟器 + 并发/熔断监控 + **协议诊断台（双模式：离线协议转换诊断——链路可视化/字段级对比/规则试运行/一键保存规则，以及 AI 实操自愈调试台）** + **SQL 迁移执行**（密码确认+事务+试运行+全量审计）+ **请求头模板库**（11 套内置客户端指纹档案 + 动态占位符引擎 + **AI 查最新版**：先抓官方发布源（GitHub Releases / npm / `workbuddy.cn` 与 `workbuddy.ai` 等官网 changelog），**允许灰度版/测试版/预发布版升级**，UA 与独立版本头同步替换；另内置**每日凌晨 03:00 后台静默自动升级**协程，逐个检查并升级，不阻塞主链路）+ **网络代理池**（出口代理方案管理/测速））
 - **客户端特征模拟与 OAuth 默认绑定**（`ClientEmulationEngine`：请求头模板库命名档案 + `guid/nanoid/timestamp/model` 动态占位符；站点/模型库/映射三层配置，模板底层注入、显式配置覆盖；OAuth 拉取模型默认自动绑定各自请求头模板——Codex → `CodexCli`（Codex Desktop）、Google/Antigravity → `Antigravity`（Google Antigravity CLI）、Kimi → `Kimi`、Claude → `ClaudeCodeDesktop`、WorkBuddy 国内版 → `WorkBuddy`、WorkBuddy AI 国际版 → `WorkBuddyGlobal`、ZCode → `ZCode`，模板升级后全账号自动生效）
-- **后台安全认证**（JWT Bearer 认证 + IP 登录防爆破 + **前两次登录免验证码**，连续两次失败后持续开启图形验证码直至登录成功；支持**顶部栏与系统设置双入口在线修改管理密码**）
+- **后台安全认证**（JWT Bearer 认证 + 首次未设密实例 `/setup` 直接引导设密（免 `BootstrapToken`，设密后永久关闭 `/setup`）+ IP 登录防爆破 + **前两次登录免验证码**，连续两次失败后持续开启图形验证码直至登录成功；支持**顶部栏与系统设置双入口在线修改管理密码**）
 - OpenAI Responses API 代理（HTTP、WebSocket、Compact 三种模式）
 - OAuth 账号托管（OAuth/PKCE 登录、设备码登录、token 自动刷新、额度查询与缓存、冷却恢复、通用账号额度巡检、手动重置 credits；支持 Codex、Google（Antigravity）、Kimi、xAI/Grok 以及 Claude / WorkBuddy 国内版与国际版 / ZCode / Copilot / Kiro / MiniMax / Qoder / Trae 等多厂商）
 - **Codex 客户端版本单源化**（版本号唯一来源为请求头模板库 `CodexCli` 档案 User-Agent，转发伪装/拉模型/查额度三路一致）
@@ -70,7 +70,7 @@ README 是全貌入口；`docs/` 下按主题提供**函数级**细节文档：
 | 后端 API | `chi` REST API + JWT Bearer（管理后台，含前两次免验证码策略与在线修改密码）+ AccessKey 自校验（代理端点） |
 | 前端 | Vue 3 + TypeScript + Vite + Naive UI + Tailwind CSS + Pinia + Vue Router + ECharts + Axios |
 | 日志与诊断 | Go `log/slog` + 内存环形调用追踪 + 可选本地回环 `pprof` |
-| 部署 | 同进程托管（前端 `npm run build` 输出到 `go/wwwroot`，并支持 `-tags embed_frontend` 单文件内嵌前端） |
+| 部署 | **Windows 原生桌面单文件 `AI-Tool.exe`（双击直接打开操作界面，关闭最小化到系统托盘）** + **Linux 静态 Web 服务端（amd64/arm64）** + **Docker 多架构 Web 容器**双形态交付；内嵌 `time/tzdata` + `--data-dir` 统一数据目录 |
 | 测试 | Go `go test -race` 单元/集成/契约测试（`go/test/parity`）+ 前端 `vitest` / `vue-tsc` |
 
 > **架构说明**：「Vue 3 SPA + REST API + JWT 认证」前后端分离，同进程部署：前端构建产物输出至 `go/wwwroot`（或通过 `-tags embed_frontend` 打入单二进制），非 `/api`、`/v1`、`/health` 的请求自动回退 `index.html` 交给 Vue Router（history 模式）。
@@ -92,7 +92,8 @@ AI-Tool/
 ├── frontend/                       # Vue 3 + TypeScript 管理后台工程
 ├── deploy/                         # systemd 服务示例等部署模板
 ├── docs/                           # 专题细节文档（见上方导航）
-├── build-go.ps1                    # Go 跨平台零 CGO 一键发布脚本（Windows/Linux amd64/arm64）
+├── Dockerfile / docker-compose.yml # 多阶段多架构容器构建与一键编排（linux/amd64 & arm64）
+├── build-go.ps1 / build-go.sh      # Go 跨平台零 CGO 一键发布脚本（Windows/Linux amd64/arm64）
 └── _reference/dotnet/              # 历史 .NET 8 参考实现（只读归档，不参与当前构建）
 ```
 
@@ -378,19 +379,27 @@ Hangfire 仪表盘 `/hangfire`（未登录重定向登录页）。
 
 ## 快速开始
 
-### 生产构建与部署（Go 零 CGO 静态二进制）
+### 生产构建与部署（Windows 桌面 `.exe` + Linux / Docker Web 双形态）
 
 ```powershell
-# 方式一：一键跨平台构建（自动读取 go/internal/config/version.go 版本号 + UTC 编译时间）
-.\build-go.ps1                    # 构建 windows-amd64 / linux-amd64 / linux-arm64
-.\build-go.ps1 -EmbedFrontend     # 单文件内嵌前端 SPA（-tags embed_frontend）
-
-# 方式二：本地手动构建并运行（默认 http://0.0.0.0:15029）
-cd frontend && npm ci && npm run build && cd ..\go
-go run ./cmd/aitool-server
+# 方式一：Windows 一键跨平台构建（产出 Windows 桌面 GUI 版 AI-Tool.exe + Linux Web 服务端）
+.\build-go.ps1 -EmbedFrontend     # Windows 默认自动内嵌前端（双击 AI-Tool.exe 直接打开桌面窗口，关闭最小化到托盘）
 ```
 
-访问 `http://localhost:15029`，首次访问引导设置管理密码（JWT）；登录后可在顶部栏「修改密码」或「系统设置 → 安全与密码」随时修改密码。详细部署、从 `.NET` 冷迁移与 10 秒回滚步骤见 [docs/go-deploy-and-rollback.md](docs/go-deploy-and-rollback.md)。
+```bash
+# 方式二：Linux / macOS 一键跨平台构建
+./build-go.sh --embed-frontend
+
+# 方式三：Docker Compose 一键构建并启动 Web 服务（./data 单卷持久化，支持 amd64/arm64）
+docker compose up -d --build
+
+# 方式四：本地源码直接运行（Windows 桌面模式默认弹窗；传入 --headless 以纯命令行 Web 模式运行）
+cd frontend && npm ci && npm run build && cd ../go
+go run ./cmd/aitool-server --data-dir ./data
+```
+
+- **Windows 桌面版（`dist/windows-amd64/AI-Tool.exe`）**：单文件免安装、无黑框，双击直接打开原生操作窗口并在本机自动运行网关（默认 `15029` 端口）；点击右上角 `×` 隐藏到右下角系统托盘持续后台提供代理服务，单击/双击托盘图标恢复界面，右键托盘菜单可切换打开主界面、默认浏览器、数据目录或彻底退出；如需托管为 Windows 后台服务，传入 `--headless --data-dir <目录>` 即可。
+- **Linux / Docker Web 版**：部署后在浏览器访问 `http://<服务器IP>:15029`，首次访问引导设置管理密码（JWT）；登录后可在顶部栏「修改密码」或「系统设置 → 安全与密码」随时修改密码。详细部署、从 `.NET` 冷迁移与 10 秒回滚步骤见 [docs/go-deploy-and-rollback.md](docs/go-deploy-and-rollback.md)。
 
 ### 开发模式（前后端分离调试）
 

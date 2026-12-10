@@ -1,6 +1,11 @@
 # 2026-11-21 Antigravity 审计复核与修复
 
 > 2026-11-23 更新：下文当时实施的 loopback 默认监听已撤回，恢复历史默认 `0.0.0.0`，避免旧部署升级后无法从局域网访问。可显式设置 `Server:BindAddress=127.0.0.1` 限制本机访问；其他认证升级注意事项仍需核对。
+>
+> 2026-12 更新（Go v2.0+ 演进同步）：下文为 2026-11 `.NET` 审计基线记录；在后续提交与 Go v2.0+ 主工程中，以下三项策略已作明确调整：
+> 1. **首次 `/setup` 免 `BootstrapToken`（`2561c844`）**：面向未设密码的全新实例，首次 `/setup` 直接提交新密码完成初始化并永久关闭 `/setup`（同时已修复配置命中历史泄露哈希时既无法登录又无法初始化的 400/409 死锁）。
+> 2. **后台排障完整头与 Dump 权限收紧（`f145a1b5`）**：调用追踪与诊断 Dump 为满足线上协议/鉴权排障需求，保留后台管理员可见的完整请求头，并将 Dump 目录权限收紧至 `0700`、文件权限收紧至 `0600`。
+> 3. **Antigravity 防风控 CLI 指纹对齐（`f3668698`）**：为规避上游风控，`go/plugins/protocols/gemini/wrap.go` 已对齐 CLI 封套策略（`maxOutputTokens=262144`、剥离采样参数、注入官方 `systemInstruction` 并用 `<USER_REQUEST>` 包装用户指令、注入 UUID `trajectory_id`、严格保持顶层键序 `project → requestId → model → userAgent → requestType → request`），同时兼容 `ManagedSource=Google` 自定义反代域名，并允许显式选用 `AntigravityDesktop` 不被强覆写为 CLI UA。
 
 审计报告针对 `c4a1c0d` 附近并行编辑中的工作区；本次以已提交的 `68c8269` 为基线重新核查。报告中的行号、严重性判断和“官方永远如此”等推断不是协议规范。
 

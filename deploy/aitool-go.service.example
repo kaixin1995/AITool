@@ -6,8 +6,8 @@
 #        /opt/aitool-go/wwwroot/        (如使用 -tags embed_frontend 构建可省略)
 #        /opt/aitool-go/plugins/        (可选：Tier 2 plugin.toml 声明式扩展目录)
 #        /opt/aitool-go/sql-migrations/ (可选：受控 SQL 迁移脚本目录)
-#   2. 若从原 .NET 版迁移加密凭据与 auth 设置，先执行一次（停止原服务后冷备再导入）：
-#        /opt/aitool-go/aitool-migrate import-secrets --db /opt/aitool-go/aitool.db --keys-dir /opt/aitool/.aitool-secrets --auth /opt/aitool/.aitool-auth.json
+#   2. 若从原 .NET 版迁移加密凭据与 auth 设置，先执行一次（停止原服务后冷备再导入；--master-key 与 --out-key 等价）：
+#        /opt/aitool-go/aitool-migrate import-secrets --db /opt/aitool-go/aitool.db --keys-dir /opt/aitool/.aitool-secrets --auth /opt/aitool/.aitool-auth.json --master-key /opt/aitool-go/.aitool-master.key
 #   3. 复制服务模板并启动：
 #        sudo cp deploy/aitool-go.service.example /etc/systemd/system/aitool-go.service
 #        sudo systemctl daemon-reload && sudo systemctl enable --now aitool-go
@@ -31,9 +31,12 @@ Type=simple
 WorkingDirectory=/opt/aitool-go
 Environment=GOMEMLIMIT=96MiB
 Environment=GOGC=100
-ExecStart=/opt/aitool-go/aitool-server --config /opt/aitool-go/appsettings.json --db /opt/aitool-go/aitool.db --wwwroot /opt/aitool-go/wwwroot
+Environment=AI_TOOL_DATA_DIR=/opt/aitool-go
+# 使用 --data-dir 统一收敛数据库、密钥、价格表、厂商目录、日志与插件；仍完全兼容旧 --config / --db / --wwwroot 参数
+ExecStart=/opt/aitool-go/aitool-server --data-dir /opt/aitool-go
 Restart=on-failure
 RestartSec=3
+# aitool-server 监听 SIGINT/SIGTERM 并以 15 秒超时优雅排空在飞请求与后台插件
 TimeoutStopSec=20
 
 # cgroup 内存护栏

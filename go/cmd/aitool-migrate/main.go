@@ -25,8 +25,12 @@ func main() {
 	}
 	dbPath := flag.String("db", "aitool.db", "SQLite 数据库路径")
 	keyPath := flag.String("key", ".aitool-master.key", "master key 路径")
+	masterKeyAlias := flag.String("master-key", "", "master key 路径（--key 别名）")
 	exportPath := flag.String("export", "", "DataProtection 解密导出包 JSON 路径")
 	flag.CommandLine.Parse(os.Args[2:]) //nolint:errcheck
+	if *masterKeyAlias != "" {
+		*keyPath = *masterKeyAlias
+	}
 
 	ctx := context.Background()
 	switch os.Args[1] {

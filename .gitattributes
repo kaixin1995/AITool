@@ -61,3 +61,9 @@
 #*.PDF   diff=astextplain
 #*.rtf   diff=astextplain
 #*.RTF   diff=astextplain
+
+# Force LF line endings for Unix scripts, Dockerfiles and systemd unit files
+*.sh text eol=lf
+Dockerfile text eol=lf
+*.service text eol=lf
+*.service.example text eol=lf

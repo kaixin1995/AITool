@@ -1,6 +1,6 @@
 # 网关增强
 
-管理入口为「代理配置 → 网关增强」。配置通过 `/api/admin/gateway-enhancements` 读取和保存；凭据使用部署的 Data Protection 密钥保护，保存于 `gateway-enhancements.json`，需与密钥圈一起备份。默认关闭会改变请求行为的开关。
+管理入口位于「调试工具 → 网关搜索与识图 / 共享 MCP」（稳定性与预算配置通过 `/api/admin/gateway-enhancements` 读写；关闭开发者功能开关时「网关搜索与识图」「共享 MCP」页签仍可见）。凭据使用 Go Vault（`.aitool-master.key`）AES-256-GCM 加密保护，需与数据库及主密钥文件一起备份。默认关闭会改变请求行为的开关。
 
 ## 稳定性
 
@@ -17,13 +17,13 @@
 
 - `POST /v1/tools/search`：访问密钥认证，`{query}`，管理端配置支持 SearXNG JSON 的 HTTP 搜索服务；最多返回十条结果。
 - `POST /v1/tools/describe-image`：`{imageUrl,query}`，通过配置的本机识图路由转发，内层代理执行原有授权、出口和 token 入账。支持 HTTPS 图片或图片 data URL。需要真实监听端口。
-- `POST /mcp/aitool`：HTTP MCP 工具路由，支持 initialize、ping、tools/list、tools/call，配置相应服务时提供 `aitool_search`、`aitool_describe_image`。内置工具和远程服务分别配置允许的访问密钥。远程 MCP 名称前缀隔离，每次操作初始化独立上游会话。当前不支持 stdio、resources、prompts、订阅或服务端反向请求。管理配置的目标可指向内网，不接受匿名客户端提供目标地址。
+- `POST /mcp/aitool`：HTTP MCP 工具路由，支持 initialize、ping、tools/list、tools/call，配置相应服务时提供 `aitool_search`、`aitool_describe_image`（未配置搜索或识图服务时调用会返回 JSON-RPC 错误 `-32602`，不会伪装为空结果成功返回）。内置工具和远程服务分别配置允许的访问密钥。远程 MCP 名称前缀隔离，每次操作初始化独立上游会话。当前不支持 stdio、resources、prompts、订阅或服务端反向请求。管理配置的目标可指向内网，不接受匿名客户端提供目标地址。
 - 搜索不是自动注入对话，识图不是透明替换图片；调用方须显式调用工具。搜索和远程 MCP 的供应商费用不作为模型 token 估算。
 
-## 客户端配置
+## 客户端配置（已下线）
 
-Codex、Claude Code 支持本机配置状态、预览、写入、原始文件备份和漂移检查；写入仅允许本机管理连接并校验当前文件哈希。Codex 使用 `AITOOL_API_KEY` 环境变量，不将密钥写入 TOML。Claude 的 env 配置包含访问密钥。服务主机与客户端不是同一台机器时用预览导出；WSL 目前导出后手动写入，不自动枚举或更改发行版。复杂 TOML 多行字符串拒绝自动改写。恢复会恢复整份接入前备份，因此发生外部修改时拒绝恢复。
+原 `.NET` 版本中的 Codex / Claude Code 本机文件读写配置与独立 `/gateway-enhancements` 路由已在 Go v2.0+ 重写中下线，不再暴露服务端本机文件修改接口。客户端接入请直接配置代理地址与访问密钥。
 
 ## 验证
 
-`GatewayEnhancementTests` 覆盖循环正文/工具参数区分、UTC 预算窗口、预算在转发前拒绝及 WebSocket 每轮结算。原有代理集成测试用于验证关闭增强时既有路径保持可用。真实搜索、识图、MCP 及本机文件操作仍须使用实际服务配置验证。
+Go 侧 `go/plugins/gateway/enhancements` 与 `go/test/parity` 覆盖循环检测、UTC 预算窗口、预算转发前拒绝、WebSocket 每轮结算及关闭增强时主链路兼容。真实搜索、识图与远程 MCP 仍须使用实际服务配置验证。

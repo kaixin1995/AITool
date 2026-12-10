@@ -1,8 +1,8 @@
 # 前端工程（frontend/）
 
-> 本文是 [README.md](../README.md) 的前端细节篇。管理后台是 Vue 3 SPA，构建产物输出到 `src/AITool.Web/wwwroot`，与后端同进程同源部署（无 CORS）。
+> 本文是 [README.md](../README.md) 的前端细节篇。管理后台是 Vue 3 SPA，构建产物输出到 `go/wwwroot`（支持 `-tags embed_frontend` 打入单二进制），与后端同进程同源部署（无 CORS）。
 
-「代理配置 → 网关增强」对应 `/gateway-enhancements`，提供稳定性开关、密钥预算、搜索/识图授权、HTTP MCP 服务和本机客户端配置。后端和当前限制见 [gateway-enhancements.md](gateway-enhancements.md)。
+网关增强的「网关搜索与识图（`#search-tools`）」「共享 MCP（`#shared-mcp`）」页签托管于 `/developer/invocations`（关闭 `developerEnabled` 时仍可见）；旧独立 `/gateway-enhancements` 页面与本机客户端文件配置已下线。后端和当前限制见 [gateway-enhancements.md](gateway-enhancements.md)。
 
 ---
 
@@ -16,7 +16,7 @@ scripts：`dev`（Vite 5173）、`build`（`vue-tsc --noEmit` 类型检查 + 构
 - dev proxy：`/api`、`/v1`、`/health` 三前缀转发到 `VITE_API_TARGET`（默认 `http://127.0.0.1:15029`），`changeOrigin: true`
 - `base: '/'`（多级路由下绝对资产路径，防白屏）
 - `define` 注入 `__APP_VERSION__`
-- build：`outDir: '../src/AITool.Web/wwwroot'`、`emptyOutDir: true`、无 sourcemap
+- build：`outDir: '../go/wwwroot'`、`emptyOutDir: true`、无 sourcemap
 
 ## 2. src 结构
 
@@ -37,7 +37,7 @@ src/
 
 ## 3. 路由与导航
 
-路由懒加载，`createWebHistory('./')`。守卫逻辑：公开页放行 → 拉取 auth status → 未设密码强制 `/login`（setup 模式）→ 未登录跳登录（returnUrl）→ 功能开关（`requiresOAuth`/`requiresDeveloper` 不满足重定向 dashboard）。
+路由懒加载，`createWebHistory(import.meta.env.BASE_URL)`。守卫逻辑：公开页放行 → 拉取 auth status → 未设密码强制 `/login`（setup 模式）→ 未登录跳登录（returnUrl）→ 功能开关（`requiresOAuth`/`requiresDeveloper` 不满足重定向 dashboard）。
 
 **侧边栏分区**（`MainLayout.vue` navGroups，按 features 动态过滤）：
 
@@ -68,8 +68,8 @@ src/
 | **AccessKeysView** | 列表/新建（路由入口多选，加载失败禁用创建防误配「允许全部」）/明文一次性展示与按需复制/启停/删除/编辑路由权限 |
 | **DetectionView** | 检测矩阵 + 单点探测/按模型/全量（taskId 轮询退避重试 `shouldRetryDetectionProgress`） |
 | **DetectionTasksView** | 任务创建（Cron 默认 `*/30 * * * *`、「全部模型」归一 null）/启停/立即执行/删除/执行历史 |
-| **ModelHealthManagementView** | 两页签：「模型健康」监控表（成功率色阶 + 每站点展开时间线条）；「路由回退」回退事件表（样本近 5000 条说明、源站点→目标站点、原因筛选、5s 自动刷新） |
-| **DeveloperInvocationsView**（requiresDeveloper） | **六个页签**，详见 [debug-tools.md](debug-tools.md)：调用调试 / 客户端模拟 / 当前模型并发数检测 / 熔断监控 / 协议诊断 / SQL 迁移（hash 深链 `#developerInvocationsPane` 等） |
+| **ModelHealthManagementView** | 四个页签：「模型健康」监控表（成功率色阶 + 每站点展开时间线条）、「路由回退」回退事件表（样本近 5000 条说明、源站点→目标站点、原因筛选、5s 自动刷新），以及仅在开启 `developerEnabled` 且后端启用 `invocations` 能力时可见的「熔断监控」与「实时并发」（关闭开发者功能时自动回退至 `#health`） |
+| **DeveloperInvocationsView** | **九个页签**，详见 [debug-tools.md](debug-tools.md)：调用调试 / 诊断抓包与样本 / 客户端模拟 / 协议诊断（含「AI 实操自愈调试台」与「离线协议转换诊断」双工作台）/ 请求头模板库 / 网络代理池 / SQL 迁移（以上七项受 `developerEnabled` 控制）+ 网关搜索与识图（`#search-tools`）/ 共享 MCP（`#shared-mcp`，后两项不受开发者开关限制） |
 | **UsageLogsView**（944 行） | 可折叠筛选（时间/站点/密钥/**来源**/状态/模型模糊 300ms 防抖）+ 4 汇总卡；表格：来源（SourceIcon：claude-code/codex/open-code/deepseek-harness 内联 SVG、zcode PNG，未知文字）、**模型列 `路由入口名 -> 对外模型`**（chat 来源只显示对外模型）、状态（成功/失败/回退后成功/流中断）、用时/首字/流 chip、输入/缓存/输出/总 token、「查看链路」抽屉（RequestId 全部尝试）；**5s 增量刷新**（按 id+JSON 签名 diff 只替换变化行）；自制分页条。来源选项统一在 `views/usageSource.ts`（含 DeepSeek Harness） |
 | **SystemSettingsView** | 分组卡：检测/代理（含并发策略与排队超时）/日志/开发者功能/账号额度巡检；数字项 Tooltip + 保存前整数校验（`systemSettingsState.ts`）；危险操作：按来源/时间清空日志 |
 | **LoginView** | 单密码登录/首次设置双模式（isSetupMode），returnUrl 回跳 |
@@ -105,7 +105,7 @@ src/
 cd frontend
 npm install
 npm run dev        # http://localhost:5173，/api /v1 /health 代理到 15029
-npm run build      # vue-tsc 类型检查 + vite build → src/AITool.Web/wwwroot
+npm run build      # vue-tsc 类型检查 + vite build → go/wwwroot
 npm run test       # vitest
 npm run type-check # 仅类型检查
 ```

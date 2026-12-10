@@ -5,6 +5,8 @@ import (
 	"compress/gzip"
 	"context"
 	"io"
+	"mime"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -168,21 +170,39 @@ func (s *Server) serveStaticOrSPA(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if s.WWWRoot != "" {
+	if DiskWWWRootExists(s.WWWRoot) {
 		// /assets/* 强缓存 1 年 immutable（对齐 .NET UseStaticFiles 策略）。
 		if strings.HasPrefix(r.URL.Path, "/assets/") {
 			p := filepath.Join(s.WWWRoot, filepath.Clean("/"+r.URL.Path))
 			if fi, err := os.Stat(p); err == nil && !fi.IsDir() {
+				if ct := staticContentType(filepath.Ext(p)); ct != "" {
+					w.Header().Set("Content-Type", ct)
+				}
 				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 				http.ServeFile(w, r, p)
+				return
+			}
+			if serveEmbeddedSPA(w, r) {
 				return
 			}
 			http.NotFound(w, r)
 			return
 		}
 
-		// 其他 GET → index.html（SPA history fallback，no-cache）。
+		// 根目录静态文件（如 favicon.ico / robots.txt）存在时直接返回，否则回落 index.html（SPA history fallback）。
 		if r.Method == http.MethodGet || r.Method == http.MethodHead {
+			cleanPath := filepath.Clean("/" + r.URL.Path)
+			if cleanPath != "/" && cleanPath != string(filepath.Separator) {
+				p := filepath.Join(s.WWWRoot, cleanPath)
+				if fi, err := os.Stat(p); err == nil && !fi.IsDir() {
+					if ct := staticContentType(filepath.Ext(p)); ct != "" {
+						w.Header().Set("Content-Type", ct)
+					}
+					w.Header().Set("Cache-Control", "no-cache")
+					http.ServeFile(w, r, p)
+					return
+				}
+			}
 			p := filepath.Join(s.WWWRoot, "index.html")
 			if data, err := os.ReadFile(p); err == nil {
 				w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -200,40 +220,80 @@ func (s *Server) serveStaticOrSPA(w http.ResponseWriter, r *http.Request) {
 	http.NotFound(w, r)
 }
 
-// 静态目录存在性检查（启动日志用）。
-func WWWRootExists(dir string) bool {
-	if hasEmbeddedFrontend() {
-		return true
+// staticContentType 返回前端常见静态资源的确定性 MIME 类型，避免部分 Windows 注册表污染导致 ES Module (.js) 被判为 text/plain。
+func staticContentType(ext string) string {
+	switch strings.ToLower(strings.TrimSpace(ext)) {
+	case ".js", ".mjs":
+		return "text/javascript; charset=utf-8"
+	case ".css":
+		return "text/css; charset=utf-8"
+	case ".html", ".htm":
+		return "text/html; charset=utf-8"
+	case ".json", ".map":
+		return "application/json; charset=utf-8"
+	case ".svg":
+		return "image/svg+xml"
+	case ".png":
+		return "image/png"
+	case ".ico":
+		return "image/x-icon"
+	case ".woff2":
+		return "font/woff2"
+	case ".woff":
+		return "font/woff"
+	case ".ttf":
+		return "font/ttf"
+	case ".wasm":
+		return "application/wasm"
+	default:
+		return mime.TypeByExtension(ext)
 	}
-	if dir == "" {
+}
+
+// DiskWWWRootExists 仅检查外置磁盘目录下是否存在有效的 index.html。
+func DiskWWWRootExists(dir string) bool {
+	if strings.TrimSpace(dir) == "" {
 		return false
 	}
 	fi, err := os.Stat(filepath.Join(dir, "index.html"))
 	return err == nil && !fi.IsDir()
 }
 
-// ListenAndServe 带优雅停机的服务入口。
-func (s *Server) ListenAndServe(baseCtx context.Context, addr string) error {
+// WWWRootExists 检查是否存在可用前端（外置磁盘目录或内嵌 embed_frontend）。
+func WWWRootExists(dir string) bool {
+	return DiskWWWRootExists(dir) || hasEmbeddedFrontend()
+}
+
+// Serve 在已绑定的监听器上运行 HTTP 服务并支持优雅停机。
+func (s *Server) Serve(baseCtx context.Context, ln net.Listener) error {
 	srv := &http.Server{
-		Addr:              addr,
 		Handler:           s.Handler(),
 		ReadHeaderTimeout: 20 * time.Second,
 	}
 	errCh := make(chan error, 1)
 	go func() {
-		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
 			errCh <- err
 			return
 		}
 		errCh <- nil
 	}()
-	ctx, cancel := context.WithTimeout(baseCtx, shutdownWait)
-	defer cancel()
 	select {
 	case err := <-errCh:
 		return err
 	case <-baseCtx.Done():
-		_ = srv.Shutdown(ctx)
+		shutCtx, cancel := context.WithTimeout(context.Background(), shutdownWait)
+		defer cancel()
+		_ = srv.Shutdown(shutCtx)
 		return nil
 	}
+}
+
+// ListenAndServe 带优雅停机的服务入口。
+func (s *Server) ListenAndServe(baseCtx context.Context, addr string) error {
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return err
+	}
+	return s.Serve(baseCtx, ln)
 }

@@ -1,0 +1,41 @@
+.git
+.gitignore
+.worktrees
+.claude
+.artifacts
+.zcode
+
+# 历史 .NET 参考源码与本地外部参考项目（不参与 Go + Vue 容器构建）
+_reference
+reference-projects
+src
+tests
+tools
+rust
+docs
+dist
+publish
+logs
+Logs
+
+# 前端本地缓存与构建产物（容器内由 Stage 1 干净重建）
+frontend/node_modules
+frontend/dist
+frontend/.vite
+
+# Go 本地构建产物（容器内由 Stage 2 干净重建）
+go/bin
+go/wwwroot
+go/internal/web/embedded_wwwroot/*
+!/go/internal/web/embedded_wwwroot/.gitkeep
+
+# 运行时数据库与敏感凭据文件（严禁打入镜像层）
+**/*.db
+**/*.db-wal
+**/*.db-shm
+**/.aitool-auth.json
+**/.aitool-auth.json.*
+**/.aitool-master.key
+**/.aitool-secrets
+**/gateway-enhancements.json
+**/gateway-enhancements.json.tmp

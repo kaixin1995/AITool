@@ -26,7 +26,7 @@ ProxyProtocolBridge（Gemini 桥）──► daily-cloudcode-pa v1internal 端�
 | | Antigravity |
 |---|---|
 | 上游端点 | `https://daily-cloudcode-pa.googleapis.com` |
-| 客户端身份 | OAuth 管理链路统一使用 **Antigravity Desktop language_server**（UA `antigravity/hub/2.34.0 (aidev_client; os_type=windows; arch=amd64; cl=1026637980)`，可通过 Header Profiles 的 `AntigravityDesktop` 档案编辑）；原 `Antigravity` CLI 档案仍保留，仅供 CLI 路由手动选择 |
+| 客户端身份 | OAuth 托管站点与模型拉取默认使用 **Google Antigravity CLI**（`Antigravity` 档案）；同时也保留 **Antigravity Desktop**（`AntigravityDesktop` 档案）供在路由/模型/站点中显式手动选择（显式选中 `AntigravityDesktop` 时不会被强覆写为 CLI UA） |
 | OAuth scope | cloud-platform + userinfo + cclog + experimentsandconfigs（5 个） |
 | project 来源 | loadCodeAssist → cloudaicompanionProject（含 onboardUser 轮询回退） |
 | 模型清单 | 动态 `v1internal:fetchAvailableModels`（含 claude-sonnet-4-6-thinking 与 gemini 分层别名补齐） |
@@ -46,8 +46,8 @@ ProxyProtocolBridge（Gemini 桥）──► daily-cloudcode-pa v1internal 端�
 ## 协议桥（AITool.Protocol）
 
 - **请求**：`ProxyProtocolBridge.Gemini.cs`。Anthropic / OpenAI 客户端直转 Gemini 内层 GenerateContent；Responses 客户端先经既有 Responses→Anthropic 直转桥再转 Gemini。产出 `{model, project, request}` 封套（`WrapGeminiUpstreamBody`），project 取自路由目标的 `GoogleProjectId`（由 `ProxyRequestMetadataCache` 从 GoogleAccounts 注入）。
-- **规范化**（`NormalizeGeminiInner`，对齐 gcli2api gemini_fix/antigravity_fix）：safetySettings 全类 BLOCK_NONE（flash-lite 用 5 类精简表）、保留显式 topK / maxOutputTokens（缺失上限时默认 64000）、thinkingConfig 归一（gemini-3/4 用 thinkingLevel，2.5 用 thinkingBudget）、part 清理（空 part 剔除 / text 非 string 转字符串 / 尾部空白）。
-- **Antigravity CLI 封套**（`ApplyAntigravityCliWrap`）：注入 sessionId（首条用户文本 SHA256 前缀）与 labels、toolConfig 默认 VALIDATED、requestId（`agent/{uuid}/{ms}/{trajectory}/1`）、剥离 safetySettings/stopSequences/presencePenalty/frequencyPenalty（CLI 不发送）、opus/sonnet 系列剥离末尾 model 消息（不支持预填充）。
+- **规范化**（`NormalizeGeminiInner`，位于 `go/plugins/protocols/gemini/`）：safetySettings 全类 BLOCK_NONE（flash-lite 用 5 类精简表）、thinkingConfig 归一（gemini-3/4 用 thinkingLevel，2.5 用 thinkingBudget）、part 清理（空 part 剔除 / text 非 string 转字符串，保留纯空白有效增量分片）。
+- **Antigravity CLI 防风控封套**（`go/plugins/protocols/gemini/wrap.go`）：为规避上游风控，统一写入 `maxOutputTokens=262144` 并剥离采样参数（`temperature`/`topP`/`topK` 等），替换为官方 `systemInstruction` 并将原系统指令与用户输入按 `<USER_REQUEST>` 包装，注入 `sessionId`、UUID `trajectory_id`、`labels`、toolConfig 默认 `VALIDATED` 与 `requestId`（`agent/{uuid}/{ms}/{trajectory}/1`），剥离 safetySettings/stopSequences/presencePenalty/frequencyPenalty 及 opus/sonnet 末尾 model 预填充消息；经过兼容规则与会话隔离改写后仍严格维持顶层 JSON 键序 `project → requestId → model → userAgent → requestType → request`。同时支持 `ManagedSource=Google` 的自定义反代域名站点（不再仅依赖硬编码 `daily-cloudcode-pa` 域名触发封套与探活）。
 - **thoughtSignature**：请求侧 functionCall 部件带官方跳过校验占位符 `skip_thought_signature_validator`（中转/换号后真实签名不可信）；响应侧过滤该占位符产生的 `...` 文本部件。
 - **响应**：`ProxyProtocolBridge.GeminiResponse.cs`。Gemini → Anthropic（非流式 + SSE 状态机，thinking/text/tool_use 块与签名切块）、Gemini → OpenAI（非流式 + 流式 chunk）、Responses 客户端经 Anthropic 桥链转。usage 口径：input = promptTokenCount − cachedContentTokenCount（新输入）、cached = cachedContentTokenCount、output = candidatesTokenCount + thoughtsTokenCount（思考 token 计费）；流式块若只携带部分 usage 字段，会沿用前一块已知分量。
 - **思考等级强覆盖（受保护功能）**：`ApplyGeminiThinkingEffort` 在 Gemini 目标以 thinkingConfig 表达（low→1024 / medium→8192 / high→16000 / xhigh·max→24576·32768；gemini-3 转 thinkingLevel），覆盖客户端 thinking/reasoning_effort 原值。
@@ -55,7 +55,7 @@ ProxyProtocolBridge（Gemini 桥）──► daily-cloudcode-pa v1internal 端�
 ## Web 层接入点
 
 - **TargetPath**：Gemini 上游不走 `SiteEndpointPathResolver`，由控制器按流式选择 `/v1internal:streamGenerateContent?alt=sse` 或 `/v1internal:generateContent`（`ResolveGeminiTargetPath`）。鉴权为 Bearer（`ProxyForwardService.BuildRequestMessage` 的非 Anthropic 分支）。
-- **请求头**：OAuth Antigravity 账号统一读取 `AntigravityDesktop` Header Profile，模型拉取/额度/账号状态/聊天与实际模型代理均使用 `antigravity/hub` 身份；存量路由即使遗留 CLI 映射也由托管账号身份兜底强制 Desktop，401 重试按实时档案重新生成头。常规 CLI 路由继续使用独立 `Antigravity` 预设。档案不可覆盖 OAuth Authorization 或 `Host` / Content-Length / Transfer-Encoding 等传输字段；只通告 gzip 编码并仅解压 Google gzip 响应；清空或删除 Accept-Encoding 后不再主动通告压缩。
+- **请求头**：OAuth Antigravity 托管站点与模型拉取默认使用 `Antigravity` CLI Header Profile；若用户在站点/模型/映射中显式选择 `AntigravityDesktop`，则会保留 `AntigravityDesktop` 身份而不被强覆写为 CLI UA；401 重试按实时档案重新生成头。档案不可覆盖 OAuth Authorization 或 `Host` / Content-Length / Transfer-Encoding 等传输字段；只通告 gzip 编码并仅解压 Google gzip 响应；清空或删除 Accept-Encoding 后不再主动通告压缩。
 - **流式桥**：`OpenAiProxyController.GeminiStreaming.cs`（Gemini→OpenAI、Gemini→Responses、Gemini→Responses-WebSocket）与 `AnthropicProxyController.ForwardGeminiStreamAsAnthropicAsync`。Gemini 流无 [DONE]/message_stop 标记：candidates[0].finishReason 出现即视为正常完成（`ProxyForwardService` 流式解析与各桥的状态机均按此判定）。
 - **401 实时刷新**：`GoogleCredentialRefreshService`（同 Codex 模式，`CreateCredentialRefreshCallback` 按 ManagedSource 分派）。
 - **后台刷新**：`GoogleTokenRefreshService` 覆盖全部 Google 账号（access_token 约 1 小时有效：扫描 5 分钟 / 提前 10 分钟 / 同账号最小间隔 5 分钟 / invalid_grant 退避 30 分钟；历史 GeminiCli 行同样按 Antigravity 凭据刷新，失败即进入退避）。
@@ -100,7 +100,7 @@ ProxyProtocolBridge（Gemini 桥）──► daily-cloudcode-pa v1internal 端�
 ## 与 gcli2api 的取舍
 
 - 不移植：假流式/抗截断模型名前缀（`假流式/`、`流式抗截断/`）、多凭证轮换重试（AITool 用路由多站点 + 熔断 + fallback 表达）、`stream2nostream` 配置、`enabledCreditTypes`（默认关闭）、MongoDB/PostgreSQL 存储、GeminiCLI 接入方式（上游演进后已随 gcli2api 一并移除）。
-- 保留核心语义：CLI 封套字段、thoughtSignature 跳过校验占位符、安全设置全开、保留显式 maxOutputTokens/topK、usage 三段口径、额度两桶聚合。
+- 保留核心语义：Antigravity 防风控 CLI 封套（含固定顶层键序、官方 `systemInstruction` + `<USER_REQUEST>` 包装、`maxOutputTokens=262144` 与采样参数剥离）、`ManagedSource=Google` 反代域名兼容、thoughtSignature 跳过校验占位符、usage 三段口径、额度两桶聚合。
 
 ## 审计修复
 

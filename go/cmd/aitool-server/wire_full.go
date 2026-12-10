@@ -56,6 +56,7 @@ type gatewayExtras struct {
 	invalidator        *oauthcore.InvalidationService
 	cacheAdapter       *proxywiring.CacheInvalidatorAdapter
 	usageTracker       *inspection.SiteUsageTracker
+	telemetry          *coreproxy.UsageLogWriter
 	devicePlugin       *devicehost.Plugin
 	poolsPlugin        *pools.Plugin
 	siteQuotaPlugin    *sitequota.Plugin
@@ -83,6 +84,7 @@ func (w *gatewayWiring) initFullExtras(ctx context.Context, telemetry *coreproxy
 	}
 	w.cacheAdapter = &proxywiring.CacheInvalidatorAdapter{Cache: w.metaCache}
 	w.usageTracker = inspection.NewSiteUsageTracker()
+	w.telemetry = telemetry
 	if telemetry != nil {
 		telemetry.SetSiteUsageHook(w.usageTracker.Record)
 	}
@@ -129,6 +131,7 @@ func (w *gatewayWiring) initFullExtras(ctx context.Context, telemetry *coreproxy
 }
 
 func (w *gatewayWiring) attachTelemetry(t *coreproxy.UsageLogWriter) {
+	w.telemetry = t
 	if t != nil && w.usageTracker != nil {
 		t.SetSiteUsageHook(w.usageTracker.Record)
 	}
@@ -138,6 +141,11 @@ func (w *gatewayWiring) wireCodexDeps(d codex.PluginDeps) codex.PluginDeps {
 	d.Operations = w.egressPlugin.Store()
 	d.Network = w.egressPlugin.Factory()
 	d.Versions = &codex.ClientVersionResolver{Profiles: w.headerCatalog}
+	d.EnsureClientFresh = func(ctx context.Context) {
+		if w.headersPlugin != nil {
+			w.headersPlugin.EnsureProfileFresh(ctx, headerprofile.KeyCodexCli)
+		}
+	}
 	d.StateWriter = w.stateWriter
 	d.Inspection = &w.inspectionHandler
 	return d
@@ -187,6 +195,9 @@ func (w *gatewayWiring) wireAdminDeps(d admincore.Deps) admincore.Deps {
 		d.SiteQuota = w.siteQuotaPlugin.Service()
 	}
 	d.ExtraVendorResolver = proxywiring.VendorExtraResolver(func() *declarative.Engine { return w.declarativeEngine })
+	if d.Logger == nil {
+		d.Logger = w.logger
+	}
 	return d
 }
 
@@ -393,14 +404,25 @@ func (w *gatewayWiring) registerPhase9Plugins(
 	})
 	w.dumpsPlugin = dumps.NewPlugin(dumps.Deps{LogsDir: logsDir, Metadata: w.metaCache, Logger: w.logger})
 	w.diagnosticsPlugin = diagnostics.NewPlugin(diagnostics.Deps{
-		Reader: w.backend.Reader(), Metadata: w.metaCache, Converters: w.converters(),
-		Executor: &proxywiring.DiagnosticsExecutorAdapter{Inbound: inPlugin},
+		Reader:               w.backend.Reader(),
+		Writer:               w.backend.Writer(),
+		Metadata:             w.metaCache,
+		Bus:                  k.Events(),
+		UpdateCircuitOptions: w.circuits.UpdateOptions,
+		Dumps:                w.dumpsPlugin.Service(),
+		SnapshotsPath:        filepath.Join(logsDir, "ai-config-snapshots.json"),
+		Converters:           w.converters(),
+		Executor:             &proxywiring.DiagnosticsExecutorAdapter{Inbound: inPlugin},
 	})
 	w.headersPlugin = headers.NewPlugin(headers.Deps{
 		Catalog: w.headerCatalog, Metadata: w.metaCache, ReleaseFeed: headers.NewReleaseFeedService(nil),
-		AiComplete:     proxywiring.NewHeadersAiCompleter(w.metaCache, inPlugin),
-		ResolveHeaders: proxywiring.NewHeadersResolver(w.declarativeEngine),
-		Logger:         w.logger,
+		AiComplete: proxywiring.NewHeadersAiCompleterWithOptions(w.metaCache, inPlugin, proxywiring.AiCompleterOptions{
+			RecordLog: proxywiring.NewUsageRecorder(w.telemetry),
+			Logger:    w.logger,
+		}),
+		ResolveHeaders:   proxywiring.NewHeadersResolver(w.declarativeEngine),
+		Logger:           w.logger,
+		OperationLogPath: filepath.Join(logsDir, "header-version-check-logs.json"),
 	})
 	w.sqlMigPlugin = sqlmigrations.NewPlugin(sqlmigrations.Deps{
 		ScriptsDir: sqlDir, Reader: w.backend.Reader(), Writer: w.backend.Writer(), Metadata: w.metaCache,
@@ -467,10 +489,14 @@ func setupFullOrMinimalStack(
 		return nil
 	}
 	inPlugin := inbound.New(inDeps)
-	aiCompleter := proxywiring.NewHeadersAiCompleter(metaCache, inPlugin)
+	aiCompleter := proxywiring.NewHeadersAiCompleterWithOptions(metaCache, inPlugin, proxywiring.AiCompleterOptions{
+		RecordLog: proxywiring.NewUsageRecorder(telemetry),
+		Logger:    logger,
+	})
 
 	adminCore := admincore.New(gw.wireAdminDeps(admincore.Deps{
-		Reader: backend.Reader(), Writer: backend.Writer(), Cache: metaCache,
+		Reader: backend.Reader(), Writer: backend.Writer(), Cache: metaCache, Bus: k.Events(),
+		UpdateCircuitOptions: circuits.UpdateOptions,
 		Pricing: pricingSvc, PriceSource: pricing.NewSourceService(nil), AiComplete: aiCompleter, VendorCatalog: vendorSvc,
 		OnOAuthFeatureToggle: func(enabled bool) {
 			tctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -485,6 +511,20 @@ func setupFullOrMinimalStack(
 			logger.Info("开关同步: OAuth 总开关", "enabled", enabled)
 		},
 	}))
+
+	if gw.poolsPlugin != nil {
+		gw.poolsPlugin.SetVendorResolver(makePoolVendorResolver(vendorSvc))
+		gw.poolsPlugin.SetBootstrapper(&hostPoolModelBootstrapper{
+			reader:    backend.Reader(),
+			codexP:    codexPlugin,
+			googleP:   googlePlugin,
+			kimiP:     kimiPlugin,
+			xaiP:      xaiPlugin,
+			deviceP:   gw.devicePlugin,
+			adminCore: adminCore,
+			logger:    logger,
+		})
+	}
 
 	for _, p := range []pluginsdk.Plugin{inPlugin, adminCore, codexPlugin, googlePlugin, kimiPlugin, xaiPlugin} {
 		if err := k.Register(p); err != nil {

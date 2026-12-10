@@ -433,14 +433,17 @@ function pathMatches(dotnetPath, goPaths) {
   return goPaths.some((g) => norm(g) === n);
 }
 
-const dotnet = parseDotnet();
 const update = process.argv.includes('--update-baseline');
+let baseline;
 if (update) {
+  const dotnet = parseDotnet();
   fs.mkdirSync(path.dirname(BASELINE), { recursive: true });
   fs.writeFileSync(BASELINE, JSON.stringify(dotnet, null, 2));
   console.log(`基线已更新：${dotnet.length} 个端点 → ${path.relative(ROOT, BASELINE)}`);
+  baseline = dotnet;
+} else {
+  baseline = JSON.parse(fs.readFileSync(BASELINE, 'utf8'));
 }
-const baseline = update ? dotnet : JSON.parse(fs.readFileSync(BASELINE, 'utf8'));
 const goRoutes = parseGo();
 
 const missing = baseline.filter((e) => !pathMatches(e.path, goRoutes.filter((g) => g.verb === e.verb).map((g) => g.path)));

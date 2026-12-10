@@ -1,9 +1,12 @@
-# 调试工具（/developer/invocations 六页签）
+# 调试工具（/developer/invocations 九页签）
 
 Claude Code Desktop 请求头方案以实际抓取的客户端头为初始值。版本查询分别读取 Claude Code 官方更新日志、npm 和第三方 Desktop 发布目录，展示来源并由用户选择应用；Desktop 来源的平台可能与本机不同，SDK、Node、Stainless 与 beta 不能由版本号自动推断。Claude 订阅账号新导入模型默认使用该方案；旧账号首次升级时迁移未配置方案的映射。公开模型目录只使用模板的 User-Agent，不发送账号凭据。上游 Claude 订阅转发保留 Bearer 鉴权并补充 OAuth beta。
 
-> 本文是 [README.md](../README.md) 的调试工具细节篇。入口：管理后台「监控运维 → 调试工具」（`/developer/invocations`，需系统设置开启 `DeveloperFeaturesEnabled`，路由守卫与后端 API 双重 gating——后端 `DeveloperInvocationsApiController` / `SqlMigrationsApiController` 在开关关闭时返回 404）。
-> 页签支持 hash 深链：`#developerInvocationsPane`、`#developerSimulatorPane`、`#developerConcurrencyPane`、`#developerCircuitBreakerPane`、`#developerProtocolDiagnosticsPane`、`#developerSqlMigrationsPane`。
+> 本文是 [README.md](../README.md) 的调试工具细节篇。入口：管理后台「监控运维 → 调试工具」（`/developer/invocations`）。
+> - 前七个开发者页签需开启 `DeveloperFeaturesEnabled`（前后端双重门控，关闭时对应 API 返回 404）：调用调试（`#developerInvocationsPane`）、诊断抓包与样本（`#developerDiagnosticDumpsPane`）、客户端模拟（`#developerSimulatorPane`）、协议诊断（`#developerProtocolDiagnosticsPane`）、请求头模板库（`#developerHeaderPresetsPane`）、网络代理池（`#developerProxyProfilesPane`）、SQL 迁移（`#developerSqlMigrationsPane`）。
+> - 末尾两个共享网关增强页签不受 `DeveloperFeaturesEnabled` 开关限制：网关搜索与识图（`#search-tools`）、共享 MCP（`#shared-mcp`）。
+> - 原「当前模型并发数检测」「熔断监控」已迁入「模型健康」（`/model-health` 的 `#concurrency` / `#circuit-breaker`），同样受 `DeveloperFeaturesEnabled` 与后端能力双重门控。
+> - **排障完整头与文件权限说明**：调用追踪（Trace）与失败诊断抓包（Dumps）面向后台管理员排障，保留完整请求头以便定位协议与鉴权问题；Dump 落盘目录权限已收紧为 `0700`、单个 Dump 文件权限为 `0600`。
 
 ---
 
@@ -31,27 +34,19 @@ Claude Code Desktop 请求头方案以实际抓取的客户端头为初始值。
 
 `GET .../circuit-breaker` → `RouteCircuitStateStore.GetAllCircuitStates()`（5s 轮询、页面可见才刷）。每行：**路由入口 entryName + 上游模型 tag + 站点名**（熔断键为站点+站点Key+模型维度，合成 Guid 兜底反查归属）；状态 tag：已熔断（error，含剩余时间）/ 失败累计（warning）+ 失败次数。操作：单条解除（`POST /{circuitKey}/reset`）、全部解除（`/reset-all`，Popconfirm 确认）。
 
-## 5. 协议诊断（protocol-diagnostics，ProtocolDiagnosticsTab.vue，614 行）
+## 5. 协议诊断（protocol-diagnostics，ProtocolDiagnosticsTab.vue）
 
-**定位**：任意协议组合离线转换测试——不调上游、不用密钥、不写调用记录（`POST /api/admin/developer/invocations/protocol-diagnostics`，`DeveloperInvocationsApiController.cs:76`）。
+**定位**：双工作台协议诊断，支持一键切换：
+1. **🤖 AI 实操自愈调试台**：结合故障现场（失败状态码/错误正文/转换后请求体）运行单轮 AI 诊断或多轮自动试探自愈，可自动提出并验证兼容规则补丁。
+2. **🧪 离线协议转换诊断**：纯内存调用任意协议组合转换（`POST /api/admin/developer/invocations/protocol-diagnostics`）——不调上游、不用密钥、不写调用记录，支持请求转换（客户端→上游）与响应转换（上游→客户端）、流式/非流式、兼容规则集试运行、转换链路与事件/字段映射、缺失字段提示、JSON Diff 与 cURL 导出。
 
-**表单**：方向（请求转换 客户端→上游 / 响应转换 上游→客户端）、源/目标协议（OpenAI Chat / Anthropic Messages / OpenAI Responses 任意组合）、流式片段 checkbox、模型名；Anthropic→Responses 请求方向显示 eventName 输入；响应方向三个 token 输入（input/cached/output，用于 usage 还原）；payload textarea（JSON 或 SSE 片段）。
+**离线模式表单与结果**：
+- **表单**：方向（请求转换 / 响应转换）、源/目标协议（OpenAI Chat / Anthropic Messages / OpenAI Responses / Gemini）、流式片段 checkbox、模型名；请求方向支持加载兼容规则集试运行，响应方向支持填写 `input/cached/output` token 校验 usage 还原；payload textarea（JSON 或 SSE 片段）。
+- **结果展示**：转换成功/失败元信息、conversionPath、事件数、完成标志、失败原因、**转换链路可视化（chain）**、**流式事件矩阵（eventMappings）**、缺失字段提醒（missingFields）、**字段级对比（fieldMappings）**、**转换前后 JSON diff（`JsonDiffView`）**、转换后输出（`JsonTreeView`）与**一键复制 cURL / 保存为兼容规则**。
 
-**规则试运行**：请求方向可选一个已启用的兼容规则集（`listProfiles→getProfile→parseCompatibilityRules`），`Rules` 随请求发送，转换按真实链路语义执行（scope 按透传/兼容路径筛选）；结果区显示「已应用规则集（N 条规则）」。
-
-**结果展示**：
-- 元信息：转换成功/失败 tag、conversionPath、事件数、是否检测到完成、失败原因
-- **转换链路可视化（chain）**：`chain.mode`（direct 透传 / bridge 兼容转换 tag）+ `stages` 节点流（label/协议/**函数名**/note，bridge 节点橙色高亮，`→` 连接）
-- **流式方向矩阵（eventMappings）**：上游事件 → 客户端事件对应表（含说明列）
-- 缺失字段提醒（missingFields，warning tag）、输入识别摘要（inputSummary 键值 chip）
-- **字段级对比（fieldMappings）**：源字段 → 目标字段 → 说明表格
-- **转换前后 JSON diff**：`JsonDiffView`（`utils/jsonDiff.ts` 递归 diff：+新增/-移除/~修改，默认只显示差异行，上限 800 行防卡死）
-- 转换后内容：`JsonTreeView` 折叠树（单节点子项上限 100）或 pre
-- **一键保存为兼容规则**：弹窗从 missingFields 正则提取字段名生成候选 `default` 规则，可新建规则集（默认名「转换修复 - X→Y」）或追加到已有规则集；规则行可编辑 op（default/strip/rename）、key/value/from/to、scope（bridge/all/passthrough），调 `createProfile`/`updateProfile` 保存
-
-**联动**：`takeProtocolDiagnosticsPrefill`（模块级一次性取用）+ inject 信号，从「调用调试」页签预填并自动执行。
-
-**测试**：`tests/AITool.IntegrationTests/Developer/ProtocolDiagnosticsApiTests.cs`（18 用例：链路阶段、流式矩阵、试运行 scope、非法协议/流框架 400）。
+**联动**：`takeProtocolDiagnosticsPrefill` + `resolveDiagnosticsWorkspaceForPrefill` + inject 信号，从「调用调试」页签预填跳转：
+- 点击「诊断此响应」（`direction === 'response'`）自动切入「🧪 离线协议转换诊断」的响应模式并填充到离线响应框，不会覆盖或污染 AI 实操请求框；
+- 点击含失败状态码或错误正文的请求预填时自动切入「🤖 AI 实操自愈调试台」；无失败上下文的纯请求转换预填默认切入「🧪 离线协议转换诊断」。
 
 ## 6. SQL 迁移（sql-migrations，SqlMigrationsTab.vue，236 行）
 
@@ -105,4 +100,8 @@ Claude Code Desktop 请求头方案以实际抓取的客户端头为初始值。
 - **每日凌晨 03:00 后台静默自动升级**（`go/plugins/devtools/headers/autoupdate.go`）：
   - 由插件生命周期 `Start`/`Stop` 管理的独立后台 goroutine，每天服务器本地时间 `03:00` 触发一次；
   - 带 `recover()` 防崩溃、单模板 45 秒超时、相邻模板间隔 2 秒串行处理，不持有全局锁，不阻塞主链路与代理流量；
-  - 优先从官方发布源直接确定性解析最高版本号（零 AI Token 消耗），仅无结构化源的模板回退调用默认 AI 助手；发现新版本自动落盘并刷新元数据缓存。
+  - 仅在官方发布源抓取成功（`feed.Success == true`）时才自动落盘更新（优先直接确定性解析最高版本号，零 AI Token 消耗；官方源抓取失败时跳过自动落盘，绝不盲信纯 AI 记忆覆盖生产模板），发现新版本后自动落盘并刷新元数据缓存。
+- **端点权限门控与预览行为**（`go/plugins/devtools/headers/admin.go`）：
+  - `GET /api/admin/developer/header-profiles` 保持对已登录管理员开放（不加 `DeveloperFeaturesEnabled` 404 门控），以支撑「模型库」默认下拉渲染客户端仿真方案；
+  - 其余详情、写操作、重置、预览与 `ai-latest-version` 均受 `DeveloperFeaturesEnabled` 404 门控；
+  - `POST /preview` 传入编辑器草稿 `headersJson` 时直接求值编辑器内容，不再把用户手动删除的内置默认头重新合并回预览结果。

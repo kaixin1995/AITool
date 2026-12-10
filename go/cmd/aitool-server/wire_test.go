@@ -1634,3 +1634,89 @@ func TestOAuthManagementAndCrossProtocolMatrixEndToEnd(t *testing.T) {
 		}
 	}
 }
+
+func TestResolveRuntimePathsModes(t *testing.T) {
+	root := t.TempDir()
+	appDir := filepath.Join(root, "app")
+	dataDir := filepath.Join(root, "data")
+	cwdDir := filepath.Join(root, "cwd")
+	sysTemp := filepath.Join(root, "tmp")
+	for _, d := range []string{appDir, dataDir, cwdDir, sysTemp} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 1. Docker --data-dir 模式：所有运行时数据文件收敛在 dataDir
+	pDocker := resolveRuntimePaths(runtimePathInput{
+		DataDir:         dataDir,
+		ConfigFlag:      "appsettings.json",
+		DBFlag:          "aitool.db",
+		WWWRootFlag:     "wwwroot",
+		ExplicitDataDir: true,
+		CWD:             appDir,
+		ExeDir:          appDir,
+		TempDir:         sysTemp,
+	})
+	if pDocker.DataDir != dataDir {
+		t.Fatalf("docker DataDir=%q want %q", pDocker.DataDir, dataDir)
+	}
+	if pDocker.DBPath != filepath.Join(dataDir, "aitool.db") {
+		t.Fatalf("docker DBPath=%q", pDocker.DBPath)
+	}
+	if pDocker.AuthPath != filepath.Join(dataDir, ".aitool-auth.json") {
+		t.Fatalf("docker AuthPath=%q", pDocker.AuthPath)
+	}
+	if pDocker.PricingDir != dataDir || pDocker.VendorDir != dataDir {
+		t.Fatalf("docker PricingDir=%q VendorDir=%q want %q", pDocker.PricingDir, pDocker.VendorDir, dataDir)
+	}
+	if got := resolveLoggingDir(pDocker.DataDir, "logs"); got != filepath.Join(dataDir, "logs") {
+		t.Fatalf("docker loggingDir=%q want %q", got, filepath.Join(dataDir, "logs"))
+	}
+
+	// 2. Linux systemd --db 模式：未指定 --data-dir，但显式指定 --db 时自动锚定 db 所在目录
+	optDir := filepath.Join(root, "opt-aitool")
+	optDB := filepath.Join(optDir, "aitool.db")
+	pSystemd := resolveRuntimePaths(runtimePathInput{
+		ConfigFlag:  "appsettings.json",
+		DBFlag:      optDB,
+		WWWRootFlag: "wwwroot",
+		ExplicitDB:  true,
+		CWD:         cwdDir,
+		ExeDir:      appDir,
+		TempDir:     sysTemp,
+	})
+	if pSystemd.DataDir != optDir || pSystemd.PricingDir != optDir || pSystemd.VendorDir != optDir {
+		t.Fatalf("systemd paths not anchored to db dir: %+v", pSystemd)
+	}
+	if pSystemd.DBPath != optDB || pSystemd.AuthPath != filepath.Join(optDir, ".aitool-auth.json") {
+		t.Fatalf("systemd db/auth mismatch: %+v", pSystemd)
+	}
+
+	// 3. Windows 独立 .exe 跨目录/服务启动模式：无显式参数且 CWD 无数据文件，自动锚定 ExeDir
+	pExe := resolveRuntimePaths(runtimePathInput{
+		ConfigFlag:  "appsettings.json",
+		DBFlag:      "aitool.db",
+		WWWRootFlag: "wwwroot",
+		CWD:         cwdDir,
+		ExeDir:      appDir,
+		TempDir:     sysTemp,
+	})
+	if pExe.DataDir != appDir || pExe.DBPath != filepath.Join(appDir, "aitool.db") {
+		t.Fatalf("standalone exe should anchor to ExeDir %q, got %+v", appDir, pExe)
+	}
+
+	// 4. go run 临时构建目录模式：忽略临时目录，回退到 CWD
+	goRunExeDir := filepath.Join(sysTemp, "go-build1234", "b001", "exe")
+	pGoRun := resolveRuntimePaths(runtimePathInput{
+		ConfigFlag:  "appsettings.json",
+		DBFlag:      "aitool.db",
+		WWWRootFlag: "wwwroot",
+		CWD:         cwdDir,
+		ExeDir:      goRunExeDir,
+		TempDir:     sysTemp,
+	})
+	if pGoRun.DataDir != cwdDir || pGoRun.DBPath != filepath.Join(cwdDir, "aitool.db") {
+		t.Fatalf("go run should fallback to CWD %q, got %+v", cwdDir, pGoRun)
+	}
+}
