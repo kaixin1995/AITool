@@ -65,7 +65,7 @@ func (p *ResponsesPlugin) handleResponsesCore(w http.ResponseWriter, r *http.Req
 	}
 	rawBody, err := readLimitedBody(r)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "Failed to read request body.", "invalid_request_error")
+		writeInboundBodyReadError(w, err, false)
 		return
 	}
 

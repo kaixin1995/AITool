@@ -9,21 +9,21 @@ import (
 // G3.1 验收：预设完整性（逐字对齐 .NET 版本串）/占位符求值/覆盖链/控制字符拦截。
 func TestEmulationPresetsVerbatim(t *testing.T) {
 	h := PresetHeaderTemplates("ClaudeCode", "", "", false)
-	if h["User-Agent"] != "claude-cli/2.1.241 (external, claude-vscode, agent-sdk/0.3.241)" {
+	if h["User-Agent"] != "claude-cli/2.1.337 (external, claude-vscode, agent-sdk/0.3.241)" {
 		t.Fatalf("ClaudeCode UA 异常: %s", h["User-Agent"])
 	}
 	if !strings.HasPrefix(h["anthropic-beta"], "claude-code-20250219,context-1m-2025-08-07") || h["anthropic-version"] != "2023-06-01" {
 		t.Fatal("ClaudeCode anthropic 头异常")
 	}
 	codex := PresetHeaderTemplates("CodexCli", "", "", false)
-	if !strings.Contains(codex["User-Agent"], "Codex Desktop/0.153.3") || codex["Originator"] != "Codex Desktop" {
+	if !strings.Contains(codex["User-Agent"], "Codex Desktop/0.174.0") || codex["Originator"] != "Codex Desktop" {
 		t.Fatal("CodexCli 预设异常")
 	}
 	if !strings.Contains(codex["X-Codex-Turn-Metadata"], "turn_started_at_unix_ms") {
 		t.Fatal("CodexTurnMetadata 模板异常")
 	}
 	zc := PresetHeaderTemplates("ZCode", "", "", false)
-	if zc["x-zcode-app-version"] != "3.9.1" || zc["x-zcode-agent"] != "glm" {
+	if zc["x-zcode-app-version"] != "4.1.2" || zc["x-zcode-agent"] != "glm" {
 		t.Fatal("ZCode 预设异常")
 	}
 	wb := PresetHeaderTemplates("WorkBuddy", "", "", false)
@@ -135,5 +135,85 @@ func TestResolveEffectivePreset(t *testing.T) {
 	}
 	if v := ResolveEffectivePreset("None", "OpenAI", ""); v != "None" {
 		t.Fatalf("默认: %s", v)
+	}
+}
+
+func TestClaudeDesktopBetaFlagsAndCustomPresetPreservation(t *testing.T) {
+	tpl := ClaudeDesktopHeaderTemplates()
+	beta := tpl["Anthropic-Beta"]
+	for _, flag := range []string{
+		"claude-code-20250219",
+		"context-1m-2025-08-07",
+		"interleaved-thinking-2025-05-14",
+		"thinking-token-count-2026-05-13",
+		"context-management-2025-06-27",
+		"prompt-caching-scope-2026-01-05",
+		"mid-conversation-system-2026-04-07",
+		"advanced-tool-use-2025-11-20",
+		"tool-search-tool-2025-10-19",
+		"effort-2025-11-24",
+	} {
+		if !strings.Contains(beta, flag) {
+			t.Fatalf("ClaudeDesktopHeaderTemplates missing flag %q in %q", flag, beta)
+		}
+	}
+	if beta != ClaudeDesktopAnthropicBeta {
+		t.Fatalf("ClaudeDesktopHeaderTemplates[Anthropic-Beta] != ClaudeDesktopAnthropicBeta: %q", beta)
+	}
+
+	cases := []struct {
+		name          string
+		emulation     string
+		protocolType  string
+		managedSource string
+		want          string
+	}{
+		{name: "custom_key_preserved", emulation: "  MyCustomProfile ", protocolType: "Anthropic", managedSource: "", want: "MyCustomProfile"},
+		{name: "none_normalized", emulation: "  none  ", protocolType: "OpenAI", managedSource: "", want: "None"},
+		{name: "empty_codex_fallback", emulation: "", protocolType: "OpenAI", managedSource: "Codex", want: "CodexCli"},
+		{name: "google_override_custom", emulation: "MyCustomProfile", protocolType: "OpenAI", managedSource: "Google", want: "Antigravity"},
+		{name: "workbuddy_lowercase_normalized", emulation: "workbuddy", protocolType: "OpenAI", managedSource: "", want: "WorkBuddy"},
+		{name: "claudecode_lowercase_normalized", emulation: "claudecode", protocolType: "Anthropic", managedSource: "", want: "ClaudeCode"},
+		{name: "codex_alias_normalized", emulation: "codex", protocolType: "Responses", managedSource: "", want: "CodexCli"},
+		{name: "default_sentinel_codex_fallback", emulation: "default", protocolType: "OpenAI", managedSource: "Codex", want: "CodexCli"},
+		{name: "default_sentinel_upper_gemini_fallback", emulation: "DEFAULT", protocolType: "Gemini", managedSource: "", want: "Antigravity"},
+		{name: "default_sentinel_openai_none", emulation: "default", protocolType: "OpenAI", managedSource: "", want: "None"},
+		{name: "custom_default_like_key_preserved", emulation: "  my-default-profile ", protocolType: "OpenAI", managedSource: "", want: "my-default-profile"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ResolveEffectivePreset(tc.emulation, tc.protocolType, tc.managedSource); got != tc.want {
+				t.Fatalf("ResolveEffectivePreset(%q,%q,%q) = %q, want %q", tc.emulation, tc.protocolType, tc.managedSource, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestEmulationCaseAndHyphenInsensitiveResolveHeaders(t *testing.T) {
+	cases := []struct {
+		name       string
+		preset     string
+		wantHeader string
+		wantSubstr string
+	}{
+		{name: "claudecode_lower", preset: "claudecode", wantHeader: "User-Agent", wantSubstr: "claude-cli/"},
+		{name: "claude_code_dash", preset: "claude-code", wantHeader: "x-app", wantSubstr: "cli"},
+		{name: "claude_code_desktop_snake", preset: "claude_code_desktop", wantHeader: "Anthropic-Client-Platform", wantSubstr: "desktop_app"},
+		{name: "workbuddy_lower", preset: "workbuddy", wantHeader: RewriteChannelHeader, wantSubstr: "workbuddy"},
+		{name: "workbuddy_ai_dash", preset: "workbuddy-ai", wantHeader: RewriteChannelHeader, wantSubstr: "workbuddy-ai"},
+		{name: "codex_alias", preset: "codex", wantHeader: "Originator", wantSubstr: "Codex Desktop"},
+		{name: "opencode_lower", preset: "opencode", wantHeader: "x-opencode-client", wantSubstr: "cli"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			hdrs, err := ResolveHeaders(tc.preset, nil, "", "", false)
+			if err != nil {
+				t.Fatalf("ResolveHeaders(%q) error: %v", tc.preset, err)
+			}
+			got := hdrs.Get(tc.wantHeader)
+			if !strings.Contains(got, tc.wantSubstr) {
+				t.Fatalf("ResolveHeaders(%q) header %q = %q, want substring %q", tc.preset, tc.wantHeader, got, tc.wantSubstr)
+			}
+		})
 	}
 }

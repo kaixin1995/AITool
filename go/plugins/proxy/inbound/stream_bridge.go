@@ -13,6 +13,7 @@ import (
 	"time"
 
 	protocore "github.com/kaixin1995/AITool/go/plugins/protocols/core"
+	"github.com/kaixin1995/AITool/go/plugins/protocols/virtualizer"
 	proxycore "github.com/kaixin1995/AITool/go/plugins/proxy/core"
 )
 
@@ -20,7 +21,9 @@ const maxCapturedStreamBytes = 128 * 1024
 
 type streamOutcome struct {
 	Result               proxycore.ForwardResult
+	FailureStatusCode    int
 	CanFallback          bool
+	ClientWriteFailed    bool
 	ReferenceFault       *ReferenceGuardError
 	CompletedID          string
 	CompletedOut         string
@@ -47,10 +50,11 @@ func appendCapturedChunk(sb *strings.Builder, truncated *bool, chunk string) {
 	*truncated = true
 }
 
-// sseIdleReader 包裹上游响应流，每次 Read 重置空闲读超时定时器。
+// sseIdleReader 包裹上游响应流，每次 Read 重置空闲读超时定时器；
+// 超时或上下文取消时主动关闭上游 Body，促使阻塞读立即返回，防止 goroutine 泄漏。
 type sseIdleReader struct {
 	ctx  context.Context
-	r    io.Reader
+	r    io.ReadCloser
 	idle time.Duration
 	hit  atomic.Bool
 }
@@ -74,9 +78,11 @@ func (s *sseIdleReader) Read(p []byte) (int, error) {
 	case res := <-ch:
 		return res.n, res.err
 	case <-s.ctx.Done():
+		_ = s.r.Close()
 		return 0, s.ctx.Err()
 	case <-timer.C:
 		s.hit.Store(true)
+		_ = s.r.Close()
 		return 0, errors.New("upstream stream idle timeout")
 	}
 }
@@ -95,11 +101,14 @@ func bridgeSSEStream(
 	originalReqBody []byte,
 	isCompletions bool,
 	headBufferEnabled bool,
+	loopDetectionEnabled bool,
+	extendedHeadBufferEnabled bool,
 	idleTimeout time.Duration,
 	converters *protocore.ConverterRegistry,
 	refGuard ReferenceGuard,
 	commitCtx *ReferenceCommitContext,
 	captureBodies bool,
+	virtSession *virtualizer.Session,
 ) (outcome streamOutcome) {
 	var upstreamBuf, clientBuf strings.Builder
 	var upstreamTrunc, clientTrunc bool
@@ -123,16 +132,29 @@ func bridgeSSEStream(
 	if !isPassthrough && converters != nil && converters.NewStreamSession != nil {
 		session = converters.NewStreamSession(clientProtocol, actualProtocol, targetModel, originalReqBody)
 	}
+	var virtRewriter *virtualizer.StreamRewriter
+	if virtSession != nil && virtSession.Active() {
+		virtRewriter = virtSession.NewStreamRewriter()
+	}
 
 	var headBuf *proxycore.SseHeadBuffer
-	if headBufferEnabled {
-		extended := strings.EqualFold(clientProtocol, "OpenAI") || strings.EqualFold(clientProtocol, "Responses")
+	if headBufferEnabled || extendedHeadBufferEnabled {
+		extended := extendedHeadBufferEnabled ||
+			(headBufferEnabled && (strings.EqualFold(clientProtocol, "OpenAI") || strings.EqualFold(clientProtocol, "Responses")))
 		headBuf = proxycore.NewSseHeadBuffer(extended)
 	}
-	loopDetector := proxycore.NewReplyLoopDetector()
+	var loopDetector *proxycore.ReplyLoopDetector
+	if loopDetectionEnabled {
+		loopDetector = proxycore.NewReplyLoopDetector()
+	}
 
 	flusher, _ := w.(http.Flusher)
 	headerWritten := false
+	defer func() {
+		if headerWritten || outcome.BytesWritten > 0 || outcome.ClientWriteFailed {
+			outcome.CanFallback = false
+		}
+	}()
 
 	writeBlock := func(block string) error {
 		if block == "" {
@@ -152,6 +174,7 @@ func bridgeSSEStream(
 		}
 		if emitFrame != nil {
 			if err := emitFrame(block); err != nil {
+				outcome.ClientWriteFailed = true
 				return err
 			}
 			outcome.BytesWritten += int64(len(block))
@@ -168,6 +191,7 @@ func bridgeSSEStream(
 				headerWritten = true
 			}
 			if _, err := io.WriteString(w, block); err != nil {
+				outcome.ClientWriteFailed = true
 				return err
 			}
 			if flusher != nil {
@@ -200,7 +224,7 @@ func bridgeSSEStream(
 		return out.String()
 	}
 
-	deliverChunk := func(sseText string) error {
+	deliverFinalChunk := func(sseText string) error {
 		if sseText == "" {
 			return nil
 		}
@@ -225,6 +249,19 @@ func bridgeSSEStream(
 		return writeBlock(sseText)
 	}
 
+	deliverChunk := func(sseText string) error {
+		if sseText == "" {
+			return nil
+		}
+		if virtRewriter != nil {
+			sseText = virtRewriter.FeedChunk(sseText)
+			if sseText == "" {
+				return nil
+			}
+		}
+		return deliverFinalChunk(sseText)
+	}
+
 	idleReader := &sseIdleReader{ctx: ctx, r: resp.Body, idle: idleTimeout}
 	reader := bufio.NewReaderSize(idleReader, 16*1024)
 	var blockLines []string
@@ -235,6 +272,7 @@ func bridgeSSEStream(
 	sawMidStreamError := false
 	midStreamErrMsg := ""
 	wsCollector := &wsOutputCollector{}
+	var maxPromptTotal, maxCached, maxOut int64
 
 	observeOut := func(sseChunk string) {
 		if strings.Contains(sseChunk, "data: [DONE]") {
@@ -272,8 +310,16 @@ func bridgeSSEStream(
 					observeOut(comp)
 				}
 			}
+			if virtRewriter != nil {
+				if tail := virtRewriter.Flush(); tail != "" {
+					if err := deliverFinalChunk(tail); err != nil {
+						return err
+					}
+					observeOut(tail)
+				}
+			}
 			if !strings.EqualFold(clientProtocol, "Anthropic") && !strings.EqualFold(clientProtocol, "Responses") && !doneSent {
-				if err := deliverChunk("data: [DONE]\n\n"); err != nil {
+				if err := deliverFinalChunk("data: [DONE]\n\n"); err != nil {
 					return err
 				}
 				doneSent = true
@@ -285,34 +331,53 @@ func bridgeSSEStream(
 			receivedTerminator = true
 		}
 
-		// 检查死循环重复推理/输出
-		if loopDetector.Observe(payload) {
+		// 检查死循环重复推理/输出（受网关增强 LoopDetectionEnabled 门控）
+		if loopDetector != nil && loopDetector.Observe(payload) {
 			return errors.New("upstream reply loop detected")
 		}
 
-		// 检测上游 SSE Error 事件：首字节前触发可回退，首字节后透传并标记本轮失败。
-		if looksLikeSSEErrorPayload(payload) {
-			if outcome.BytesWritten == 0 {
+		// 检测上游 SSE Error 事件：首字节前触发可回退并归位状态码，首字节后透传并标记本轮失败。
+		if sseErr, ok := proxycore.ParseSSEErrorPayload(payload); ok {
+			errMsg := sseErr.FormattedMessage()
+			if sseErr.RetryAfterSeconds > 0 {
+				outcome.Result.RetryAfterSeconds = sseErr.RetryAfterSeconds
+			}
+			if sseErr.StatusCode >= 400 {
+				outcome.FailureStatusCode = sseErr.StatusCode
+			}
+			if !headerWritten && outcome.BytesWritten == 0 {
 				outcome.CanFallback = true
-				return errors.New("upstream sse error before content")
+				if sseErr.StatusCode >= 400 {
+					outcome.Result.StatusCode = sseErr.StatusCode
+				}
+				return errors.New(errMsg)
 			}
 			sawMidStreamError = true
 			if midStreamErrMsg == "" {
-				midStreamErrMsg = "upstream sse error during stream"
+				midStreamErrMsg = errMsg
 			}
 		}
 
-		// 统一从上游原始事件提取规范化用量（(in, cached) 成对更新，避免 Gemini 终块携带 cachedContentTokenCount 时缓存 token 双算）
+		// 统一从上游原始事件提取规范化用量：分别追踪最大 promptTotal 与最大 cached 后计算净新输入，
+		// 避免后片单独补发 cachedContentTokenCount 时缓存丢失或双算。
 		if in, cached, out, ok := proxycore.ExtractUsageFromChunk([]byte(payload), actualProtocol); ok {
-			prevTotalIn := outcome.Result.InputTokens + outcome.Result.CachedTokens
-			newTotalIn := in + cached
-			if newTotalIn > prevTotalIn || (newTotalIn == prevTotalIn && cached > outcome.Result.CachedTokens) {
-				outcome.Result.InputTokens = in
-				outcome.Result.CachedTokens = cached
+			chunkPrompt := in + cached
+			if chunkPrompt > maxPromptTotal {
+				maxPromptTotal = chunkPrompt
 			}
-			if out > outcome.Result.OutputTokens {
-				outcome.Result.OutputTokens = out
+			if cached > maxCached {
+				maxCached = cached
 			}
+			if out > maxOut {
+				maxOut = out
+			}
+			netIn := maxPromptTotal - maxCached
+			if netIn < 0 {
+				netIn = 0
+			}
+			outcome.Result.InputTokens = netIn
+			outcome.Result.CachedTokens = maxCached
+			outcome.Result.OutputTokens = maxOut
 		}
 
 		if isPassthrough {
@@ -333,9 +398,16 @@ func bridgeSSEStream(
 			return nil
 		}
 		converted := session.Feed(evName, payload)
-		if session.ConversionFailed() && outcome.BytesWritten == 0 {
-			outcome.CanFallback = true
-			return errors.New("stream protocol conversion failed")
+		if session.ConversionFailed() {
+			if !headerWritten && outcome.BytesWritten == 0 {
+				outcome.CanFallback = true
+				return errors.New("stream protocol conversion failed")
+			}
+			sawMidStreamError = true
+			if midStreamErrMsg == "" {
+				midStreamErrMsg = "stream protocol conversion failed"
+			}
+			return errors.New(midStreamErrMsg)
 		}
 		if outcome.Result.InputTokens == 0 && outcome.Result.CachedTokens == 0 && outcome.Result.OutputTokens == 0 {
 			if in, cached, out := session.Usage(); in > 0 || cached > 0 || out > 0 {
@@ -403,18 +475,25 @@ func bridgeSSEStream(
 	if outcome.ReferenceFault != nil {
 		outcome.Result.Success = false
 		outcome.Result.ErrorMessage = outcome.ReferenceFault.Error()
-		outcome.CanFallback = outcome.BytesWritten == 0
+		outcome.CanFallback = !headerWritten && outcome.BytesWritten == 0
 		return outcome
 	}
 	if readErr != nil || idleReader.hit.Load() {
-		outcome.Result.IsStreamInterrupted = seenDataBlock && outcome.BytesWritten > 0
+		outcome.Result.IsStreamInterrupted = seenDataBlock && (outcome.BytesWritten > 0 || headerWritten)
 		if readErr != nil {
 			outcome.Result.ErrorMessage = readErr.Error()
 		} else {
 			outcome.Result.ErrorMessage = "upstream stream idle timeout"
 		}
-		outcome.CanFallback = outcome.BytesWritten == 0
-		if outcome.BytesWritten > 0 && !doneSent {
+		if !headerWritten && outcome.BytesWritten == 0 && outcome.Result.StatusCode >= 200 && outcome.Result.StatusCode < 300 {
+			if idleReader.hit.Load() {
+				outcome.Result.StatusCode = http.StatusGatewayTimeout
+			} else {
+				outcome.Result.StatusCode = http.StatusBadGateway
+			}
+		}
+		outcome.CanFallback = !headerWritten && outcome.BytesWritten == 0 && !outcome.ClientWriteFailed
+		if !outcome.ClientWriteFailed && outcome.BytesWritten > 0 && !doneSent {
 			term := interruptedTerminator(clientProtocol, outcome.Result.ErrorMessage)
 			if emitFrame != nil {
 				_ = emitFrame(term)
@@ -425,12 +504,13 @@ func bridgeSSEStream(
 		return outcome
 	}
 
-	// 正常收尾：仅在收到上游终止事件时刷 session Complete（截断流不可伪造完成），再放行蓄流缓冲
-	if receivedTerminator && session != nil && !session.Completed() {
+	// 正常收尾：仅在收到上游终止事件且未发生流中错误/转换失败时刷 session Complete 并放行蓄流缓冲。
+	sessionFailed := session != nil && session.ConversionFailed()
+	if receivedTerminator && !sawMidStreamError && !sessionFailed && session != nil && !session.Completed() {
 		if tail := session.Complete(); tail != "" {
 			if err := deliverChunk(tail); err != nil {
 				outcome.Result.ErrorMessage = err.Error()
-				outcome.CanFallback = outcome.BytesWritten == 0
+				outcome.CanFallback = !headerWritten && outcome.BytesWritten == 0 && !outcome.ClientWriteFailed
 				return outcome
 			}
 			observeOut(tail)
@@ -443,7 +523,18 @@ func bridgeSSEStream(
 			}
 		}
 	}
-	if headBuf != nil && !headBuf.Released() {
+	completed := !sawMidStreamError && !sessionFailed && (receivedTerminator || (session != nil && session.Completed()))
+	if completed && virtRewriter != nil {
+		if tail := virtRewriter.Flush(); tail != "" {
+			if err := deliverFinalChunk(tail); err != nil {
+				outcome.Result.ErrorMessage = err.Error()
+				outcome.CanFallback = !headerWritten && outcome.BytesWritten == 0 && !outcome.ClientWriteFailed
+				return outcome
+			}
+			observeOut(tail)
+		}
+	}
+	if completed && headBuf != nil && !headBuf.Released() {
 		headBuf.Release()
 		for _, held := range headBuf.Drain() {
 			if err := writeBlock(held); err != nil {
@@ -455,15 +546,42 @@ func bridgeSSEStream(
 	}
 
 	if outcome.BytesWritten == 0 && !seenDataBlock {
-		outcome.CanFallback = true
+		outcome.CanFallback = !headerWritten
+		if outcome.Result.StatusCode >= 200 && outcome.Result.StatusCode < 300 {
+			outcome.Result.StatusCode = http.StatusBadGateway
+		}
 		outcome.Result.ErrorMessage = "upstream returned empty stream"
 		return outcome
 	}
+	if sawMidStreamError || sessionFailed {
+		if midStreamErrMsg == "" {
+			midStreamErrMsg = "stream protocol conversion failed"
+		}
+		outcome.Result.Success = false
+		outcome.Result.IsStreamInterrupted = true
+		outcome.Result.ErrorMessage = midStreamErrMsg
+		if !outcome.ClientWriteFailed && outcome.BytesWritten > 0 && !doneSent {
+			if !isPassthrough {
+				term := interruptedTerminator(clientProtocol, midStreamErrMsg)
+				if emitFrame != nil {
+					_ = emitFrame(term)
+				} else if w != nil {
+					proxycore.TryWriteTerminator(w, ctx.Err() != nil, term, proxycore.DefaultWriteBudget)
+				}
+			} else if w != nil && emitFrame == nil && !strings.EqualFold(clientProtocol, "Anthropic") && !strings.EqualFold(clientProtocol, "Responses") {
+				proxycore.EnsureSSEClosed(w, ctx.Err() != nil, doneSent, "")
+			}
+		}
+		return outcome
+	}
 	if !receivedTerminator && !(session != nil && session.Completed()) && seenDataBlock {
-		outcome.Result.IsStreamInterrupted = outcome.BytesWritten > 0
+		outcome.Result.IsStreamInterrupted = outcome.BytesWritten > 0 || headerWritten
+		if !headerWritten && outcome.BytesWritten == 0 && outcome.Result.StatusCode >= 200 && outcome.Result.StatusCode < 300 {
+			outcome.Result.StatusCode = http.StatusBadGateway
+		}
 		outcome.Result.ErrorMessage = "upstream stream ended before completion"
-		outcome.CanFallback = outcome.BytesWritten == 0
-		if outcome.BytesWritten > 0 && !doneSent {
+		outcome.CanFallback = !headerWritten && outcome.BytesWritten == 0 && !outcome.ClientWriteFailed
+		if !outcome.ClientWriteFailed && outcome.BytesWritten > 0 && !doneSent {
 			term := interruptedTerminator(clientProtocol, outcome.Result.ErrorMessage)
 			if emitFrame != nil {
 				_ = emitFrame(term)
@@ -476,13 +594,6 @@ func bridgeSSEStream(
 
 	if w != nil && emitFrame == nil && !strings.EqualFold(clientProtocol, "Anthropic") && !strings.EqualFold(clientProtocol, "Responses") {
 		proxycore.EnsureSSEClosed(w, ctx.Err() != nil, doneSent, "")
-	}
-
-	if sawMidStreamError {
-		outcome.Result.Success = false
-		outcome.Result.IsStreamInterrupted = true
-		outcome.Result.ErrorMessage = midStreamErrMsg
-		return outcome
 	}
 
 	outcome.Result.Success = true
@@ -601,8 +712,12 @@ func ssePayloadHasTerminator(payload, actualProto string) bool {
 		}
 		for _, c := range cands {
 			if m, _ := c.(map[string]any); m != nil {
-				if fr, ok := m["finishReason"].(string); ok && strings.TrimSpace(fr) != "" {
-					return true
+				if fr, ok := m["finishReason"].(string); ok {
+					upper := strings.ToUpper(strings.TrimSpace(fr))
+					// 仅 STOP / MAX_TOKENS 为正常终态；排除 SAFETY / RECITATION / PROHIBITED_CONTENT / BLOCKLIST / SPII / IMAGE_SAFETY / MALFORMED_FUNCTION_CALL 等失败终态。
+					if upper == "STOP" || upper == "MAX_TOKENS" {
+						return true
+					}
 				}
 			}
 		}
@@ -654,24 +769,6 @@ func interruptedTerminator(clientProtocol, message string) string {
 		})
 		return "data: " + string(b) + "\n\ndata: [DONE]\n\n"
 	}
-}
-
-func looksLikeSSEErrorPayload(payload string) bool {
-	var root map[string]any
-	if json.Unmarshal([]byte(payload), &root) != nil || root == nil {
-		return false
-	}
-	if t, _ := root["type"].(string); strings.EqualFold(t, "error") || strings.EqualFold(t, "response.failed") {
-		return true
-	}
-	if errVal, hasErr := root["error"]; hasErr && errVal != nil {
-		if _, hasChoices := root["choices"]; !hasChoices {
-			if _, hasResp := root["response"]; !hasResp {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 func extractWebSocketPayloadsFromSSE(sseText string) []string {

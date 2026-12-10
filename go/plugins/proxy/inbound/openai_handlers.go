@@ -2,12 +2,15 @@ package inbound
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
 )
 
-const maxInboundBodyBytes = 32 * 1024 * 1024
+var maxInboundBodyBytes int64 = 100 * 1024 * 1024
+
+var errInboundBodyTooLarge = errors.New("request body exceeds maximum allowed size")
 
 func (p *Plugin) handleChatCompletionsV2(w http.ResponseWriter, r *http.Request) {
 	p.handleOpenAIRequest(w, r, false, false)
@@ -30,7 +33,7 @@ func (p *Plugin) handleOpenAIRequest(w http.ResponseWriter, r *http.Request, isE
 
 	rawBody, err := readLimitedBody(r)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "Failed to read request body.", "invalid_request_error")
+		writeInboundBodyReadError(w, err, false)
 		return
 	}
 
@@ -71,7 +74,41 @@ func (p *Plugin) handleOpenAIRequest(w http.ResponseWriter, r *http.Request, isE
 }
 
 func readLimitedBody(r *http.Request) ([]byte, error) {
-	return io.ReadAll(io.LimitReader(r.Body, maxInboundBodyBytes))
+	if r == nil || r.Body == nil {
+		return nil, nil
+	}
+	limit := maxInboundBodyBytes
+	if limit <= 0 {
+		limit = 100 * 1024 * 1024
+	}
+	data, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
+	if err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			return nil, errInboundBodyTooLarge
+		}
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, errInboundBodyTooLarge
+	}
+	return data, nil
+}
+
+func writeInboundBodyReadError(w http.ResponseWriter, err error, anthropicFmt bool) {
+	if errors.Is(err, errInboundBodyTooLarge) {
+		if anthropicFmt {
+			writeAnthropicError(w, http.StatusRequestEntityTooLarge, "request_too_large", "Request body exceeds the 100MB limit.")
+			return
+		}
+		writeError(w, http.StatusRequestEntityTooLarge, "Request body exceeds the 100MB limit.", "invalid_request_error")
+		return
+	}
+	if anthropicFmt {
+		writeAnthropicError(w, http.StatusBadRequest, "invalid_request_error", "Failed to read request body.")
+		return
+	}
+	writeError(w, http.StatusBadRequest, "Failed to read request body.", "invalid_request_error")
 }
 
 func extractReasoningEffortFromMap(root map[string]any) string {

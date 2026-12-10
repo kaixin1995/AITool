@@ -14,7 +14,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,6 +24,7 @@ import (
 	"time"
 
 	"github.com/kaixin1995/AITool/go/internal/clientemulation"
+	"github.com/kaixin1995/AITool/go/internal/logging"
 )
 
 // 常量（对齐 .NET）。
@@ -57,8 +60,10 @@ type ForwardRequest struct {
 	StreamIdleTimeoutSeconds int
 	// Client 出口客户端（nil = 默认；出口网络/测试注入）。
 	Client *http.Client
-	// RefreshAPIKey 401 时刷新凭据回调（nil = 不刷新）。
+	// RefreshAPIKey 401 时刷新凭据回调（nil = 不刷新；旧签名兼容测试）。
 	RefreshAPIKey func(oldKey string) (string, error)
+	// RefreshAPIKeyEx 401 时刷新凭据回调（区分 refused 确定性拒绝与瞬时/网络策略故障，避免误吊销健康账号）。
+	RefreshAPIKeyEx func(oldKey string) (newKey string, refused bool, err error)
 	// InvalidateCredential 401 后吊销回调（Phase 6 OAuth 失败矩阵）。
 	InvalidateCredential func(oldKey string)
 	// DisableCredential 403 时禁用回调。
@@ -88,10 +93,19 @@ type ForwardResult struct {
 // Forwarder 转发器（默认客户端禁自动重定向、禁 Cookie）。
 type Forwarder struct {
 	Client *http.Client
+	// Logger 结构化调试日志器（nil 时回退 slog.Default()）。
+	Logger *slog.Logger
 	// ChannelRewrite 按 X-AITool-Rewrite-Channel（如 workbuddy）对即将发出的请求体做渠道适配。
 	ChannelRewrite func(channel string, body []byte) []byte
 	// ChannelPrepare 增强版渠道适配（支持头改写、gzip 请求体、400 恢复重试、SSE/JSON 响应清理）。
 	ChannelPrepare func(channel, targetPath string, headers http.Header, body []byte) ChannelPrepared
+}
+
+func (f *Forwarder) logger() *slog.Logger {
+	if f != nil && f.Logger != nil {
+		return f.Logger
+	}
+	return slog.Default()
 }
 
 // NewForwarder 构建默认转发器。
@@ -183,6 +197,11 @@ func (f *Forwarder) Forward(ctx context.Context, req *ForwardRequest) *ForwardRe
 					errBody := readErrorBodyLimited(resp.Body, maxErrorResponseBody, errorBodyReadTimeout)
 					if nextBody, ok := chPrep.RetryOn400(body, errBody, channelRetryStep); ok {
 						channelRetryStep++
+						f.logger().Info("proxy.forward: 渠道 400 恢复重试",
+							"step", channelRetryStep,
+							"targetPath", req.TargetPath,
+							"targetHost", logging.SafeHost(req.TargetBaseURL),
+						)
 						body = nextBody
 						return nil, false
 					}
@@ -259,10 +278,35 @@ func (f *Forwarder) Forward(ctx context.Context, req *ForwardRequest) *ForwardRe
 					TotalDurationMs: msSince(totalStart), RateLimitRetryCount: rateLimit429Retries}, true
 			}
 			if attempt >= maxAttempts-1 {
-				return &ForwardResult{Success: false, StatusCode: resp.StatusCode, Body: raw,
+				failStatus := resp.StatusCode
+				failBody := raw
+				failMsg := buildFailureMessage(raw, req.ProtocolType)
+				failRetryAfter := 0
+				if failStatus >= 200 && failStatus < 300 {
+					var sseErr *SSEErrorInfo
+					if looksLikeSSE(raw) {
+						for _, evt := range splitSSEEvents(string(raw)) {
+							if info, ok := ParseSSEErrorPayload(evt); ok {
+								sseErr = info
+								break
+							}
+						}
+					} else if info, ok := ParseSSEErrorPayload(string(raw)); ok {
+						sseErr = info
+					}
+					if sseErr != nil {
+						failStatus = sseErr.StatusCode
+						failMsg = sseErr.FormattedMessage()
+						failRetryAfter = sseErr.RetryAfterSeconds
+						if looksLikeSSE(raw) {
+							failBody = nil
+						}
+					}
+				}
+				return &ForwardResult{Success: false, StatusCode: failStatus, Body: failBody,
 					InputTokens: in, CachedTokens: cached, OutputTokens: out,
-					TotalDurationMs: msSince(totalStart), ErrorMessage: buildFailureMessage(raw, req.ProtocolType),
-					RateLimitRetryCount: rateLimit429Retries}, true
+					TotalDurationMs: msSince(totalStart), ErrorMessage: failMsg,
+					RateLimitRetryCount: rateLimit429Retries, RetryAfterSeconds: failRetryAfter}, true
 			}
 			return nil, true // 不可用响应 → 重试
 		}()
@@ -284,14 +328,28 @@ func (f *Forwarder) Forward(ctx context.Context, req *ForwardRequest) *ForwardRe
 func (f *Forwarder) handleUpstreamError(ctx context.Context, resp *http.Response, req *ForwardRequest,
 	currentAPIKey string, tokenRefreshed *bool, rlCount, rlRetries *int,
 	isStreaming bool, totalStart time.Time) (*ForwardResult, bool, string) {
-	if resp.StatusCode == http.StatusUnauthorized && req.RefreshAPIKey != nil && !*tokenRefreshed {
+	if resp.StatusCode == http.StatusUnauthorized && (req.RefreshAPIKeyEx != nil || req.RefreshAPIKey != nil) && !*tokenRefreshed {
 		*tokenRefreshed = true
-		refreshed, err := req.RefreshAPIKey(currentAPIKey)
-		if err == nil && refreshed != "" {
-			return nil, false, refreshed // 重发（同一尝试预算）
+		if req.RefreshAPIKeyEx != nil {
+			refreshed, refused, err := req.RefreshAPIKeyEx(currentAPIKey)
+			if err == nil && refreshed != "" {
+				return nil, false, refreshed // 重发（同一尝试预算）
+			}
+			// 仅上游确定性拒绝 refresh_token（refused=true）才吊销凭据；网络/代理策略故障与瞬时错误绝不置 RequiresReauth。
+			if refused && req.InvalidateCredential != nil {
+				req.InvalidateCredential(currentAPIKey)
+			}
+		} else {
+			refreshed, err := req.RefreshAPIKey(currentAPIKey)
+			if err == nil && refreshed != "" {
+				return nil, false, refreshed // 重发（同一尝试预算）
+			}
+			if req.InvalidateCredential != nil {
+				req.InvalidateCredential(currentAPIKey)
+			}
 		}
-	}
-	if resp.StatusCode == http.StatusUnauthorized && req.InvalidateCredential != nil {
+	} else if resp.StatusCode == http.StatusUnauthorized && req.InvalidateCredential != nil {
+		// 无刷新能力的账号或已刷新重发仍返回 401 时吊销凭据。
 		req.InvalidateCredential(currentAPIKey)
 	}
 	errorBody := readErrorBodyLimited(resp.Body, maxErrorResponseBody, errorBodyReadTimeout)
@@ -344,6 +402,7 @@ func (f *Forwarder) consumeStreaming(ctx context.Context, resp *http.Response, r
 	scanner.Buffer(make([]byte, 64*1024), 8*1024*1024) // SSE 行缓冲红线：64KB 起步 8MB 封顶
 	firstAt := int64(-1)
 	var sawDone bool
+	var sseErr *SSEErrorInfo
 	var sseBuf bytes.Buffer
 	var eventData strings.Builder
 	flushSSEEvent := func() bool {
@@ -355,6 +414,9 @@ func (f *Forwarder) consumeStreaming(ctx context.Context, resp *http.Response, r
 		if payload == "[DONE]" {
 			sawDone = true
 			return true
+		}
+		if info, ok := ParseSSEErrorPayload(payload); ok && sseErr == nil {
+			sseErr = info
 		}
 		if strings.Contains(payload, `"type":"response.completed"`) || strings.Contains(payload, `"type": "response.completed"`) ||
 			strings.Contains(payload, `"type":"response.incomplete"`) || strings.Contains(payload, `"type": "response.incomplete"`) {
@@ -456,8 +518,24 @@ func (f *Forwarder) consumeStreaming(ctx context.Context, resp *http.Response, r
 			}
 		}
 		// 强制流式聚合失败即失败（非流式语义）
-		if res.IsStreamInterrupted || len(res.Body) == 0 {
+		if res.IsStreamInterrupted || len(res.Body) == 0 || sseErr != nil {
 			res.Success = false
+			if sseErr != nil {
+				res.Body = nil
+				if sseErr.StatusCode >= 400 {
+					res.StatusCode = sseErr.StatusCode
+				}
+				if sseErr.RetryAfterSeconds > 0 {
+					res.RetryAfterSeconds = sseErr.RetryAfterSeconds
+				}
+				res.ErrorMessage = sseErr.FormattedMessage()
+			} else if res.StatusCode >= 200 && res.StatusCode < 300 {
+				if idleTimedOut.Load() {
+					res.StatusCode = http.StatusGatewayTimeout
+				} else {
+					res.StatusCode = http.StatusBadGateway
+				}
+			}
 			if res.ErrorMessage == "" {
 				res.ErrorMessage = "上游流未完整收尾"
 			}
@@ -469,6 +547,22 @@ func (f *Forwarder) consumeStreaming(ctx context.Context, resp *http.Response, r
 	if res.IsCanceled {
 		res.Success = false
 		return res
+	}
+	if sseErr != nil {
+		res.IsStreamInterrupted = true
+		if sseErr.StatusCode >= 400 {
+			res.StatusCode = sseErr.StatusCode
+		}
+		if sseErr.RetryAfterSeconds > 0 {
+			res.RetryAfterSeconds = sseErr.RetryAfterSeconds
+		}
+		res.ErrorMessage = sseErr.FormattedMessage()
+	} else if res.IsStreamInterrupted && res.StatusCode >= 200 && res.StatusCode < 300 {
+		if idleTimedOut.Load() {
+			res.StatusCode = http.StatusGatewayTimeout
+		} else {
+			res.StatusCode = http.StatusBadGateway
+		}
 	}
 	res.Success = !res.IsStreamInterrupted
 	if res.Success && res.ErrorMessage == "" && res.HasStartedStreaming && res.StreamDurationMs == 0 {
@@ -546,6 +640,11 @@ func (f *Forwarder) SendWithRetry(ctx context.Context, req *ForwardRequest) (*ht
 			cancelReq()
 			if nextBody, ok := chPrep.RetryOn400(body, errBody, channelRetryStep); ok {
 				channelRetryStep++
+				f.logger().Info("proxy.forward: 渠道 400 恢复重试",
+					"step", channelRetryStep,
+					"targetPath", req.TargetPath,
+					"targetHost", logging.SafeHost(req.TargetBaseURL),
+				)
 				body = nextBody
 				continue
 			}
@@ -635,18 +734,120 @@ func readErrorBodyLimited(body io.ReadCloser, maxBytes int64, timeout time.Durat
 	return data
 }
 
+// DetectWorkBuddyFallbackChannel 根据目标 URL 与请求头特征识别 WorkBuddy 渠道兜底值（"workbuddy-ai" / "workbuddy" / ""）。
+// 严格按国际版信号优先于 CN 信号判定，避免 WorkBuddyGlobalChatUserAgent 中的 "WorkBuddy/" 误判为 CN。
+func DetectWorkBuddyFallbackChannel(targetURL string, headers http.Header) string {
+	xDomain := strings.ToLower(strings.TrimSpace(headerGetCI(headers, "X-Domain")))
+	ua := strings.ToLower(strings.TrimSpace(headerGetCI(headers, "User-Agent")))
+	ideType := strings.TrimSpace(headerGetCI(headers, "X-IDE-Type"))
+	ideName := strings.TrimSpace(headerGetCI(headers, "X-IDE-Name"))
+	codeBuddyReq := strings.TrimSpace(headerGetCI(headers, "X-CodeBuddy-Request"))
+
+	// 1. 国际版域名/URL 优先
+	if matchesDomainSignal(targetURL, xDomain, "workbuddy.ai") {
+		return "workbuddy-ai"
+	}
+	// 2. 国际版 UA 优先于 CN UA（WorkBuddyGlobal UA 同时包含 WorkBuddy/ 与 workbuddy-ai/）
+	if strings.Contains(ua, "workbuddy-ai/") {
+		return "workbuddy-ai"
+	}
+	// 3. CN 域名/URL
+	if matchesDomainSignal(targetURL, xDomain, "copilot.tencent.com") ||
+		matchesDomainSignal(targetURL, xDomain, "codebuddy.cn") {
+		return "workbuddy"
+	}
+	// 4. CN UA
+	if strings.Contains(ua, "workbuddy/") {
+		return "workbuddy"
+	}
+	// 5. IDE / CodeBuddy 头兜底
+	if strings.EqualFold(ideType, "WorkBuddy") ||
+		strings.EqualFold(ideName, "WorkBuddy") ||
+		codeBuddyReq != "" {
+		if matchesDomainSignal(targetURL, xDomain, "workbuddy.ai") ||
+			strings.Contains(ua, "workbuddy-ai") {
+			return "workbuddy-ai"
+		}
+		return "workbuddy"
+	}
+	return ""
+}
+
+func matchesDomainSignal(rawURL, xDomain, domainSuffix string) bool {
+	if hostMatchesSuffix(extractURLHost(rawURL), domainSuffix) {
+		return true
+	}
+	return hostMatchesSuffix(extractDomainHost(xDomain), domainSuffix)
+}
+
+func extractURLHost(rawURL string) string {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return ""
+	}
+	if u, err := url.Parse(trimmed); err == nil && u.Hostname() != "" {
+		return strings.ToLower(u.Hostname())
+	}
+	return ""
+}
+
+func extractDomainHost(rawDomain string) string {
+	trimmed := strings.TrimSpace(rawDomain)
+	if trimmed == "" {
+		return ""
+	}
+	if !strings.Contains(trimmed, "://") {
+		trimmed = "https://" + trimmed
+	}
+	if u, err := url.Parse(trimmed); err == nil && u.Hostname() != "" {
+		return strings.ToLower(u.Hostname())
+	}
+	return ""
+}
+
+func hostMatchesSuffix(host, domainSuffix string) bool {
+	if host == "" || domainSuffix == "" {
+		return false
+	}
+	return host == domainSuffix || strings.HasSuffix(host, "."+domainSuffix)
+}
+
 // applyChannelPrepare 渠道内容与请求头适配（WorkBuddy CN/AI 11128、fitTools、确定性 ID、gzip、响应清理等）。
 func (f *Forwarder) applyChannelPrepare(req *ForwardRequest, body []byte) ChannelPrepared {
-	headers := req.ForwardHeaders
-	if headers == nil {
-		return ChannelPrepared{Body: body, Headers: headers}
+	if req == nil {
+		return ChannelPrepared{Body: body}
 	}
-	ch := strings.TrimSpace(headers.Get(RewriteChannelHeader))
+	headers := req.ForwardHeaders
+	ch := strings.TrimSpace(headerGetCI(headers, RewriteChannelHeader))
+	usedFallback := false
+	if ch == "" {
+		ch = DetectWorkBuddyFallbackChannel(req.TargetBaseURL, headers)
+		usedFallback = ch != ""
+	}
 	if ch == "" {
 		return ChannelPrepared{Body: body, Headers: headers}
 	}
+	if usedFallback {
+		f.logger().Info("proxy.forward: 触发 WorkBuddy 渠道特征兜底",
+			"detectedChannel", ch,
+			"targetPath", req.TargetPath,
+			"targetHost", logging.SafeHost(req.TargetBaseURL),
+		)
+	} else {
+		f.logger().Debug("proxy.forward: 应用渠道适配器",
+			"channel", ch,
+			"targetPath", req.TargetPath,
+			"source", "header",
+		)
+	}
 	if f.ChannelPrepare != nil {
 		cloned := cloneHeader(headers)
+		if cloned == nil {
+			cloned = http.Header{}
+		}
+		if usedFallback {
+			cloned.Set(RewriteChannelHeader, ch)
+		}
 		prep := f.ChannelPrepare(ch, req.TargetPath, cloned, body)
 		if prep.Headers == nil {
 			prep.Headers = cloned
@@ -704,12 +905,8 @@ func (f *Forwarder) send(ctx context.Context, req *ForwardRequest, forwardHeader
 			httpReq.Header.Set("anthropic-version", "2023-06-01")
 		}
 		if isBearer {
-			beta := strings.TrimSpace(headerGetCI(forwardHeaders, "anthropic-beta"))
-			if beta == "" {
-				httpReq.Header.Set("anthropic-beta", "oauth-2025-04-20")
-			} else if !strings.Contains(strings.ToLower(beta), "oauth-2025-04-20") {
-				httpReq.Header.Set("anthropic-beta", beta+",oauth-2025-04-20")
-			}
+			mergedBeta := mergeCommaTokensCI(headerValuesCI(forwardHeaders, "anthropic-beta"), "oauth-2025-04-20")
+			httpReq.Header.Set("anthropic-beta", mergedBeta)
 		}
 	case strings.EqualFold(proto, "Gemini"):
 		httpReq.Header.Set("x-goog-api-key", apiKey)
@@ -725,7 +922,8 @@ func (f *Forwarder) send(ctx context.Context, req *ForwardRequest, forwardHeader
 		lk := strings.ToLower(k)
 		switch lk {
 		case "authorization", "x-api-key", "x-goog-api-key", "anthropic-version", "host", "content-length",
-			"x-aitool-rewrite-channel", "x-aitool-force-stream", "x-aitool-auth-mode":
+			"x-aitool-rewrite-channel", "x-aitool-force-stream", "x-aitool-auth-mode",
+			"x-aitool-schema-mode", "x-aitool-prompt-mode", "x-aitool-tool-mode":
 			continue // 保留上文设置的鉴权头；禁透传 hop 与内部标记头
 		case "anthropic-beta":
 			if httpReq.Header.Get("anthropic-beta") != "" {
@@ -851,6 +1049,45 @@ func headerGetCI(h http.Header, key string) string {
 		}
 	}
 	return ""
+}
+
+func headerValuesCI(h http.Header, key string) []string {
+	if h == nil {
+		return nil
+	}
+	var out []string
+	for k, vs := range h {
+		if strings.EqualFold(k, key) {
+			out = append(out, vs...)
+		}
+	}
+	return out
+}
+
+func mergeCommaTokensCI(baseValues []string, additions ...string) string {
+	var tokens []string
+	seen := make(map[string]struct{})
+	appendRaw := func(raw string) {
+		for _, part := range strings.Split(raw, ",") {
+			tok := strings.TrimSpace(part)
+			if tok == "" {
+				continue
+			}
+			lk := strings.ToLower(tok)
+			if _, exists := seen[lk]; exists {
+				continue
+			}
+			seen[lk] = struct{}{}
+			tokens = append(tokens, tok)
+		}
+	}
+	for _, v := range baseValues {
+		appendRaw(v)
+	}
+	for _, v := range additions {
+		appendRaw(v)
+	}
+	return strings.Join(tokens, ",")
 }
 
 func geminiPayloadHasFinishReason(payload string) bool {

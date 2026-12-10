@@ -12,6 +12,7 @@ import (
 	"github.com/kaixin1995/AITool/go/internal/domain"
 	"github.com/kaixin1995/AITool/go/internal/logging"
 	"github.com/kaixin1995/AITool/go/internal/metadata"
+	"github.com/kaixin1995/AITool/go/internal/netpolicy"
 	sqlite "github.com/kaixin1995/AITool/go/plugins/storage/sqlite"
 )
 
@@ -110,8 +111,14 @@ func TestTieredCooldownAndStrictFallback(t *testing.T) {
 	if !ClientErrorBlocksFallback(true, 400, `{"error":"invalid parameter: temperature"}`) {
 		t.Fatal("strict mode should block malformed 400 fallback")
 	}
+	if !ClientErrorBlocksFallback(true, 400, `{"error":{"message":"X-OpenAI-Internal-Codex-Responses-Lite requires parallel_tool_calls to be false","type":"invalid_request_error","param":"parallel_tool_calls","code":"unsupported_value"}}`) {
+		t.Fatal("strict mode should block unsupported_value 400 fallback")
+	}
 	if ClientErrorBlocksFallback(true, 400, `{"error":"model_not_found"}`) {
 		t.Fatal("model_not_found 400 should allow fallback")
+	}
+	if ClientErrorBlocksFallback(true, 400, `{"error":{"message":"model gpt-9 is unsupported on this endpoint","code":"unsupported_value"}}`) {
+		t.Fatal("model-level unsupported error should still allow fallback")
 	}
 }
 
@@ -152,5 +159,65 @@ func TestWorkBuddyChannelRewriteAndAntigravityChunkedForwarder(t *testing.T) {
 	})
 	if !res.Success || gotCustom != "" || gotAuth != "Bearer tok" || gotContentLength != -1 || !strings.Contains(gotBody, "new") {
 		t.Fatalf("unexpected forward result: res=%+v customHdr=%q auth=%q cl=%d body=%q", res, gotCustom, gotAuth, gotContentLength, gotBody)
+	}
+}
+
+func TestPreorderCandidatesRespectsModelPriorityTiers(t *testing.T) {
+	b, err := sqlite.Open(t.TempDir()+"/tier_policy.db", logging.Discard())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	ctx := context.Background()
+	if err := b.InitializeDatabase(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	clk := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	now := domain.FormatDbTime(clk)
+	_, err = b.Writer().ExecContext(ctx, `INSERT INTO Sites (Id, Name, BaseUrl, EndpointPathMode, ApiKey, ProtocolType, ClientEmulation, IsEnabled, SupportsOpenAi, SupportsAnthropic, SupportsResponses, ManagedSource, CreatedAt) VALUES
+		('site-oauth-1','OAuth1','https://api','standard-root','k','OpenAI','CodexCli',1,0,0,1,'Codex',?),
+		('site-oauth-2','OAuth2','https://api','standard-root','k','OpenAI','CodexCli',1,0,0,1,'Codex',?),
+		('site-relay-1','Relay1','https://relay','standard-root','rk','OpenAI','None',1,1,0,1,NULL,?)`, now, now, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// OAuth1 重置较晚（+5h），OAuth2 重置较早（+2h），Relay1 的 SiteKey 有更早重置（+30m）但 ModelPriority=1 属于兜底梯队。
+	resetLate := fmt.Sprintf(`{"resetAt":"%s"}`, clk.Add(5*time.Hour).Format(time.RFC3339))
+	resetEarly := fmt.Sprintf(`{"resetAt":"%s"}`, clk.Add(2*time.Hour).Format(time.RFC3339))
+	resetRelaySoon := fmt.Sprintf(`{"resetAt":"%s"}`, clk.Add(30*time.Minute).Format(time.RFC3339))
+	_, err = b.Writer().ExecContext(ctx, `INSERT INTO CodexAccounts (Id, DisplayName, IsDisplayNameCustom, LinkedSiteId, IsEnabled, RequiresReauth, DisabledByFeatureToggle, ManuallyDisabled, IsQuotaCooling, LastQuotaRawJson, CreatedAt) VALUES
+		('acc-1','OAuth1',0,'site-oauth-1',1,0,0,0,0,?,?),
+		('acc-2','OAuth2',0,'site-oauth-2',1,0,0,0,0,?,?)`, resetLate, now, resetEarly, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = b.Writer().ExecContext(ctx, `INSERT INTO SiteKeys (Id, SiteId, KeyValue, Priority, IsEnabled, CreatedAt, LastQuotaRawJson) VALUES
+		('key-relay-1','site-relay-1','rk',0,1,?,?)`, now, resetRelaySoon)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	policy := NewCandidatePolicy(b.Reader(), NewCircuitStore(0, 0), nil)
+	policy.Now = func() time.Time { return clk }
+
+	rOAuth1 := &metadata.RouteTarget{
+		SiteId: "site-oauth-1", SiteName: "OAuth1", ModelPriority: 0, InstancePriority: 0,
+		AccountIdentity: &netpolicy.AccountIdentity{ProviderKey: "codex", AccountID: "acc-1"},
+	}
+	rOAuth2 := &metadata.RouteTarget{
+		SiteId: "site-oauth-2", SiteName: "OAuth2", ModelPriority: 0, InstancePriority: 1,
+		AccountIdentity: &netpolicy.AccountIdentity{ProviderKey: "codex", AccountID: "acc-2"},
+	}
+	rRelay := &metadata.RouteTarget{
+		SiteId: "site-relay-1", SiteKeyId: "key-relay-1", SiteName: "Relay1", ModelPriority: 1, InstancePriority: 0,
+	}
+
+	ordered := policy.PreorderCandidates(ctx, []*metadata.RouteTarget{rOAuth1, rOAuth2, rRelay}, true, "")
+	if len(ordered) != 3 {
+		t.Fatalf("expected 3 routes, got %d", len(ordered))
+	}
+	if ordered[0].SiteId != "site-oauth-2" || ordered[1].SiteId != "site-oauth-1" || ordered[2].SiteId != "site-relay-1" {
+		t.Fatalf("unexpected tier order: [%s, %s, %s]", ordered[0].SiteId, ordered[1].SiteId, ordered[2].SiteId)
 	}
 }

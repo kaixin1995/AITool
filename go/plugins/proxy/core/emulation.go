@@ -12,11 +12,15 @@ import (
 
 	"github.com/kaixin1995/AITool/go/internal/clientemulation"
 	"github.com/kaixin1995/AITool/go/internal/domain"
+	"github.com/kaixin1995/AITool/go/internal/metadata"
 )
 
-// 频道/强制流式内部标记头（WorkBuddy 预设注入；桥接层消费）。
+// 频道/强制流式及全栈 Payload 虚拟化内部标记头（均在出站发送前剥离，严禁泄漏给上游）。
 const (
 	RewriteChannelHeader = "X-AITool-Rewrite-Channel"
+	SchemaModeHeader     = "X-AITool-Schema-Mode"
+	PromptModeHeader     = "X-AITool-Prompt-Mode"
+	ToolModeHeader       = "X-AITool-Tool-Mode"
 	// ForceStreamHeader 已在 forward.go 定义。
 
 	// WorkBuddy 客户端常量（对齐官方 5.9.3 / CLI 2.165.0 抓包及 magpie-plugins）。
@@ -28,14 +32,15 @@ const (
 
 // Antigravity UA（对齐 .NET GoogleAccountKinds）。
 const (
-	AntigravityCliUA     = "antigravity/cli/1.5.14 (aidev_client; os_type=windows; arch=amd64; cl=1026970498; auth_method=consumer)"
-	AntigravityDesktopUA = "antigravity/hub/2.34.0 (aidev_client; os_type=windows; arch=amd64; cl=1026637980)"
+	AntigravityCliUA     = "antigravity/cli/1.5.16 (aidev_client; os_type=windows; arch=amd64; cl=1026970498; auth_method=consumer)"
+	AntigravityDesktopUA = "antigravity/hub/2.38.0 (aidev_client; os_type=windows; arch=amd64; cl=1026637980)"
 )
 
 // Claude Desktop / Kimi 等预设的常量（与 .NET 逐字一致）。
 const (
-	ClaudeDesktopUA = "claude-cli/2.1.326 (external, local-agent, agent-sdk/0.3.326)"
-	KimiUA          = "kimi-cli/1.5.3 (external, cli, agent-sdk/0.3.53)"
+	ClaudeDesktopUA            = "claude-cli/2.1.337 (external, local-agent, agent-sdk/0.3.326)"
+	ClaudeDesktopAnthropicBeta = "claude-code-20250219,context-1m-2025-08-07,interleaved-thinking-2025-05-14,thinking-token-count-2026-05-13,context-management-2025-06-27,prompt-caching-scope-2026-01-05,mid-conversation-system-2026-04-07,advanced-tool-use-2025-11-20,tool-search-tool-2025-10-19,effort-2025-11-24"
+	KimiUA                     = "kimi-cli/1.5.3 (external, cli, agent-sdk/0.3.53)"
 )
 
 // ResolveHeaders 预设求值 + 显式覆盖（extraHeaders 后到先得）。
@@ -60,17 +65,17 @@ func ResolveHeaders(preset string, extraHeaders map[string]string, modelName, pr
 // PresetHeaderTemplates 预设模板（未求值形态；控制面/调试展示用）。
 func PresetHeaderTemplates(preset, modelName, projectID string, isAntigravity bool) map[string]string {
 	h := map[string]string{}
-	normalized := domain.NormalizeEmulation(preset)
+	normalized := metadata.NormalizeEmulationPreservingCustom(preset)
 	switch normalized {
 	case domain.EmulationOpenCode:
-		h["User-Agent"] = "opencode/1.18.18 ai-sdk/provider-utils/4.0.23 runtime/node.js/24"
+		h["User-Agent"] = "opencode/1.19.6 ai-sdk/provider-utils/4.0.23 runtime/node.js/24"
 		h["x-session-affinity"] = "ses_${nanoid:20}"
 		h["x-session-id"] = "ses_${nanoid:20}"
 		h["x-opencode-client"] = "cli"
 		h["x-opencode-project"] = "global"
 		h["x-opencode-request"] = "msg_${nanoid:12}"
 	case domain.EmulationClaudeCode:
-		h["User-Agent"] = "claude-cli/2.1.241 (external, claude-vscode, agent-sdk/0.3.241)"
+		h["User-Agent"] = "claude-cli/2.1.337 (external, claude-vscode, agent-sdk/0.3.241)"
 		h["X-Claude-Code-Session-Id"] = "${guid}"
 		h["X-Stainless-Arch"] = "x64"
 		h["X-Stainless-Lang"] = "js"
@@ -89,7 +94,7 @@ func PresetHeaderTemplates(preset, modelName, projectID string, isAntigravity bo
 			h[k] = v
 		}
 	case domain.EmulationCodexCli:
-		h["User-Agent"] = "Codex Desktop/0.153.3 (Windows 10.0.19045; x86_64) unknown (Codex Desktop; 26.818.61809)"
+		h["User-Agent"] = "Codex Desktop/0.174.0 (Windows 10.0.19045; x86_64) unknown (Codex Desktop; 26.818.61809)"
 		h["Originator"] = "Codex Desktop"
 		h["Session-Id"] = "${guid}"
 		h["Thread-Id"] = "${guid}"
@@ -99,7 +104,7 @@ func PresetHeaderTemplates(preset, modelName, projectID string, isAntigravity bo
 		h["X-Codex-Window-Id"] = "${guid}:0"
 		h["X-Oai-Attestation"] = "{\"v\":1,\"s\":0,\"t\":\"v1.o2plcnJvcl9jb2RlAWlidW5kbGVfaWRwY29tLm9wZW5haS5jb2RleGFmWE6nAAEBgWV6aC1DTgJlemgtQ04DbUFzaWEvU2hhbmdoYWkEGQu4BQEGeCRmYTYxN2M0Yi0wMzhiLTQwYmMtOTk0OC0xNTE5ZWY2ODQ0NmE\"}"
 	case domain.EmulationCodexVsCode:
-		h["User-Agent"] = "codex_vscode/0.149.0-alpha.4.1 (Windows 10.0.19045; x86_64) unknown (VS Code; 26.818.41705)"
+		h["User-Agent"] = "codex_vscode/0.174.0 (Windows 10.0.19045; x86_64) unknown (VS Code; 26.818.41705)"
 		h["Originator"] = "codex_vscode"
 		h["Session-Id"] = "${guid}"
 		h["Thread-Id"] = "${guid}"
@@ -108,7 +113,7 @@ func PresetHeaderTemplates(preset, modelName, projectID string, isAntigravity bo
 		h["X-Codex-Turn-Metadata"] = "{\"installation_id\":\"${guid}\",\"session_id\":\"${guid}\",\"thread_id\":\"${guid}\",\"agent_name\":\"/root\",\"turn_id\":\"${guid}\",\"window_id\":\"${guid}:0\",\"request_kind\":\"turn\",\"thread_source\":\"system\",\"sandbox\":\"windows_elevated\",\"sandbox_mode\":\"read-only\",\"auto_review_enabled\":false,\"node_repl_auto_review_required\":false,\"node_repl_disabled\":false,\"turn_started_at_unix_ms\":${timestamp_ms}}"
 		h["X-Codex-Window-Id"] = "${guid}:0"
 	case domain.EmulationZCode:
-		h["User-Agent"] = "ZCode/3.9.1 ai-sdk/provider-utils/4.0.27 runtime/node.js/24"
+		h["User-Agent"] = "ZCode/4.1.2 ai-sdk/provider-utils/4.0.27 runtime/node.js/24"
 		h["http-referer"] = "https://zcode.z.ai"
 		h["x-client-language"] = "zh-CN"
 		h["x-client-timezone"] = "Asia/Shanghai"
@@ -121,14 +126,14 @@ func PresetHeaderTemplates(preset, modelName, projectID string, isAntigravity bo
 		h["x-session-id"] = "${guid}"
 		h["x-title"] = "Z Code@electron"
 		h["x-zcode-agent"] = "glm"
-		h["x-zcode-app-version"] = "3.9.1"
+		h["x-zcode-app-version"] = "4.1.2"
 		h["x-zcode-session-type"] = "main"
 		h["x-zcode-trace-id"] = "${guid}"
 	case domain.EmulationAntigravity, domain.EmulationAntigravityDesktop:
-		if normalized == domain.EmulationAntigravity || isAntigravity {
-			h["User-Agent"] = AntigravityCliUA
-		} else {
+		if normalized == domain.EmulationAntigravityDesktop {
 			h["User-Agent"] = AntigravityDesktopUA
+		} else {
+			h["User-Agent"] = AntigravityCliUA
 		}
 		h["Content-Type"] = "application/json"
 		h["Accept-Encoding"] = "gzip"
@@ -207,7 +212,7 @@ func ClaudeDesktopHeaderTemplates() map[string]string {
 		"User-Agent":                                ClaudeDesktopUA,
 		"Anthropic-Client-Platform":                 "desktop_app",
 		"Anthropic-Client-Version":                  "6.6395.0",
-		"Anthropic-Beta":                            "claude-code-20250219,interleaved-thinking-2025-05-14,tool-search-tool-2025-10-19,effort-2025-11-24",
+		"Anthropic-Beta":                            ClaudeDesktopAnthropicBeta,
 		"Anthropic-Dangerous-Direct-Browser-Access": "true",
 		"Anthropic-Version":                         "2023-06-01",
 		"X-App":                                     "cli",
@@ -223,12 +228,12 @@ func ClaudeDesktopHeaderTemplates() map[string]string {
 	}
 }
 
-// ResolveEffectivePreset 有效预设（Google 托管强制 Antigravity/Codex 托管回退 CodexCli）。
+// ResolveEffectivePreset 有效预设（Google 托管强制 Antigravity/Codex 托管回退 CodexCli；保留自定义档案 Key）。
 func ResolveEffectivePreset(emulation, protocolType, managedSource string) string {
 	if strings.EqualFold(managedSource, domain.ManagedSourceGoogle) {
 		return domain.EmulationAntigravity
 	}
-	normalized := domain.NormalizeEmulation(emulation)
+	normalized := metadata.NormalizeEmulationPreservingCustom(emulation)
 	if normalized != domain.EmulationNone {
 		return normalized
 	}

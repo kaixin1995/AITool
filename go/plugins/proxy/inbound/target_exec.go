@@ -8,6 +8,7 @@ import (
 
 	"github.com/kaixin1995/AITool/go/internal/metadata"
 	protocore "github.com/kaixin1995/AITool/go/plugins/protocols/core"
+	"github.com/kaixin1995/AITool/go/plugins/protocols/virtualizer"
 	core "github.com/kaixin1995/AITool/go/plugins/proxy/core"
 )
 
@@ -49,10 +50,10 @@ type TargetStreamHandle struct {
 func (p *Plugin) prepareTargetForward(
 	ctx context.Context,
 	in TargetExecInput,
-) (fwdReq *core.ForwardRequest, actualProto string, preparedBody []byte, release func(), earlyFail *core.ForwardResult) {
+) (fwdReq *core.ForwardRequest, actualProto string, preparedBody []byte, virtBody []byte, virtSession *virtualizer.Session, release func(), earlyFail *core.ForwardResult) {
 	cand := in.Candidate
 	if cand == nil {
-		return nil, "", nil, nil, &core.ForwardResult{StatusCode: http.StatusBadRequest, ErrorMessage: "candidate is nil"}
+		return nil, "", nil, nil, nil, nil, &core.ForwardResult{StatusCode: http.StatusBadRequest, ErrorMessage: "candidate is nil"}
 	}
 	actualProto = strings.TrimSpace(in.ActualProtocol)
 	if actualProto == "" {
@@ -80,7 +81,7 @@ func (p *Plugin) prepareTargetForward(
 		limitKey := cand.SiteId + "|" + cand.SiteKeyId + "|" + cand.SiteModelName
 		slot := p.d.Concurrency.Acquire(ctx, limitKey, cand.MaxConcurrency, mode, qt)
 		if !slot.Acquired {
-			return nil, actualProto, nil, nil, &core.ForwardResult{
+			return nil, actualProto, nil, nil, nil, nil, &core.ForwardResult{
 				StatusCode:   http.StatusTooManyRequests,
 				ErrorMessage: "model concurrency limit reached",
 			}
@@ -94,13 +95,16 @@ func (p *Plugin) prepareTargetForward(
 		lease, lerr := p.d.OAuth.ResolveCredential(ctx, cand)
 		if lerr != nil {
 			releaseAll()
-			return nil, actualProto, nil, nil, &core.ForwardResult{
+			return nil, actualProto, nil, nil, nil, nil, &core.ForwardResult{
 				StatusCode:   http.StatusBadGateway,
 				ErrorMessage: "forward_credential_invalid: " + lerr.Error(),
 			}
 		}
 		if lease != nil {
 			oauthLease = lease
+			if lease.Release != nil {
+				rels = append(rels, lease.Release)
+			}
 			if lease.APIKey != "" {
 				apiKey = lease.APIKey
 			}
@@ -116,7 +120,7 @@ func (p *Plugin) prepareTargetForward(
 		eg, egErr := p.d.Egress.ResolveForForward(ctx, cand, purpose)
 		if egErr != nil {
 			releaseAll()
-			return nil, actualProto, nil, nil, &core.ForwardResult{
+			return nil, actualProto, nil, nil, nil, nil, &core.ForwardResult{
 				StatusCode:   http.StatusBadGateway,
 				ErrorMessage: "egress policy failed: " + egErr.Error(),
 			}
@@ -136,13 +140,13 @@ func (p *Plugin) prepareTargetForward(
 			extraCompat = append(extraCompat, p.d.DeclarativeCompat(cand.ExternalModelName)...)
 		}
 	}
-	prepBody, targetPath, upstreamStream, _, prepErr := prepareCandidateRequest(
+	prepBody, vBody, vSess, targetPath, _, _, prepErr := prepareCandidateRequest(
 		in.ClientProtocol, actualProto, in.RawBody, cand,
-		in.EnableStreaming, in.ReasoningEffort, false, false, false, false, false, p.d.Converters, extraCompat...,
+		in.EnableStreaming, in.ReasoningEffort, false, false, false, false, false, nil, "", p.d.HeaderProfiles, p.d.Converters, extraCompat...,
 	)
 	if prepErr != nil {
 		releaseAll()
-		return nil, actualProto, in.RawBody, nil, &core.ForwardResult{
+		return nil, actualProto, in.RawBody, vBody, vSess, nil, &core.ForwardResult{
 			StatusCode:   http.StatusBadRequest,
 			ErrorMessage: "protocol conversion failed: " + prepErr.Error(),
 		}
@@ -151,10 +155,13 @@ func (p *Plugin) prepareTargetForward(
 	headers, herr := resolveCandidateHeaders(cand, actualProto, isAntigravity, nil, p.d.HeaderProfiles, prepBody)
 	if herr != nil {
 		releaseAll()
-		return nil, actualProto, prepBody, nil, &core.ForwardResult{
+		return nil, actualProto, prepBody, vBody, vSess, nil, &core.ForwardResult{
 			StatusCode:   http.StatusBadRequest,
 			ErrorMessage: "candidate header invalid: " + herr.Error(),
 		}
+	}
+	if strings.EqualFold(actualProto, "Responses") && protocore.IsCodexTarget(cand.BaseUrl) && hasCodexResponsesLiteHeader(headers) {
+		prepBody = protocore.EnsureCodexResponsesLiteParallelToolCallsFalse(prepBody)
 	}
 
 	if p.d.SessionGuard != nil && strings.TrimSpace(in.SessionClientScope) != "" {
@@ -162,7 +169,7 @@ func (p *Plugin) prepareTargetForward(
 		isoBody, isoHdrs, serr := p.d.SessionGuard.Apply(ctx, captured, cand, actualProto, isAntigravity, prepBody, headers)
 		if serr != nil {
 			releaseAll()
-			return nil, actualProto, prepBody, nil, &core.ForwardResult{
+			return nil, actualProto, prepBody, vBody, vSess, nil, &core.ForwardResult{
 				StatusCode:   http.StatusBadRequest,
 				ErrorMessage: "session isolation failed: " + serr.Error(),
 			}
@@ -188,7 +195,10 @@ func (p *Plugin) prepareTargetForward(
 		TargetModelName:          cand.SiteModelName,
 		RequestBody:              in.RawBody,
 		PreparedRequestBody:      prepBody,
-		EnableStreaming:          upstreamStream,
+		// 与主代理链路 pipeline.go 保持一致：EnableStreaming 表示调用方是否为流式。
+		// 当调用方非流式（ForwardTarget）而 prepBody 因 Codex/强制流式渠道被设为 stream:true 时，
+		// Forwarder.Forward 会走 forceUpstreamStream 将 SSE 完整缓冲并聚合成 JSON 写回 res.Body。
+		EnableStreaming:          in.EnableStreaming,
 		RequestTimeoutSeconds:    timeoutSec,
 		RetryCount:               maxInt(in.RetryCount, 0),
 		RateLimitRetryCount:      maxInt(in.RateLimitRetryCount, 0),
@@ -200,9 +210,8 @@ func (p *Plugin) prepareTargetForward(
 	}
 	if oauthLease != nil {
 		if oauthLease.RefreshToken != nil {
-			fwdReq.RefreshAPIKey = func(oldKey string) (string, error) {
-				tok, _, err := oauthLease.RefreshToken(ctx, oldKey)
-				return tok, err
+			fwdReq.RefreshAPIKeyEx = func(oldKey string) (string, bool, error) {
+				return oauthLease.RefreshToken(ctx, oldKey)
 			}
 		}
 		if oauthLease.InvalidateSnapshot != nil {
@@ -216,12 +225,13 @@ func (p *Plugin) prepareTargetForward(
 			}
 		}
 	}
-	return fwdReq, actualProto, prepBody, releaseAll, nil
+	return fwdReq, actualProto, prepBody, vBody, vSess, releaseAll, nil
 }
 
 // ForwardTarget 非流式执行单目标（复用完整 OAuth / Egress / SessionIsolation / ProtocolBridge）。
 func (p *Plugin) ForwardTarget(ctx context.Context, in TargetExecInput) TargetExecResult {
-	fwdReq, actualProto, prepBody, rel, early := p.prepareTargetForward(ctx, in)
+	in.EnableStreaming = false
+	fwdReq, actualProto, prepBody, vBody, vSess, rel, early := p.prepareTargetForward(ctx, in)
 	if early != nil {
 		return TargetExecResult{Forward: early, RequestBody: in.RawBody, ActualProtocol: actualProto}
 	}
@@ -230,8 +240,8 @@ func (p *Plugin) ForwardTarget(ctx context.Context, in TargetExecInput) TargetEx
 	}
 	res := p.d.Forwarder.Forward(ctx, fwdReq)
 	adapted := res.Body
-	if res.Success && !strings.EqualFold(in.ClientProtocol, actualProto) {
-		if converted, ok, _ := adaptNonStreamResponse(in.ClientProtocol, actualProto, res, in.RawBody, in.Candidate, false, false, p.d.Converters); ok && len(converted) > 0 {
+	if res.Success && (!strings.EqualFold(in.ClientProtocol, actualProto) || (vSess != nil && vSess.Active())) {
+		if converted, ok, _ := adaptNonStreamResponse(in.ClientProtocol, actualProto, res, vBody, in.Candidate, false, false, p.d.Converters, vSess); ok && len(converted) > 0 {
 			adapted = converted
 		}
 	}
@@ -246,7 +256,7 @@ func (p *Plugin) ForwardTarget(ctx context.Context, in TargetExecInput) TargetEx
 // OpenTargetStream 打开上游流式 SSE 连接（带 401 刷新/429 退避/重试与完整释放钩子）。
 func (p *Plugin) OpenTargetStream(ctx context.Context, in TargetExecInput) TargetStreamHandle {
 	in.EnableStreaming = true
-	fwdReq, actualProto, prepBody, rel, early := p.prepareTargetForward(ctx, in)
+	fwdReq, actualProto, prepBody, _, _, rel, early := p.prepareTargetForward(ctx, in)
 	if early != nil {
 		return TargetStreamHandle{Failed: early, ActualProtocol: actualProto, RequestBody: in.RawBody}
 	}

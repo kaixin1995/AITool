@@ -135,6 +135,7 @@ func toInboundTargetExec(req chat.TargetRequest) inbound.TargetExecInput {
 }
 
 // ChatCircuitAdapter 将 CircuitStore 适配为 chat.CircuitRecorder。
+// 后台对话调试只读熔断状态，严禁反写生产路由熔断器，避免人工调参/测试污染生产流量。
 type ChatCircuitAdapter struct {
 	Store *coreproxy.CircuitStore
 }
@@ -146,22 +147,9 @@ func (c *ChatCircuitAdapter) IsBlocked(key [16]byte) bool {
 	return c.Store.IsBlocked(key)
 }
 
-func (c *ChatCircuitAdapter) Succeed(key [16]byte) {
-	if c != nil && c.Store != nil {
-		c.Store.Succeed(key)
-	}
-}
+func (c *ChatCircuitAdapter) Succeed(key [16]byte) {}
 
-func (c *ChatCircuitAdapter) Block(key [16]byte, siteID, siteName, siteModel, upstreamModel string) {
-	if c != nil && c.Store != nil {
-		c.Store.Block(key, &coreproxy.CircuitRouteMeta{
-			SiteId:        siteID,
-			SiteName:      siteName,
-			SiteModel:     siteModel,
-			UpstreamModel: upstreamModel,
-		})
-	}
-}
+func (c *ChatCircuitAdapter) Block(key [16]byte, siteID, siteName, siteModel, upstreamModel string) {}
 
 // NewUsageRecorder 将异步批写队列适配为可观测性插件共享的日志记录函数。
 func NewUsageRecorder(w *coreproxy.UsageLogWriter) func(*domain.ProxyUsageLog) {

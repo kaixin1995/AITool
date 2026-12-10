@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
@@ -56,7 +57,7 @@ func (p *AnthropicPlugin) handleMessages(w http.ResponseWriter, r *http.Request)
 	}
 	rawBody, err := readLimitedBody(r)
 	if err != nil {
-		writeAnthropicError(w, http.StatusBadRequest, "invalid_request_error", "Failed to read request body.")
+		writeInboundBodyReadError(w, err, true)
 		return
 	}
 	var root map[string]any
@@ -98,7 +99,7 @@ func (p *AnthropicPlugin) handleCountTokens(w http.ResponseWriter, r *http.Reque
 	}
 	rawBody, err := readLimitedBody(r)
 	if err != nil {
-		writeAnthropicError(w, http.StatusBadRequest, "invalid_request_error", "Failed to read request body.")
+		writeInboundBodyReadError(w, err, true)
 		return
 	}
 	var root map[string]any
@@ -115,10 +116,16 @@ func (p *AnthropicPlugin) handleCountTokens(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	// 若命中原生 Anthropic 上游且非受限目标，优先透传上游 count_tokens，失败后退回本地精确估算。
+	// 若命中原生 Anthropic 上游，完整经过时间窗、OAuth 发送边界、出口网络隔离（Fail-Closed）与会话隔离后转发，
+	// 无可用合规候选或上游失败则安全退回本地精确估算。
 	if pipe.d.Cache != nil && pipe.d.Forwarder != nil {
 		if routes, rerr := pipe.d.Cache.GetRouteTargets(r.Context(), modelName); rerr == nil {
-			for _, cand := range routes {
+			available := filterAvailableRoutes(routes, time.Now())
+			var capturedSession any
+			if pipe.d.SessionGuard != nil {
+				capturedSession = pipe.d.SessionGuard.Capture(ak.Id, r.Header, rawBody, modelName)
+			}
+			for _, cand := range available {
 				if p.d.Circuits != nil && p.d.Circuits.IsBlocked(cand.CircuitKey) {
 					continue
 				}
@@ -126,14 +133,66 @@ func (p *AnthropicPlugin) handleCountTokens(w http.ResponseWriter, r *http.Reque
 				if !strings.EqualFold(actualProto, "Anthropic") {
 					continue
 				}
+				apiKey := cand.ApiKey
+				var oauthRelease func()
+				var oauthLease *OAuthLease
+				if pipe.d.OAuth != nil {
+					lease, lerr := pipe.d.OAuth.ResolveCredential(r.Context(), cand)
+					if lerr != nil {
+						continue
+					}
+					if lease != nil {
+						oauthLease = lease
+						oauthRelease = lease.Release
+						if lease.APIKey != "" {
+							apiKey = lease.APIKey
+						}
+					}
+				}
+				var egressClient *http.Client
+				var egressRelease func()
+				if pipe.d.Egress != nil {
+					eg, egErr := pipe.d.Egress.ResolveForForward(r.Context(), cand, "proxy")
+					if egErr != nil {
+						if oauthRelease != nil {
+							oauthRelease()
+						}
+						continue
+					}
+					egressClient = eg.Client
+					egressRelease = eg.Release
+				}
 				isAnti := isGoogleManagedTarget(cand.BaseUrl, cand.ManagedSource)
 				bodyCopy := rewriteModelField(rawBody, cand.SiteModelName)
-				hdrs, _ := resolveCandidateHeaders(cand, actualProto, isAnti, r.Header, pipe.d.HeaderProfiles, bodyCopy)
-				res := pipe.d.Forwarder.Forward(r.Context(), &proxycore.ForwardRequest{
+				hdrs, herr := resolveCandidateHeaders(cand, actualProto, isAnti, r.Header, pipe.d.HeaderProfiles, bodyCopy)
+				if herr != nil {
+					if egressRelease != nil {
+						egressRelease()
+					}
+					if oauthRelease != nil {
+						oauthRelease()
+					}
+					continue
+				}
+				if pipe.d.SessionGuard != nil && capturedSession != nil {
+					isoBody, isoHdrs, isoErr := pipe.d.SessionGuard.Apply(r.Context(), capturedSession, cand, actualProto, isAnti, bodyCopy, hdrs)
+					if isoErr != nil {
+						if egressRelease != nil {
+							egressRelease()
+						}
+						if oauthRelease != nil {
+							oauthRelease()
+						}
+						continue
+					}
+					bodyCopy = isoBody
+					hdrs = isoHdrs
+				}
+				fwdReq := &proxycore.ForwardRequest{
 					TargetBaseURL:         cand.BaseUrl,
 					EndpointPathMode:      cand.EndpointPathMode,
 					TargetPath:            "messages/count_tokens",
-					TargetAPIKey:          cand.ApiKey,
+					TargetAPIKey:          apiKey,
 					ProtocolType:          "Anthropic",
 					TargetModelName:       cand.SiteModelName,
 					PreparedRequestBody:   bodyCopy,
@@ -141,7 +200,20 @@ func (p *AnthropicPlugin) handleCountTokens(w http.ResponseWriter, r *http.Reque
 					ForwardHeaders:        hdrs,
 					ManagedSource:         cand.ManagedSource,
 					IsGoogleAccount:       isAnti,
-				})
+					Client:                egressClient,
+				}
+				if oauthLease != nil && oauthLease.RefreshToken != nil {
+					fwdReq.RefreshAPIKeyEx = func(oldKey string) (string, bool, error) {
+						return oauthLease.RefreshToken(r.Context(), oldKey)
+					}
+				}
+				res := pipe.d.Forwarder.Forward(r.Context(), fwdReq)
+				if egressRelease != nil {
+					egressRelease()
+				}
+				if oauthRelease != nil {
+					oauthRelease()
+				}
 				if res != nil && res.Success && len(res.Body) > 0 {
 					w.Header().Set("Content-Type", "application/json")
 					w.WriteHeader(http.StatusOK)

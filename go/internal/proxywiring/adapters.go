@@ -283,7 +283,8 @@ func (a *OAuthAdapter) ResolveCredential(ctx context.Context, cand *metadata.Rou
 		return nil, err
 	}
 	out := &inbound.OAuthLease{
-		APIKey: lease.APIKey,
+		APIKey:  lease.APIKey,
+		Release: lease.Release,
 	}
 	snap := lease.Snapshot
 	if snap != nil {

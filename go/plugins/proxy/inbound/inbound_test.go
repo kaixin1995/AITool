@@ -836,3 +836,311 @@ func TestTargetExecGoogleManagedSourceAndHeaderError(t *testing.T) {
 		t.Fatalf("expected 400 candidate header invalid, got %+v", badRes.Forward)
 	}
 }
+
+func TestStreamHeadBufferWarmupEOFFallsBackToNextCandidate(t *testing.T) {
+	h := newHarness(t)
+	if _, err := h.backend.Writer().Exec(`UPDATE SystemRuntimeSettings SET StreamHeadBufferEnabled=1 WHERE Id=1`); err != nil {
+		t.Fatal(err)
+	}
+	h.cache.Invalidate()
+
+	var firstHits, secondHits atomic.Int32
+	emptyWarmupUp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		firstHits.Add(1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		// 只吐热身事件后直接 EOF 断开（空流，无正文也无 response.completed）
+		_, _ = io.WriteString(w, "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_empty\"}}\n\n")
+		_, _ = io.WriteString(w, "event: response.in_progress\ndata: {\"type\":\"response.in_progress\",\"response\":{\"id\":\"resp_empty\"}}\n\n")
+	}))
+	defer emptyWarmupUp.Close()
+
+	healthyUp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		secondHits.Add(1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_ok\"}}\n\n")
+		_, _ = io.WriteString(w, "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"recovered ok\"}\n\n")
+		_, _ = io.WriteString(w, "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_ok\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"recovered ok\"}]}],\"usage\":{\"input_tokens\":5,\"output_tokens\":2}}}\n\n")
+	}))
+	defer healthyUp.Close()
+
+	h.addSiteAndRoute(t, "site-warmup-eof", emptyWarmupUp.URL, "Responses", "gpt-4o", "gpt-4o", 1)
+	h.addSiteAndRoute(t, "site-healthy-resp", healthyUp.URL, "Responses", "gpt-4o", "gpt-4o", 2)
+
+	res := postJSON(t, h.server.URL+"/v1/responses", "Bearer sk-client-test", "",
+		`{"model":"gpt-4o","stream":true,"input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]}]}`)
+	defer res.Body.Close()
+	body := string(mustRead(res.Body))
+	if res.StatusCode != http.StatusOK || !strings.Contains(body, "recovered ok") {
+		t.Fatalf("expected failover to healthy upstream after warmup-only EOF, status=%d body=%s", res.StatusCode, body)
+	}
+	if strings.Contains(body, "resp_empty") {
+		t.Fatalf("warmup chunks from failed empty stream must not leak to client: %s", body)
+	}
+	if firstHits.Load() != 1 || secondHits.Load() != 1 {
+		t.Fatalf("expected 1 hit on first upstream and 1 on second, got first=%d second=%d", firstHits.Load(), secondHits.Load())
+	}
+}
+
+func TestStrictClientErrorUnsupportedValueBlocksFallbackAndDoesNotTripCircuit(t *testing.T) {
+	h := newHarness(t)
+	h.circuits.UpdateOptions(2*time.Minute, 1)
+	if _, err := h.backend.Writer().Exec(`UPDATE SystemRuntimeSettings SET StrictClientErrorFallbackEnabled=1, CircuitBreakerFailureThreshold=1 WHERE Id=1`); err != nil {
+		t.Fatal(err)
+	}
+	h.cache.Invalidate()
+
+	var firstHits, secondHits atomic.Int32
+	up1 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		firstHits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, `{"error":{"message":"X-OpenAI-Internal-Codex-Responses-Lite requires parallel_tool_calls to be false","type":"invalid_request_error","param":"parallel_tool_calls","code":"unsupported_value"}}`)
+	}))
+	defer up1.Close()
+
+	up2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		secondHits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, `{"id":"resp_2","status":"completed","output":[]}`)
+	}))
+	defer up2.Close()
+
+	h.addSiteAndRoute(t, "site-lite-400", up1.URL, "Responses", "gpt-4o", "gpt-4o", 1)
+	h.addSiteAndRoute(t, "site-lite-backup", up2.URL, "Responses", "gpt-4o", "gpt-4o", 2)
+
+	res := postJSON(t, h.server.URL+"/v1/responses", "Bearer sk-client-test", "",
+		`{"model":"gpt-4o","stream":false,"input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]}]}`)
+	defer res.Body.Close()
+	body := string(mustRead(res.Body))
+	if res.StatusCode != http.StatusBadRequest || !strings.Contains(body, "unsupported_value") {
+		t.Fatalf("expected immediate 400 unsupported_value, status=%d body=%s", res.StatusCode, body)
+	}
+	if firstHits.Load() != 1 || secondHits.Load() != 0 {
+		t.Fatalf("expected no fallback on unsupported_value 400, got first=%d second=%d", firstHits.Load(), secondHits.Load())
+	}
+
+	// 健康站点不应因客户端 400 被打进熔断：第二次请求仍应命中 up1。
+	res2 := postJSON(t, h.server.URL+"/v1/responses", "Bearer sk-client-test", "",
+		`{"model":"gpt-4o","stream":false,"input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]}]}`)
+	defer res2.Body.Close()
+	_ = mustRead(res2.Body)
+	if firstHits.Load() != 2 || secondHits.Load() != 0 {
+		t.Fatalf("expected strict-blocked 400 not to trip circuit breaker, got first=%d second=%d", firstHits.Load(), secondHits.Load())
+	}
+}
+
+func TestStreamHeadBufferCodexMetadataThenOverloadFailsOverAndCoolsDown(t *testing.T) {
+	h := newHarness(t)
+	if _, err := h.backend.Writer().Exec(`UPDATE SystemRuntimeSettings SET StreamHeadBufferEnabled=1, TieredRouteCooldownEnabled=1 WHERE Id=1`); err != nil {
+		t.Fatal(err)
+	}
+	h.cache.Invalidate()
+
+	var firstHits, secondHits atomic.Int32
+	overloadedUp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		firstHits.Add(1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		// 复现线上真实 Codex SSE 序列：created -> in_progress -> keep-alive -> response.metadata(含 content 键) -> event: error(server_is_overloaded)
+		_, _ = io.WriteString(w, "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_ov1\"}}\n\n")
+		_, _ = io.WriteString(w, "event: response.in_progress\ndata: {\"type\":\"response.in_progress\",\"response\":{\"id\":\"resp_ov1\"}}\n\n")
+		_, _ = io.WriteString(w, ": keep-alive\n\n")
+		_, _ = io.WriteString(w, "event: response.metadata\ndata: {\"type\":\"response.metadata\",\"openai_chatgpt_moderation_metadata\":{\"content\":\"checked\"}}\n\n")
+		_, _ = io.WriteString(w, "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"service_unavailable_error\",\"code\":\"server_is_overloaded\",\"message\":\"The server is currently overloaded.\",\"headers\":{\"retry-after\":\"343\",\"retry-after-ms\":\"343000\"}}}\n\n")
+	}))
+	defer overloadedUp.Close()
+
+	healthyUp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		secondHits.Add(1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_ok2\"}}\n\n")
+		_, _ = io.WriteString(w, "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"switched cleanly\"}\n\n")
+		_, _ = io.WriteString(w, "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_ok2\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"switched cleanly\"}]}],\"usage\":{\"input_tokens\":5,\"output_tokens\":2}}}\n\n")
+	}))
+	defer healthyUp.Close()
+
+	h.addSiteAndRoute(t, "site-ov-1", overloadedUp.URL, "Responses", "gpt-4o", "gpt-4o", 1)
+	h.addSiteAndRoute(t, "site-ov-2", healthyUp.URL, "Responses", "gpt-4o", "gpt-4o", 2)
+
+	res := postJSON(t, h.server.URL+"/v1/responses", "Bearer sk-client-test", "",
+		`{"model":"gpt-4o","stream":true,"input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]}]}`)
+	defer res.Body.Close()
+	body := string(mustRead(res.Body))
+	if res.StatusCode != http.StatusOK || !strings.Contains(body, "switched cleanly") {
+		t.Fatalf("expected seamless failover after metadata+overload SSE error, status=%d body=%s", res.StatusCode, body)
+	}
+	if strings.Contains(body, "resp_ov1") || strings.Contains(body, "server_is_overloaded") {
+		t.Fatalf("overloaded upstream warmup/error frames must not leak to client: %s", body)
+	}
+	if firstHits.Load() != 1 || secondHits.Load() != 1 {
+		t.Fatalf("expected first=1 second=1, got first=%d second=%d", firstHits.Load(), secondHits.Load())
+	}
+
+	// 候选 1 已进入短暂过载休息（<=30s），紧接着第二笔请求应直接命中候选 2。
+	res2 := postJSON(t, h.server.URL+"/v1/responses", "Bearer sk-client-test", "",
+		`{"model":"gpt-4o","stream":true,"input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"hi again"}]}]}`)
+	defer res2.Body.Close()
+	body2 := string(mustRead(res2.Body))
+	if res2.StatusCode != http.StatusOK || !strings.Contains(body2, "switched cleanly") {
+		t.Fatalf("second request should succeed directly on healthy backup, status=%d body=%s", res2.StatusCode, body2)
+	}
+	if firstHits.Load() != 1 || secondHits.Load() != 2 {
+		t.Fatalf("overloaded candidate should be resting and skipped on immediate retry, got first=%d second=%d", firstHits.Load(), secondHits.Load())
+	}
+}
+
+func TestAllCandidatesStreamOverloadReturns503Not200(t *testing.T) {
+	h := newHarness(t)
+	if _, err := h.backend.Writer().Exec(`UPDATE SystemRuntimeSettings SET StreamHeadBufferEnabled=1 WHERE Id=1`); err != nil {
+		t.Fatal(err)
+	}
+	h.cache.Invalidate()
+
+	overloadedUp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_ov\"}}\n\n")
+		_, _ = io.WriteString(w, "event: response.metadata\ndata: {\"type\":\"response.metadata\",\"openai_chatgpt_moderation_metadata\":{}}\n\n")
+		_, _ = io.WriteString(w, "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"service_unavailable_error\",\"code\":\"server_is_overloaded\",\"message\":\"The server is currently overloaded.\",\"headers\":{\"retry-after\":\"120\"}}}\n\n")
+	}))
+	defer overloadedUp.Close()
+
+	h.addSiteAndRoute(t, "site-only-ov", overloadedUp.URL, "Responses", "gpt-4o", "gpt-4o", 1)
+
+	res := postJSON(t, h.server.URL+"/v1/responses", "Bearer sk-client-test", "",
+		`{"model":"gpt-4o","stream":true,"input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]}]}`)
+	defer res.Body.Close()
+	body := string(mustRead(res.Body))
+	if res.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("all-overloaded candidates must return HTTP 503 (never HTTP 200), got status=%d body=%s", res.StatusCode, body)
+	}
+	if !strings.Contains(body, "server_is_overloaded") {
+		t.Fatalf("error body should retain server_is_overloaded detail: %s", body)
+	}
+}
+
+func TestCodexResponsesLiteFromExtraHeadersEnforcesParallelToolCallsFalse(t *testing.T) {
+	h := newHarness(t)
+
+	var gotBody string
+	var gotLiteHdr string
+	codexUp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotLiteHdr = r.Header.Get("X-Openai-Internal-Codex-Responses-Lite")
+		gotBody = string(mustRead(r.Body))
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_lite\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\"}]}],\"usage\":{\"input_tokens\":5,\"output_tokens\":2}}}\n\n")
+	}))
+	defer codexUp.Close()
+
+	// BaseUrl 包含 chatgpt.com/backend-api 触发 IsCodexTarget，且仅在站点 ExtraHeadersJson 中以小写键注入 Codex-Responses-Lite 头。
+	h.addSiteAndRoute(t, "site-codex-lite", codexUp.URL+"/chatgpt.com/backend-api/codex", "Responses", "gpt-4o", "gpt-4o", 1)
+	if _, err := h.backend.Writer().Exec(`UPDATE Sites SET ExtraHeadersJson=? WHERE Id='site-codex-lite'`, `{"x-openai-internal-codex-responses-lite":"1"}`); err != nil {
+		t.Fatal(err)
+	}
+	h.cache.Invalidate()
+
+	// 1. 入站客户端不携带 Codex-Responses-Lite 头，且显式传 parallel_tool_calls: true。
+	res := postJSON(t, h.server.URL+"/v1/responses", "Bearer sk-client-test", "",
+		`{"model":"gpt-4o","stream":true,"parallel_tool_calls":true,"input":"hello"}`)
+	defer res.Body.Close()
+	_ = mustRead(res.Body)
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 from codex upstream, got %d", res.StatusCode)
+	}
+	if gotLiteHdr != "1" {
+		t.Fatalf("expected X-Openai-Internal-Codex-Responses-Lite=1 forwarded, got %q", gotLiteHdr)
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(gotBody), &parsed); err != nil {
+		t.Fatalf("invalid upstream body JSON: %v (%s)", err, gotBody)
+	}
+	if ptc, ok := parsed["parallel_tool_calls"].(bool); !ok || ptc {
+		t.Fatalf("expected parallel_tool_calls=false enforced after resolveCandidateHeaders, got %#v (body=%s)", parsed["parallel_tool_calls"], gotBody)
+	}
+
+	// 2. TargetExec (ForwardTarget) 链路同样在 resolveCandidateHeaders 后闭合 parallel_tool_calls=false。
+	gotBody = ""
+	pl := inbound.New(h.deps)
+	tRes := pl.ForwardTarget(context.Background(), inbound.TargetExecInput{
+		ClientProtocol: "Responses",
+		ActualProtocol: "Responses",
+		Candidate: &metadata.RouteTarget{
+			SiteId:           "site-codex-lite",
+			SiteName:         "codex-lite",
+			BaseUrl:          codexUp.URL + "/chatgpt.com/backend-api/codex",
+			EndpointPathMode: "standard-root",
+			ApiKey:           "tok-c",
+			ProtocolType:     "Responses",
+			SiteModelName:    "gpt-4o",
+			ExtraHeadersJson: `{"x-openai-internal-codex-responses-lite":"1"}`,
+		},
+		RawBody:        []byte(`{"model":"gpt-4o","parallel_tool_calls":true,"input":"probe"}`),
+		TimeoutSeconds: 10,
+	})
+	if tRes.Forward == nil || !tRes.Forward.Success {
+		t.Fatalf("expected ForwardTarget success, got %+v", tRes.Forward)
+	}
+	if !strings.Contains(string(tRes.Forward.Body), `"ok"`) {
+		t.Fatalf("expected ForwardTarget to aggregate Codex SSE into non-empty body, got %q", string(tRes.Forward.Body))
+	}
+	var parsedTarget map[string]any
+	if err := json.Unmarshal([]byte(gotBody), &parsedTarget); err != nil {
+		t.Fatalf("invalid target upstream JSON: %v (%s)", err, gotBody)
+	}
+	if ptc, ok := parsedTarget["parallel_tool_calls"].(bool); !ok || ptc {
+		t.Fatalf("expected TargetExec parallel_tool_calls=false, got %#v (body=%s)", parsedTarget["parallel_tool_calls"], gotBody)
+	}
+}
+
+// 回归验证：非流式 ForwardTarget（如 AI 助手 / 查最新版 / 协议诊断）调用 Codex OAuth（强制流式 Responses SSE）时，
+// 必须走 forceUpstreamStream 聚合完整响应体并桥接回 OpenAI JSON，不得丢失 Body 导致「AI 返回空内容」。
+func TestForwardTargetCodexNonStreamAggregatesSSEAndAdaptsOpenAI(t *testing.T) {
+	h := newHarness(t)
+	codexUp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body := string(mustRead(r.Body))
+		if !strings.Contains(body, `"stream":true`) {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, `{"detail":"Stream must be set to true"}`)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"{\\\"version\\\":\\\"0.176.0-alpha.17\\\",\\\"known\\\":true}\"}\n\n")
+		_, _ = io.WriteString(w, "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_codex_ai\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"{\\\"version\\\":\\\"0.176.0-alpha.17\\\",\\\"known\\\":true}\"}]}],\"usage\":{\"input_tokens\":522,\"output_tokens\":224,\"total_tokens\":746}}}\n\n")
+	}))
+	defer codexUp.Close()
+
+	pl := inbound.New(h.deps)
+	tRes := pl.ForwardTarget(context.Background(), inbound.TargetExecInput{
+		ClientProtocol: "OpenAI",
+		ActualProtocol: "Responses",
+		Candidate: &metadata.RouteTarget{
+			SiteId:           "site-codex-ai",
+			SiteName:         "codex-team",
+			BaseUrl:          codexUp.URL + "/chatgpt.com/backend-api/codex",
+			EndpointPathMode: "standard-root",
+			ApiKey:           "tok-codex",
+			ProtocolType:     "Responses",
+			SiteModelName:    "gpt-6.1-sol",
+		},
+		RawBody:        []byte(`{"model":"gpt-6.1-sol","stream":false,"messages":[{"role":"user","content":"check version"}]}`),
+		TimeoutSeconds: 10,
+	})
+	if tRes.Forward == nil || !tRes.Forward.Success {
+		t.Fatalf("expected Codex ForwardTarget success, got %+v", tRes.Forward)
+	}
+	if tRes.Forward.InputTokens != 522 || tRes.Forward.OutputTokens != 224 {
+		t.Fatalf("expected usage 522/224, got %d/%d", tRes.Forward.InputTokens, tRes.Forward.OutputTokens)
+	}
+	if !strings.Contains(string(tRes.Forward.Body), `0.176.0-alpha.17`) {
+		t.Fatalf("expected aggregated Responses body to contain version text, got %q", string(tRes.Forward.Body))
+	}
+	if !strings.Contains(string(tRes.AdaptedBody), `0.176.0-alpha.17`) {
+		t.Fatalf("expected adapted OpenAI body to contain version text, got %q", string(tRes.AdaptedBody))
+	}
+}

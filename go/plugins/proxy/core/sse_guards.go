@@ -40,10 +40,17 @@ func (b *SseHeadBuffer) TryHold(chunk string) bool {
 		return false
 	}
 	maxBlocks, maxChars := HeadBufferMaxBlocks, HeadBufferMaxChars
-	isContent := isContentBearing(chunk)
+	var isContent bool
+	if isExplicitExtendedWarmupChunk(chunk) {
+		isContent = false
+	} else {
+		isContent = isContentBearing(chunk)
+	}
 	if b.extended {
 		maxBlocks, maxChars = HeadBufferExtBlocks, HeadBufferExtChars
-		isContent = isExtendedContent(chunk) || isContentBearing(chunk)
+		if !isExplicitExtendedWarmupChunk(chunk) {
+			isContent = isExtendedContent(chunk) || isContent
+		}
 	}
 	if isContent || len(b.held) >= maxBlocks || b.heldChars+len(chunk) > maxChars {
 		b.Release()
@@ -149,6 +156,45 @@ func containsNonEmptyJSONArrayField(chunk, field string) bool {
 	return false
 }
 
+// isExplicitExtendedWarmupChunk 判断 chunk 中全部 data: 载荷是否均为明确的无正文热身事件
+// （对齐 CLIProxyAPI #6856：response.metadata / codex.response.metadata 属于热身元数据帧，不得触发提前刷出，
+// 且即使元数据内部携带 "content" 等键名也不得被 isContentBearing 误判为正文块）。
+func isExplicitExtendedWarmupChunk(chunk string) bool {
+	sawData := false
+	for _, line := range strings.Split(chunk, "\n") {
+		trimmed := strings.TrimRight(line, "\r")
+		if !strings.HasPrefix(trimmed, "data:") {
+			continue
+		}
+		payload := strings.TrimSpace(trimmed[5:])
+		if payload == "" {
+			continue
+		}
+		sawData = true
+		if payload == "[DONE]" {
+			return false
+		}
+		var root map[string]any
+		if json.Unmarshal([]byte(payload), &root) != nil || root == nil {
+			return false
+		}
+		if errVal, hasErr := root["error"]; hasErr && errVal != nil {
+			return false
+		}
+		t, ok := root["type"].(string)
+		if !ok {
+			return false
+		}
+		switch strings.ToLower(strings.TrimSpace(t)) {
+		case "response.created", "response.in_progress", "response.metadata", "codex.response.metadata", "ping", "message_start":
+			continue
+		default:
+			return false
+		}
+	}
+	return sawData
+}
+
 // isExtendedContent Responses/Anthropic 事件语义判定（对齐 .NET IsExtendedContent）。
 func isExtendedContent(chunk string) bool {
 	for _, line := range strings.Split(chunk, "\n") {
@@ -165,7 +211,7 @@ func isExtendedContent(chunk string) bool {
 		}
 		if t, ok := root["type"].(string); ok {
 			switch t {
-			case "response.created", "response.in_progress", "ping", "message_start":
+			case "response.created", "response.in_progress", "response.metadata", "codex.response.metadata", "ping", "message_start":
 				continue
 			case "error", "response.failed", "response.incomplete":
 				return true
