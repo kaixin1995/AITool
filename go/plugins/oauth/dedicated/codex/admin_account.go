@@ -106,6 +106,8 @@ type updateAccountRequest struct {
 	DisplayName *string `json:"displayName"`
 	// RefreshToken 新的 refresh_token，非空时更新凭证并自动刷新 access_token。
 	RefreshToken *string `json:"refreshToken"`
+	// WeeklyAnchorMode 单账号周刷新时间自动固定模式（nil=不修改；0=跟随全局，1=单独开启，2=单独关闭）。
+	WeeklyAnchorMode *int `json:"weeklyAnchorMode"`
 }
 
 var updateAccountSpec = mvcbind.BodySpec{
@@ -123,6 +125,13 @@ func (a *AdminAPI) updateAccount(w http.ResponseWriter, r *http.Request) {
 	if a.bindResult(w, res, e) || !a.featureOn(w, r) {
 		return
 	}
+	if req.WeeklyAnchorMode != nil {
+		m := *req.WeeklyAnchorMode
+		if m != domain.WeeklyAnchorModeInherit && m != domain.WeeklyAnchorModeEnabled && m != domain.WeeklyAnchorModeDisabled {
+			badRequestMessage(w, "无效的周额度固定模式")
+			return
+		}
+	}
 	if err := a.d.Provisioner.Update(r.Context(), id, req.DisplayName); err != nil {
 		switch {
 		case policyBadRequest(w, err):
@@ -132,6 +141,18 @@ func (a *AdminAPI) updateAccount(w http.ResponseWriter, r *http.Request) {
 			a.internalError(w, err)
 		}
 		return
+	}
+	if req.WeeklyAnchorMode != nil {
+		if _, err := a.d.Writer.ExecContext(r.Context(),
+			`UPDATE CodexAccounts SET WeeklyAnchorMode=? WHERE Id=? COLLATE NOCASE`,
+			*req.WeeklyAnchorMode, id); err != nil {
+			a.internalError(w, err)
+			return
+		}
+		a.invalidate(false, true)
+		if a.d.WeeklyAnchor != nil && *req.WeeklyAnchorMode != domain.WeeklyAnchorModeDisabled {
+			a.d.WeeklyAnchor.TriggerCheckAsync(id)
+		}
 	}
 	if req.RefreshToken == nil || strings.TrimSpace(*req.RefreshToken) == "" {
 		acct, err := a.account(r, id)
@@ -171,6 +192,30 @@ func (a *AdminAPI) updateAccount(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeBare(w, http.StatusOK, a.summary(outcome.latestOr(), nil))
 	}
+}
+
+// anchorWeekly 手动立即执行一次简短会话以固定 Codex 账号的周额度刷新时间。
+func (a *AdminAPI) anchorWeekly(w http.ResponseWriter, r *http.Request) {
+	id, ok := a.idParam(w, r)
+	if !ok {
+		return
+	}
+	if a.d.WeeklyAnchor == nil {
+		badRequestMessage(w, "周额度固定服务未启用")
+		return
+	}
+	acct, err := a.d.WeeklyAnchor.AnchorManual(r.Context(), id)
+	if err != nil {
+		switch {
+		case policyBadRequest(w, err):
+		case errors.Is(err, ErrAccountNotFound):
+			notFoundMessage(w, "账号不存在")
+		default:
+			badRequestMessage(w, err.Error())
+		}
+		return
+	}
+	writeBare(w, http.StatusOK, a.summary(acct, strPtr("已通过简短会话固定本周刷新时间")))
 }
 
 // refreshToken 手动刷新 token。

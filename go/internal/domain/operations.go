@@ -43,6 +43,7 @@ type SystemRuntimeSettings struct {
 	ResponsesUnknownItemPolicy          *string `db:"ResponsesUnknownItemPolicy"      json:"responsesUnknownItemPolicy"`
 	DefaultAiTargetMappingId            *string `db:"DefaultAiTargetMappingId"       json:"defaultAiTargetMappingId"`
 	DefaultAiReasoningEffort            *string `db:"DefaultAiReasoningEffort"       json:"defaultAiReasoningEffort"`
+	CodexWeeklyAnchorEnabled            bool    `db:"CodexWeeklyAnchorEnabled"       json:"codexWeeklyAnchorEnabled"`
 }
 
 // NormalizeAiReasoningEffort 校验并归一化 AI 助手思考等级白名单；空串/default 归一为 ""（跟随模型/上游默认）。

@@ -539,10 +539,15 @@ func parseResponsesInputToAnthropicMessages(inputNode any, messages []any, syste
 			} else {
 				arguments = "{}"
 			}
-			var toolInput any = arguments
-			var parsed any
-			if unmarshalJSON([]byte(arguments), &parsed) == nil {
-				toolInput = parsed
+			var toolInput map[string]any
+			if strings.TrimSpace(arguments) != "" {
+				var parsed map[string]any
+				if unmarshalJSON([]byte(arguments), &parsed) == nil && parsed != nil {
+					toolInput = parsed
+				}
+			}
+			if toolInput == nil {
+				toolInput = map[string]any{}
 			}
 			name := ""
 			if typ == "tool_search_call" {
@@ -555,9 +560,8 @@ func parseResponsesInputToAnthropicMessages(inputNode any, messages []any, syste
 				id = str(v)
 			} else if v, has := itemObj["id"]; has && v != nil {
 				id = str(v)
-			} else {
-				id = "toolu_" + randHex(32)
 			}
+			id = sanitizeAnthropicToolUseId(id)
 			contentArr := ca["content"].([]any)
 			ca["content"] = append(contentArr, map[string]any{
 				"type": "tool_use", "id": id, "name": name, "input": toolInput,
@@ -571,6 +575,9 @@ func parseResponsesInputToAnthropicMessages(inputNode any, messages []any, syste
 			toolUseID := ""
 			if v, has := itemObj["call_id"]; has && v != nil {
 				toolUseID = str(v)
+			}
+			if strings.TrimSpace(toolUseID) != "" {
+				toolUseID = sanitizeAnthropicToolUseId(toolUseID)
 			}
 			var resultText string
 			if outStr, isStr := itemObj["output"].(string); isStr {
@@ -595,10 +602,8 @@ func parseResponsesInputToAnthropicMessages(inputNode any, messages []any, syste
 			encrypted := str(itemObj["encrypted_content"])
 			if redacted, ok := tryDecodeAnthropicRedactedThinking(encrypted); ok {
 				ca := ensureAssistant()
-				contentArr := ca["content"].([]any)
-				// Anthropic 要求 thinking 块位于 assistant 内容块最前。
-				newContent := []any{redacted}
-				ca["content"] = append(newContent, contentArr...)
+				insertAssistantThinkingBlock(ca, redacted)
+				currentUser = nil
 				continue
 			}
 			if thinkingText, signature, ok := tryDecodeAnthropicThinkingBridge(encrypted); ok {
@@ -608,9 +613,8 @@ func parseResponsesInputToAnthropicMessages(inputNode any, messages []any, syste
 					sig = *signature
 				}
 				block := map[string]any{"type": "thinking", "thinking": thinkingText, "signature": sig}
-				contentArr := ca["content"].([]any)
-				newContent := []any{block}
-				ca["content"] = append(newContent, contentArr...)
+				insertAssistantThinkingBlock(ca, block)
+				currentUser = nil
 			}
 			continue
 		}
@@ -646,6 +650,29 @@ func parseResponsesInputToAnthropicMessages(inputNode any, messages []any, syste
 		currentAssistant = nil
 	}
 	return messages, systemParts, nil
+}
+
+// insertAssistantThinkingBlock 将 thinking / redacted_thinking 块插入到已有连续前缀 thinking 块之后，
+// 既满足 Anthropic 要求 thinking 位于 assistant 内容块最前，又保持多段 thinking 的原始顺序。
+func insertAssistantThinkingBlock(ca map[string]any, block map[string]any) {
+	contentArr, _ := ca["content"].([]any)
+	insertAt := 0
+	for insertAt < len(contentArr) {
+		existing := mapOf(contentArr[insertAt])
+		if existing == nil {
+			break
+		}
+		t := str(existing["type"])
+		if t != "thinking" && t != "redacted_thinking" {
+			break
+		}
+		insertAt++
+	}
+	next := make([]any, 0, len(contentArr)+1)
+	next = append(next, contentArr[:insertAt]...)
+	next = append(next, block)
+	next = append(next, contentArr[insertAt:]...)
+	ca["content"] = next
 }
 
 // extractResponsesContentText 对齐 .NET ExtractResponsesContentText：

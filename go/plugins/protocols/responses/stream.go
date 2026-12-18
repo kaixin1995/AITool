@@ -495,7 +495,7 @@ func (s *ChatToResponsesStreamState) finalizeCompletion(out *strings.Builder, fi
 			continue
 		}
 		args := ts.Arguments.String()
-		if args == "" {
+		if strings.TrimSpace(args) == "" {
 			args = "{}"
 		}
 		item := a2r.ResponsesCall(s.ChatToolCallOutputIDs[p.chatIdx], s.ChatToolCallIDs[p.chatIdx], ts.Name, args, s.ToolDefinitions)

@@ -143,7 +143,7 @@ func BuildUpstreamURL(baseURL, mode, endpoint string) string {
 func (f *Forwarder) Forward(ctx context.Context, req *ForwardRequest) *ForwardResult {
 	attempts := maxInt(0, req.RetryCount) + 1
 	maxAttempts := attempts
-	if req.RefreshAPIKey != nil {
+	if req.RefreshAPIKey != nil || req.RefreshAPIKeyEx != nil {
 		maxAttempts++
 	}
 	tokenRefreshAttempted := false
@@ -360,6 +360,14 @@ func (f *Forwarder) handleUpstreamError(ctx context.Context, resp *http.Response
 			ErrorMessage: orStr(string(errorBody), "上游返回 HTTP 403")}, true, currentAPIKey
 	}
 	if resp.StatusCode == http.StatusTooManyRequests {
+		// 配额/余额耗尽属于确定性耗尽，原地退避重发同一账号毫无意义，直接交由上层切换候选。
+		if LooksLikeQuotaExhaustion(string(errorBody)) {
+			return &ForwardResult{Success: false, StatusCode: resp.StatusCode, Body: errorBody,
+				IsStreaming: isStreaming, TotalDurationMs: msSince(totalStart),
+				ErrorMessage:        orStr(string(errorBody), "上游返回 HTTP 429"),
+				RateLimitRetryCount: *rlRetries,
+				RetryAfterSeconds:   retryAfterSeconds(resp)}, true, currentAPIKey
+		}
 		*rlCount++
 		if *rlCount < maxInt(1, req.RateLimitRetryCount) {
 			*rlRetries++
@@ -591,7 +599,7 @@ func (f *Forwarder) Send(ctx context.Context, req *ForwardRequest) (*http.Respon
 func (f *Forwarder) SendWithRetry(ctx context.Context, req *ForwardRequest) (*http.Response, *ForwardResult, string) {
 	attempts := maxInt(0, req.RetryCount) + 1
 	maxAttempts := attempts
-	if req.RefreshAPIKey != nil {
+	if req.RefreshAPIKey != nil || req.RefreshAPIKeyEx != nil {
 		maxAttempts++
 	}
 	tokenRefreshAttempted := false

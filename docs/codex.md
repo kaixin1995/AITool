@@ -59,6 +59,9 @@
 - **DTO `CodexUsagePayload`**：snake_case/camelCase 双命名兼容
 - **被动冷却 `CodexQuotaCooldownService.TryApplyCooldownFromErrorAsync`**：转发链命中 `usage_limit_reached` 时标记 `IsQuotaCooling`+`QuotaCoolingUntil` 并禁用隐藏站点；`ResetAsync` 重置。**冷却恢复 `CodexCooldownRecoveryService`**（HostedService）周期恢复到期账号
 - **重置 credits `CodexResetCreditsService`**（Typed 30s）：`QueryResetCreditsAsync` 查询剩余次数/过期时间；`consume-reset-credit` 消耗一张执行真实重置
+- **周额度刷新时间自动固定 `WeeklyAnchorService`**（`go/plugins/oauth/dedicated/codex/weekly_anchor.go`）：针对 Codex 周窗口“首次会话激活、未用则 `reset_at` 随查询时刻顺延为 `now + 7d`”的特性，提供全局默认开关（`SystemRuntimeSettings.CodexWeeklyAnchorEnabled`）与单账号三态覆盖（`CodexAccounts.WeeklyAnchorMode`：`0` 跟随全局 / `1` 单独开启 / `2` 单独关闭），并支持管理端点 `POST /api/admin/oauth/accounts/{id}/anchor-weekly` 手动立即触发：
+  - **双通道覆盖「到期刷新」与「官方突然提前刷新」**：后台 `weekly-anchor-watch` 每分钟心跳监控已知 `weekly.ResetAtUTC`（到期 1 分钟内准点穿透缓存刷新并在必要时恢复额度自动禁用后立即锚定），并对未开自动巡检或启用长缓存的账号按 ≥30 分钟兜底巡航捕获官方突然刷新；同时挂载在 `QuotaService.OnQuotaPersisted` 的异步去重队列可实时响应巡检/手动刷新捕获的官方提前重置，且异步队列与准点巡航共用额度恢复启用逻辑（`tryRecoverQuotaDisabledAccount`）。若上游重置延迟（返回 `reset_at <= now`）或不再返回周窗口，自动进入 5 分钟短期轮询冷却并清理已过期失效的 `AnchoredWeeklyResetAt`，避免每分钟高频穿透刷上游。
+  - **防死循环与安全链路**：通过 `AnchoredWeeklyResetAt` 周期比对（±5 分钟容差）、10 分钟最小自动触发间隔、账号锁内 5 分钟失败退避复查与 `ProxyUsageLogs` 近期成功调用旁路吸收护栏，避免 0% 极简会话或失败后重复触发；简短会话复用 `inbound.ForwardTarget`（自动遵守账号出口代理策略 `AccountNetworkPolicies` 及站点/映射级 `EgressProxyUrl`、401 刷新与 `CodexCli` 指纹头），优先选用轻量对话模型并在无映射时回退上游/本地目录，同时记录 `Source="codex-weekly-anchor"` 用量日志；手动禁用的账号始终跳过。
 
 ## 6. 巡检（Inspection）
 

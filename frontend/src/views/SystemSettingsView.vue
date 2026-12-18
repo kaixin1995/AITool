@@ -324,6 +324,7 @@ const form = reactive<SystemSettings>({
   oauthQuotaMaxCacheHours: 6,
   oauthAutoDisableThresholdPercent: 95,
   oauthInspectionCacheEnabled: false,
+  codexWeeklyAnchorEnabled: false,
   responsesUnknownItemPolicy: 'warn',
   defaultAiTargetMappingId: null,
   defaultAiReasoningEffort: '',
@@ -364,6 +365,7 @@ async function loadSettings(): Promise<void> {
     const s = await systemApi.getSystemSettings()
     const normalized: SystemSettings = {
       ...s,
+      codexWeeklyAnchorEnabled: Boolean(s.codexWeeklyAnchorEnabled),
       defaultAiReasoningEffort: s.defaultAiReasoningEffort ?? ''
     }
     Object.assign(form, normalized)
@@ -409,6 +411,8 @@ async function handleSaveSection(section: SettingsSectionKey): Promise<void> {
       await auth.fetchStatus()
     }
     message.success(`${sectionLabels[section]}已保存`)
+  } catch {
+    // updateSystemSettings 已通过全局响应拦截器弹出错误提示，此处捕获避免未处理的 Promise rejection。
   } finally {
     savingSection.value = null
   }
@@ -766,6 +770,7 @@ onMounted(() => {
                       <div class="oauth-switch-pair">
                         <label class="settings-switch-inline"><NSwitch v-model:value="form.oauthInspectionEnabled" :disabled="!form.oauthFeaturesEnabled" />启用自动巡检</label>
                         <label class="settings-switch-inline"><NSwitch v-model:value="form.oauthInspectionCacheEnabled" :disabled="!form.oauthFeaturesEnabled" /><span class="form-label-tip">启用巡检缓存<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>开启后，常规巡检中未被使用的账号可命中近期缓存额度，减少上游请求；关闭（默认）后常规巡检真实刷新。额度自动禁用账号的随机恢复复查始终绕过缓存，失败后也重新随机等待 40–60 分钟。</NTooltip></span></label>
+                        <label class="settings-switch-inline"><NSwitch v-model:value="form.codexWeeklyAnchorEnabled" :disabled="!form.oauthFeaturesEnabled" /><span class="form-label-tip">Codex 周刷新时间自动固定<NTooltip trigger="hover"><template #trigger><span class="tip-icon">?</span></template>开启后，当 Codex 账号周额度到期刷新或官方突然提前刷新、处于 0% 未激活顺延状态时，后台自动发起一次极简会话以固定下一次周刷新时间。可在 OAuth 账号编辑中按单号独立覆盖（跟随全局 / 单独开启 / 单独关闭）；手动禁用的账号不会触发。</NTooltip></span></label>
                       </div>
                     </NFormItem>
                     <NFormItem class="oauth-field">

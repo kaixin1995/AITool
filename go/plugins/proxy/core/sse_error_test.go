@@ -2,8 +2,11 @@ package proxycore
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -177,5 +180,65 @@ func TestTieredCooldownServerOverloadedCappedPerModel(t *testing.T) {
 	policy.RecordFailure(ctx, modelE, http.StatusServiceUnavailable, "upstream maintenance error", 30, true)
 	if circuits.IsBlocked(modelE.CircuitKey) {
 		t.Fatal("non-overload 503 should follow regular circuit threshold instead of immediate rest")
+	}
+}
+
+func TestQuotaExhaustionPhrasesAndNoRetryOnQuota429(t *testing.T) {
+	for _, sample := range []string{
+		`{"error":{"code":"insufficient_balance","message":"Insufficient balance"}}`,
+		`{"error":{"message":"You have insufficient credits to continue"}}`,
+		`{"error":{"code":"token_quota_exceeded","message":"Token quota exceeded"}}`,
+		`{"error":{"code":"subscription_sharing_usage_limit_exceeded"}}`,
+		`余额已用尽，请充值`,
+		`积分不足`,
+	} {
+		if !LooksLikeQuotaExhaustion(sample) {
+			t.Fatalf("expected LooksLikeQuotaExhaustion=true for %q", sample)
+		}
+		info, ok := ParseSSEErrorPayload(`{"type":"error","error":{"code":"insufficient_balance","message":"` + strings.ReplaceAll(sample, `"`, `'`) + `"}}`)
+		if !ok || info.StatusCode != http.StatusTooManyRequests {
+			t.Fatalf("expected SSE quota error mapped to 429, got ok=%v info=%+v", ok, info)
+		}
+		body := info.ErrorPayloadJSON(false)
+		var doc map[string]any
+		if err := json.Unmarshal(body, &doc); err != nil {
+			t.Fatalf("invalid ErrorPayloadJSON: %v (%s)", err, body)
+		}
+		errObj, _ := doc["error"].(map[string]any)
+		if errObj["code"] != "insufficient_balance" || errObj["type"] != "rate_limit_error" {
+			t.Fatalf("unexpected ErrorPayloadJSON: %s", body)
+		}
+	}
+
+	// 上游 HTTP 429 返回配额耗尽（insufficient_balance）时，即使配置了 RateLimitRetryCount=3，
+	// 也不得在同账号上无意义退避重发，必须单次立即失败交由上层切换候选。
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Retry-After", "5")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = w.Write([]byte(`{"error":{"type":"insufficient_quota","code":"insufficient_balance","message":"Insufficient balance"}}`))
+	}))
+	defer srv.Close()
+
+	fwd := NewForwarder()
+	resp, failRes, _ := fwd.SendWithRetry(context.Background(), &ForwardRequest{
+		TargetBaseURL:         srv.URL,
+		TargetPath:            "responses",
+		TargetAPIKey:          "sk-test",
+		ProtocolType:          "Responses",
+		TargetModelName:       "claude-opus-5-5",
+		PreparedRequestBody:   []byte(`{"model":"claude-opus-5-5","input":"hi","stream":true}`),
+		EnableStreaming:       true,
+		RequestTimeoutSeconds: 5,
+		RetryCount:            0,
+		RateLimitRetryCount:   3,
+	})
+	if resp != nil || failRes == nil || failRes.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 failure, got resp=%v failRes=%+v", resp, failRes)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("quota 429 must fail fast without local retries, got %d upstream hits", hits.Load())
 	}
 }

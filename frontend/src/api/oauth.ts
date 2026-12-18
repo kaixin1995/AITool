@@ -86,6 +86,11 @@ export interface OAuthAccount {
   autoDisableThreshold?: number | null
   selectedModels?: string[]
   disabledByUpstream?: boolean
+  // Codex 周额度刷新时间自动固定（0=跟随全局，1=单独开启，2=单独关闭）
+  weeklyAnchorMode?: number
+  anchoredWeeklyResetAt?: string | null
+  lastWeeklyAnchorAt?: string | null
+  lastWeeklyAnchorError?: string | null
 }
 export interface OAuthInspectionStatus {
   isRunning: boolean
@@ -146,10 +151,24 @@ export async function refreshOAuthQuota(id: string): Promise<void> {
 export async function resetOAuthQuota(id: string): Promise<void> {
   await httpPost(`/api/admin/oauth/accounts/${id}/reset-quota`)
 }
-export async function updateOAuthAccount(id: string, displayName: string, refreshToken?: string): Promise<OAuthAccount & { message?: string | null }> {
-  const body: Record<string, string> = { displayName }
+export async function updateOAuthAccount(
+  id: string,
+  displayName: string,
+  refreshToken?: string,
+  weeklyAnchorMode?: number
+): Promise<OAuthAccount & { message?: string | null }> {
+  const body: Record<string, unknown> = { displayName }
   if (refreshToken && refreshToken.trim()) body.refreshToken = refreshToken.trim()
+  if (weeklyAnchorMode !== undefined) body.weeklyAnchorMode = weeklyAnchorMode
   return httpPut(`/api/admin/oauth/accounts/${id}`, body)
+}
+export const CODEX_WEEKLY_ANCHOR_TIMEOUT_MS = 120_000
+export async function anchorCodexWeeklyQuota(id: string): Promise<OAuthAccount & { message?: string | null }> {
+  return httpPost(
+    `/api/admin/oauth/accounts/${encodeURIComponent(id)}/anchor-weekly`,
+    undefined,
+    { timeout: CODEX_WEEKLY_ANCHOR_TIMEOUT_MS, skipErrorNotify: true }
+  )
 }
 export async function refreshOAuthToken(id: string): Promise<void> {
   await httpPost(`/api/admin/oauth/accounts/${id}/refresh-token`)

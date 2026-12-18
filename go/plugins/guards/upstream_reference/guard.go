@@ -39,6 +39,13 @@ var knownInlineItemTypes = map[string]bool{
 	"additional_tools": true, "tool_search_call": true, "tool_search_output": true,
 }
 
+// commonInlinePassthroughMetaFields 所有已知内联历史条目家族通用支持的可选透传元数据键
+// （不含 item_reference 或无 type 纯 {id} 引用；存在时必须为 null 或 JSON 对象，内部仍受嵌套引用检查）。
+var commonInlinePassthroughMetaFields = []string{
+	"metadata",
+	"internal_chat_message_metadata_passthrough",
+}
+
 // Guard 引用守卫。
 type Guard struct {
 	Store *OwnerStore
@@ -125,16 +132,31 @@ func (g *Guard) ResolveRequestDetailed(ctx context.Context, clientScope, origina
 					}
 				} else {
 					knownFamily := typeIsStr && knownInlineItemTypes[typeStr]
-					// 已知家族载荷失败就是引用走私形状：任何策略都必须闭失败。
-					if hasID && (!typeIsStr || (knownFamily && !isExplicitInlineItem(item, typeStr))) {
-						return ReferenceResolution{}, invalidRef(fmt.Sprintf("input[%d]: invalid_inline_item", itemIndex))
-					}
-					if hasID && typeIsStr && !knownFamily {
-						if policy == PolicyReject {
+					if hasID && idVal != nil {
+						if !typeIsStr {
 							return ReferenceResolution{}, invalidRef(fmt.Sprintf("input[%d]: invalid_inline_item", itemIndex))
 						}
-						if err := g.admitUnknownFamily(ctx, itemIndex, item, typeStr, idVal, clientScope, &unknownFamilies); err != nil {
-							return ReferenceResolution{}, err
+						if knownFamily {
+							// 已知家族缺失必需载荷或已知字段类型非法属于引用走私形状：任何策略都必须闭失败。
+							if !hasRequiredInlinePayload(item, typeStr) {
+								return ReferenceResolution{}, invalidRef(fmt.Sprintf("input[%d]: invalid_inline_item", itemIndex))
+							}
+							// 已知家族载荷齐全但携带白名单外的未来扩展字段：Reject 严格拒绝，Warn 走跨 scope 探针后优雅放行。
+							if !hasOnlyAllowedInlineFields(item, typeStr) {
+								if policy == PolicyReject {
+									return ReferenceResolution{}, invalidRef(fmt.Sprintf("input[%d]: invalid_inline_item", itemIndex))
+								}
+								if err := g.admitUnknownFamily(ctx, itemIndex, item, typeStr, true, idVal, clientScope, &unknownFamilies); err != nil {
+									return ReferenceResolution{}, err
+								}
+							}
+						} else {
+							if policy == PolicyReject {
+								return ReferenceResolution{}, invalidRef(fmt.Sprintf("input[%d]: invalid_inline_item", itemIndex))
+							}
+							if err := g.admitUnknownFamily(ctx, itemIndex, item, typeStr, false, idVal, clientScope, &unknownFamilies); err != nil {
+								return ReferenceResolution{}, err
+							}
 						}
 					}
 					if err := collectCompaction(item, seen); err != nil {
@@ -165,8 +187,8 @@ func (g *Guard) ResolveRequestDetailed(ctx context.Context, clientScope, origina
 	return ReferenceResolution{Restriction: rest, UnknownFamilies: unknownFamilies}, nil
 }
 
-// admitUnknownFamily 收集脱敏后的未知条目家族形状，并对携带 id 做跨 scope 归属探针（命中他方则硬拒）。
-func (g *Guard) admitUnknownFamily(ctx context.Context, itemIndex int, item map[string]any, itemType string, idVal any, clientScope string, unknownFamilies *[]UnknownItemFamily) error {
+// admitUnknownFamily 收集脱敏后的未知条目家族或已知家族未知扩展字段形状，并对携带 id 做跨 scope 归属探针（命中他方则硬拒）。
+func (g *Guard) admitUnknownFamily(ctx context.Context, itemIndex int, item map[string]any, itemType string, knownType bool, idVal any, clientScope string, unknownFamilies *[]UnknownItemFamily) error {
 	fieldSet := make(map[string]struct{}, len(item))
 	for k := range item {
 		fieldSet[sanitizeLabel(k)] = struct{}{}
@@ -180,13 +202,14 @@ func (g *Guard) admitUnknownFamily(ctx context.Context, itemIndex int, item map[
 		fields = fields[:8]
 	}
 	family := UnknownItemFamily{
-		Type:   sanitizeLabel(itemType),
-		Fields: fields,
+		Type:      sanitizeLabel(itemType),
+		Fields:    fields,
+		KnownType: knownType,
 	}
 	if len(*unknownFamilies) < maxUnknownFamilies {
 		dup := false
 		for _, existing := range *unknownFamilies {
-			if existing.Type == family.Type && slices.Equal(existing.Fields, family.Fields) {
+			if existing.Type == family.Type && existing.KnownType == family.KnownType && slices.Equal(existing.Fields, family.Fields) {
 				dup = true
 				break
 			}
@@ -280,9 +303,11 @@ func (g *Guard) CommitOutput(ctx context.Context, context Context, bodyOrEventJS
 			if !isObj {
 				return invalidRef("")
 			}
-			if id, has := item["id"]; has {
-				if err := addReference(seen, KindItem, valueString(id)); err != nil {
-					return err
+			if id, has := item["id"]; has && id != nil {
+				if idStr, isStr := id.(string); !isStr || strings.TrimSpace(idStr) != "" {
+					if err := addReference(seen, KindItem, valueString(id)); err != nil {
+						return err
+					}
 				}
 			}
 			if native && eventType == "response.output_item.done" {
@@ -310,9 +335,11 @@ func (g *Guard) CommitOutput(ctx context.Context, context Context, bodyOrEventJS
 
 // collectResponse 响应根收集（response id/conversation/output[] 项 id + 原生压缩）。
 func collectResponse(response map[string]any, seen map[Lookup]bool, native bool) error {
-	if id, has := response["id"]; has {
-		if err := addReference(seen, KindResponse, valueString(id)); err != nil {
-			return err
+	if id, has := response["id"]; has && id != nil {
+		if idStr, isStr := id.(string); !isStr || strings.TrimSpace(idStr) != "" {
+			if err := addReference(seen, KindResponse, valueString(id)); err != nil {
+				return err
+			}
 		}
 	}
 	if conversation, has := response["conversation"]; has && conversation != nil {
@@ -332,9 +359,11 @@ func collectResponse(response map[string]any, seen map[Lookup]bool, native bool)
 			if !isObj {
 				return invalidRef("")
 			}
-			if id, has := item["id"]; has {
-				if err := addReference(seen, KindItem, valueString(id)); err != nil {
-					return err
+			if id, has := item["id"]; has && id != nil {
+				if idStr, isStr := id.(string); !isStr || strings.TrimSpace(idStr) != "" {
+					if err := addReference(seen, KindItem, valueString(id)); err != nil {
+						return err
+					}
 				}
 			}
 			if native {
@@ -413,125 +442,171 @@ func valueString(v any) string {
 // 依赖 nil 判断即可，此类型仅为可读性保留）。
 type jsonNull struct{}
 
-// ---- 内联历史项族校验（对齐 .NET IsExplicitInlineItem 全表）----
+// ---- 内联历史项族校验（两层拆分：核心必需载荷校验 + 允许字段白名单校验）----
 
 func isExplicitInlineItem(item map[string]any, typ string) bool {
-	if !hasString(item, "id", false) || !validOptionalStatus(item) {
+	return hasRequiredInlinePayload(item, typ) && hasOnlyAllowedInlineFields(item, typ)
+}
+
+// hasRequiredInlinePayload 校验已知内联历史条目的核心必需载荷与已知字段类型（含通用透传元数据键）。
+// 校验失败视为引用走私或非法协议形态，在 PolicyReject 与 PolicyWarn 下都必须闭失败。
+func hasRequiredInlinePayload(item map[string]any, typ string) bool {
+	if !hasString(item, "id", false) || !validOptionalStatus(item) ||
+		!optionalObject(item, "metadata") ||
+		!optionalObject(item, "internal_chat_message_metadata_passthrough") {
 		return false
 	}
 	switch typ {
 	case "message":
-		return hasOnly(item, "type", "id", "role", "content", "status", "phase", "channel", "end_turn") &&
-			hasString(item, "role", false) &&
+		return hasString(item, "role", false) &&
 			isOneOf(valueString(item["role"]), "user", "assistant", "system", "developer") &&
 			hasTextOrContent(item, "content") &&
-			optionalString(item, "phase", false) &&
-			optionalString(item, "channel", false) &&
+			optionalString(item, "phase", true) &&
+			optionalString(item, "channel", true) &&
 			optionalBoolean(item, "end_turn")
 	case "function_call":
-		return hasOnly(item, "type", "id", "call_id", "name", "namespace", "arguments", "status") &&
-			optionalString(item, "namespace", false) && hasString(item, "call_id", false) &&
+		return optionalString(item, "namespace", true) && hasString(item, "call_id", false) &&
 			hasString(item, "name", false) && hasString(item, "arguments", true)
 	case "function_call_output":
 		// Codex 0.171 alpha namespace 工具用 name (+namespace) 关联输出，不再携带 call_id。
-		return hasOnly(item, "type", "id", "call_id", "name", "namespace", "output", "status") &&
-			(hasString(item, "call_id", false) || (hasString(item, "name", false) && optionalString(item, "namespace", false))) &&
+		return optionalString(item, "call_id", true) &&
+			optionalString(item, "name", true) &&
+			optionalString(item, "namespace", true) &&
+			(hasString(item, "call_id", false) || hasString(item, "name", false)) &&
 			hasTextOrContent(item, "output")
 	case "custom_tool_call":
-		return hasOnly(item, "type", "id", "call_id", "name", "namespace", "input", "status") &&
-			optionalString(item, "namespace", false) && hasString(item, "call_id", false) &&
+		return optionalString(item, "namespace", true) && hasString(item, "call_id", false) &&
 			hasString(item, "name", false) && hasString(item, "input", true)
 	case "custom_tool_call_output":
-		return hasOnly(item, "type", "id", "call_id", "name", "output", "status") &&
-			optionalString(item, "name", false) && hasString(item, "call_id", false) &&
+		return optionalString(item, "name", true) && hasString(item, "call_id", false) &&
 			hasTextOrContent(item, "output")
 	case "local_shell_call":
-		return hasOnly(item, "type", "id", "call_id", "action", "status") &&
-			hasString(item, "call_id", false) &&
+		return hasString(item, "call_id", false) &&
 			isObject(item["action"])
 	case "local_shell_call_output":
-		return hasOnly(item, "type", "id", "call_id", "output", "status") &&
-			hasString(item, "call_id", false) && hasTextOrContent(item, "output")
+		return hasString(item, "call_id", false) && hasTextOrContent(item, "output")
 	case "shell_call":
-		return hasOnly(item, "type", "id", "call_id", "action", "environment", "status") &&
-			hasString(item, "call_id", false) && isObject(item["action"])
+		return hasString(item, "call_id", false) && isObject(item["action"])
 	case "shell_call_output":
-		return hasOnly(item, "type", "id", "call_id", "output", "max_output_length", "status") &&
-			hasString(item, "call_id", false) && hasShellOutput(item)
+		return hasString(item, "call_id", false) && hasShellOutput(item)
 	case "apply_patch_call":
-		return hasOnly(item, "type", "id", "call_id", "operation", "status") &&
-			hasString(item, "call_id", false) && isObject(item["operation"])
+		return hasString(item, "call_id", false) && isObject(item["operation"])
 	case "apply_patch_call_output":
-		return hasOnly(item, "type", "id", "call_id", "output", "status") &&
-			hasString(item, "call_id", false) &&
+		return hasString(item, "call_id", false) &&
 			(optionalString(item, "output", true) || hasTextOrContent(item, "output"))
 	case "reasoning":
 		_, hasSummary := item["summary"]
 		summaryOK := hasSummary && isArray(item["summary"])
 		encryptedOK := hasString(item, "encrypted_content", false)
-		return hasOnly(item, "type", "id", "summary", "content", "encrypted_content", "status") &&
-			(summaryOK || encryptedOK) &&
+		return (summaryOK || encryptedOK) &&
 			optionalTypedTextArray(item, "summary", "summary_text") &&
 			optionalTypedTextArray(item, "content", "reasoning_text", "text") &&
 			optionalString(item, "encrypted_content", true)
 	case "compaction", "compaction_summary":
-		return hasOnly(item, "type", "id", "encrypted_content", "status") &&
-			hasString(item, "encrypted_content", false)
+		return hasString(item, "encrypted_content", false)
 	case "web_search_call":
 		action, isObj := item["action"].(map[string]any)
-		return hasOnly(item, "type", "id", "status", "action") && isObj && hasString(action, "type", false)
+		return isObj && hasString(action, "type", false)
 	case "file_search_call":
 		_, hasQueries := item["queries"]
-		return hasOnly(item, "type", "id", "queries", "results", "status") &&
-			hasQueries && isArray(item["queries"])
+		return hasQueries && isArray(item["queries"])
 	case "code_interpreter_call":
 		_, hasOutputs := item["outputs"]
-		return hasOnly(item, "type", "id", "container_id", "code", "outputs", "status") &&
-			optionalString(item, "container_id", true) &&
+		return optionalString(item, "container_id", true) &&
 			(optionalString(item, "code", true) || hasString(item, "container_id", false) || hasOutputs)
 	case "image_generation_call":
 		_, hasResult := item["result"]
-		return hasOnly(item, "type", "id", "result", "status") &&
-			optionalString(item, "result", true) && (hasResult || hasString(item, "status", false))
+		return optionalString(item, "result", true) && (hasResult || hasString(item, "status", false))
 	case "mcp_call":
-		return hasOnly(item, "type", "id", "server_label", "name", "arguments", "output", "error", "status") &&
-			hasString(item, "server_label", false) && hasString(item, "name", false) &&
+		return hasString(item, "server_label", false) && hasString(item, "name", false) &&
 			hasString(item, "arguments", true) && optionalString(item, "output", true)
 	case "mcp_list_tools":
 		_, hasTools := item["tools"]
-		return hasOnly(item, "type", "id", "server_label", "tools", "error", "status") &&
-			hasString(item, "server_label", false) && hasTools && isArray(item["tools"])
+		return hasString(item, "server_label", false) && hasTools && isArray(item["tools"])
 	case "mcp_approval_request":
-		return hasOnly(item, "type", "id", "server_label", "name", "arguments", "status") &&
-			hasString(item, "server_label", false) && hasString(item, "name", false) &&
+		return hasString(item, "server_label", false) && hasString(item, "name", false) &&
 			hasString(item, "arguments", true)
 	case "mcp_approval_response":
 		approve := item["approve"]
 		approveOK := approve == true || approve == false
-		return hasOnly(item, "type", "id", "approval_request_id", "approve", "reason", "status") &&
-			hasString(item, "approval_request_id", false) && approveOK &&
-			optionalString(item, "reason", false)
+		return hasString(item, "approval_request_id", false) && approveOK &&
+			optionalString(item, "reason", true)
 	case "computer_call":
 		_, isObj := item["action"].(map[string]any)
-		return hasOnly(item, "type", "id", "call_id", "action", "pending_safety_checks", "status") &&
-			hasString(item, "call_id", false) && isObj
+		return hasString(item, "call_id", false) && isObj
 	case "computer_call_output":
 		output := item["output"]
 		outputOK := isObject(output) || isString(output) || isArray(output)
-		return hasOnly(item, "type", "id", "call_id", "output", "acknowledged_safety_checks", "status") &&
-			hasString(item, "call_id", false) && outputOK
+		return hasString(item, "call_id", false) && outputOK
 	case "additional_tools":
 		_, hasTools := item["tools"]
-		return hasOnly(item, "type", "id", "role", "tools") &&
-			hasString(item, "role", false) && hasTools && isArray(item["tools"])
+		return hasString(item, "role", false) && hasTools && isArray(item["tools"])
 	case "tool_search_call":
 		args := item["arguments"]
-		return hasOnly(item, "type", "id", "call_id", "execution", "arguments", "status") &&
-			hasString(item, "call_id", false) && (isObject(args) || isString(args))
+		return hasString(item, "call_id", false) && (isObject(args) || isString(args))
 	case "tool_search_output":
 		_, hasTools := item["tools"]
-		return hasOnly(item, "type", "id", "call_id", "execution", "tools", "status") &&
-			hasString(item, "call_id", false) && hasTools && isArray(item["tools"])
+		return hasString(item, "call_id", false) && hasTools && isArray(item["tools"])
+	default:
+		return false
+	}
+}
+
+// hasOnlyAllowedInlineFields 校验已知内联历史条目是否仅包含该家族标准字段与通用透传元数据键。
+func hasOnlyAllowedInlineFields(item map[string]any, typ string) bool {
+	switch typ {
+	case "message":
+		return hasOnlyWithCommonMeta(item, "type", "id", "role", "content", "status", "phase", "channel", "end_turn")
+	case "function_call":
+		return hasOnlyWithCommonMeta(item, "type", "id", "call_id", "name", "namespace", "arguments", "status")
+	case "function_call_output":
+		return hasOnlyWithCommonMeta(item, "type", "id", "call_id", "name", "namespace", "output", "status")
+	case "custom_tool_call":
+		return hasOnlyWithCommonMeta(item, "type", "id", "call_id", "name", "namespace", "input", "status")
+	case "custom_tool_call_output":
+		return hasOnlyWithCommonMeta(item, "type", "id", "call_id", "name", "output", "status")
+	case "local_shell_call":
+		return hasOnlyWithCommonMeta(item, "type", "id", "call_id", "action", "status")
+	case "local_shell_call_output":
+		return hasOnlyWithCommonMeta(item, "type", "id", "call_id", "output", "status")
+	case "shell_call":
+		return hasOnlyWithCommonMeta(item, "type", "id", "call_id", "action", "environment", "status")
+	case "shell_call_output":
+		return hasOnlyWithCommonMeta(item, "type", "id", "call_id", "output", "max_output_length", "status")
+	case "apply_patch_call":
+		return hasOnlyWithCommonMeta(item, "type", "id", "call_id", "operation", "status")
+	case "apply_patch_call_output":
+		return hasOnlyWithCommonMeta(item, "type", "id", "call_id", "output", "status")
+	case "reasoning":
+		return hasOnlyWithCommonMeta(item, "type", "id", "summary", "content", "encrypted_content", "status")
+	case "compaction", "compaction_summary":
+		return hasOnlyWithCommonMeta(item, "type", "id", "encrypted_content", "status")
+	case "web_search_call":
+		return hasOnlyWithCommonMeta(item, "type", "id", "status", "action")
+	case "file_search_call":
+		return hasOnlyWithCommonMeta(item, "type", "id", "queries", "results", "status")
+	case "code_interpreter_call":
+		return hasOnlyWithCommonMeta(item, "type", "id", "container_id", "code", "outputs", "status")
+	case "image_generation_call":
+		return hasOnlyWithCommonMeta(item, "type", "id", "result", "status")
+	case "mcp_call":
+		return hasOnlyWithCommonMeta(item, "type", "id", "server_label", "name", "arguments", "output", "error", "status")
+	case "mcp_list_tools":
+		return hasOnlyWithCommonMeta(item, "type", "id", "server_label", "tools", "error", "status")
+	case "mcp_approval_request":
+		return hasOnlyWithCommonMeta(item, "type", "id", "server_label", "name", "arguments", "status")
+	case "mcp_approval_response":
+		return hasOnlyWithCommonMeta(item, "type", "id", "approval_request_id", "approve", "reason", "status")
+	case "computer_call":
+		return hasOnlyWithCommonMeta(item, "type", "id", "call_id", "action", "pending_safety_checks", "status")
+	case "computer_call_output":
+		return hasOnlyWithCommonMeta(item, "type", "id", "call_id", "output", "acknowledged_safety_checks", "status")
+	case "additional_tools":
+		return hasOnlyWithCommonMeta(item, "type", "id", "role", "tools")
+	case "tool_search_call":
+		return hasOnlyWithCommonMeta(item, "type", "id", "call_id", "execution", "arguments", "status")
+	case "tool_search_output":
+		return hasOnlyWithCommonMeta(item, "type", "id", "call_id", "execution", "tools", "status")
 	default:
 		return false
 	}
@@ -570,7 +645,7 @@ func rejectNestedReferences(element any, allowToolSchemaKeys bool, depth int) er
 // ---- 形状判别帮手 ----
 
 func hasOnly(item map[string]any, fields ...string) bool {
-	allowed := map[string]bool{}
+	allowed := make(map[string]bool, len(fields))
 	for _, f := range fields {
 		allowed[f] = true
 	}
@@ -580,6 +655,31 @@ func hasOnly(item map[string]any, fields ...string) bool {
 		}
 	}
 	return true
+}
+
+func hasOnlyWithCommonMeta(item map[string]any, fields ...string) bool {
+	allowed := make(map[string]bool, len(fields)+len(commonInlinePassthroughMetaFields))
+	for _, f := range fields {
+		allowed[f] = true
+	}
+	for _, f := range commonInlinePassthroughMetaFields {
+		allowed[f] = true
+	}
+	for key := range item {
+		if !allowed[key] {
+			return false
+		}
+	}
+	return true
+}
+
+func optionalObject(item map[string]any, name string) bool {
+	v, has := item[name]
+	if !has || v == nil {
+		return true
+	}
+	_, isObj := v.(map[string]any)
+	return isObj
 }
 
 func hasString(item map[string]any, name string, allowEmpty bool) bool {
@@ -607,7 +707,7 @@ func optionalString(item map[string]any, name string, nullable bool) bool {
 
 func optionalBoolean(item map[string]any, name string) bool {
 	v, has := item[name]
-	if !has {
+	if !has || v == nil {
 		return true
 	}
 	_, isBool := v.(bool)
@@ -616,7 +716,7 @@ func optionalBoolean(item map[string]any, name string) bool {
 
 func validOptionalStatus(item map[string]any) bool {
 	status, has := item["status"]
-	if !has {
+	if !has || status == nil {
 		return true
 	}
 	s, isStr := status.(string)
@@ -679,7 +779,7 @@ func optionalTypedTextArray(item map[string]any, name string, expectedTypes ...s
 	}
 	for _, part := range arr {
 		po, isObj := part.(map[string]any)
-		if !isObj || !hasOnly(po, "type", "text") {
+		if !isObj {
 			return false
 		}
 		typ := valueString(po["type"])

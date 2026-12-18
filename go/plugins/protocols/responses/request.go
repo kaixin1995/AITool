@@ -899,6 +899,13 @@ func parseResponsesInputToMessages(inputArray []any, messages *[]any, keepReason
 			}
 			if outVal == nil {
 				outVal = ""
+			} else if _, isArr := outVal.([]any); isArr {
+				if converted, cerr := convertResponsesContentToChat(outVal); cerr == nil {
+					outVal = converted
+				} else {
+					b, _ := json.Marshal(outVal)
+					outVal = string(b)
+				}
 			}
 			*messages = append(*messages, map[string]any{
 				"role":         "tool",
@@ -931,7 +938,8 @@ func parseResponsesInputToMessages(inputArray []any, messages *[]any, keepReason
 			} else if itemObj["arguments"] != nil {
 				b, _ := json.Marshal(itemObj["arguments"])
 				args = string(b)
-			} else {
+			}
+			if strings.TrimSpace(args) == "" {
 				args = "{}"
 			}
 			callID := str(itemObj["call_id"])
@@ -990,8 +998,11 @@ func convertResponsesContentToChat(content any) (any, error) {
 			continue
 		}
 		switch str(io["type"]) {
-		case "input_text", "output_text":
+		case "input_text", "output_text", "text":
 			result = append(result, map[string]any{"type": "text", "text": str(io["text"])})
+		case "refusal":
+			rf := orDef(str(io["refusal"]), str(io["text"]))
+			result = append(result, map[string]any{"type": "text", "text": rf})
 		case "input_image":
 			u := str(io["image_url"])
 			if strings.TrimSpace(u) == "" {

@@ -268,12 +268,20 @@ func TestLegacyNullColumnsBackfill(t *testing.T) {
 
 	var custom bool
 	var reauth, manDis, cooling bool
-	if err := b.reader.QueryRow(`SELECT IsDisplayNameCustom, RequiresReauth, ManuallyDisabled, IsQuotaCooling FROM CodexAccounts WHERE Id='22222222-2222-2222-2222-222222222222'`).
-		Scan(&custom, &reauth, &manDis, &cooling); err != nil {
+	var weeklyAnchorMode int
+	if err := b.reader.QueryRow(`SELECT IsDisplayNameCustom, RequiresReauth, ManuallyDisabled, IsQuotaCooling, WeeklyAnchorMode FROM CodexAccounts WHERE Id='22222222-2222-2222-2222-222222222222'`).
+		Scan(&custom, &reauth, &manDis, &cooling, &weeklyAnchorMode); err != nil {
 		t.Fatalf("scan CodexAccounts after backfill failed: %v", err)
 	}
-	if custom || reauth || manDis || cooling {
-		t.Fatalf("CodexAccounts bool defaults expected false, got custom=%v reauth=%v manDis=%v cooling=%v", custom, reauth, manDis, cooling)
+	if custom || reauth || manDis || cooling || weeklyAnchorMode != 0 {
+		t.Fatalf("CodexAccounts defaults expected false/0, got custom=%v reauth=%v manDis=%v cooling=%v weeklyAnchorMode=%d", custom, reauth, manDis, cooling, weeklyAnchorMode)
+	}
+	var globalWeeklyAnchor bool
+	if err := b.reader.QueryRow(`SELECT CodexWeeklyAnchorEnabled FROM SystemRuntimeSettings WHERE Id=1`).Scan(&globalWeeklyAnchor); err != nil {
+		t.Fatalf("scan SystemRuntimeSettings.CodexWeeklyAnchorEnabled failed: %v", err)
+	}
+	if globalWeeklyAnchor {
+		t.Fatalf("SystemRuntimeSettings.CodexWeeklyAnchorEnabled default expected false")
 	}
 
 	var mType, effort, mEmul string

@@ -409,8 +409,8 @@ func (p *Provisioner) provisionCore(ctx context.Context, input ProvisionInput, o
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO CodexAccounts (Id, DisplayName, IsDisplayNameCustom, Email, AccountId, PlanType,
 			AccessToken, RefreshToken, IdToken, TokenExpiresAt, LastRefreshAt, LinkedSiteId, IsEnabled, RequiresReauth,
-			DisabledByFeatureToggle, ManuallyDisabled, IsQuotaCooling, CreatedAt)
-			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,1,0,0,0,0,?)`,
+			DisabledByFeatureToggle, ManuallyDisabled, IsQuotaCooling, CreatedAt, WeeklyAnchorMode)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,1,0,0,0,0,?,0)`,
 			account.Id, account.DisplayName, boolToInt(account.IsDisplayNameCustom), strArg(account.Email), strArg(account.AccountId),
 			strArg(account.PlanType), *account.AccessToken, *account.RefreshToken, *account.IdToken, timeArgPtrDb(account.TokenExpiresAt),
 			timeArgPtrDb(account.LastRefreshAt), account.LinkedSiteId, timeArgDb(account.CreatedAt)); err != nil {

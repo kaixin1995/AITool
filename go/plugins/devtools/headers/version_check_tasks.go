@@ -770,29 +770,14 @@ func (r *versionCheckRunner) finalize(ctx context.Context, result map[string]any
 		stageDetail = note
 	}
 
-	r.syncTask(func(s *VersionCheckTaskSnapshot) {
-		// 若此前已被 CancelTask 标记为 canceled，保持 canceled 终态不被覆盖。
-		if s.Status == "canceled" {
-			return
+	alreadyCanceled := false
+	if r.tracker != nil && r.taskID != "" {
+		if snap, ok := r.tracker.GetTask(r.taskID); ok && snap.Status == "canceled" {
+			alreadyCanceled = true
 		}
-		s.Status = status
-		s.Percent = 100
-		s.Stage = "done"
-		s.StageLabel = stageLabel
-		s.StageDetail = stageDetail
-		s.FinishedAt = &finCopy
-		s.ElapsedMs = elapsed
-		s.FeedDurationMs = feedDur
-		s.FeedCached = feedCached
-		s.FeedSources = feedSourcesCopy
-		s.AiDurationMs = aiDur
-		s.AiAttempts = aiAttemptsCopy
-		s.Steps = stepsCopy
-		s.Result = result
-		s.Error = errMsg
-	})
+	}
 
-	if r.tracker != nil {
+	if r.tracker != nil && !alreadyCanceled {
 		entry := VersionCheckLogEntry{
 			ID:             r.logID,
 			TaskID:         r.taskID,
@@ -838,6 +823,29 @@ func (r *versionCheckRunner) finalize(ctx context.Context, result map[string]any
 		}
 		r.tracker.RecordLog(entry)
 	}
+
+	// 先完成日志落盘再将任务置为终态，确保外部轮询观察到终态时日志已可读可持久化。
+	r.syncTask(func(s *VersionCheckTaskSnapshot) {
+		// 若此前已被 CancelTask 标记为 canceled，保持 canceled 终态不被覆盖。
+		if s.Status == "canceled" {
+			return
+		}
+		s.Status = status
+		s.Percent = 100
+		s.Stage = "done"
+		s.StageLabel = stageLabel
+		s.StageDetail = stageDetail
+		s.FinishedAt = &finCopy
+		s.ElapsedMs = elapsed
+		s.FeedDurationMs = feedDur
+		s.FeedCached = feedCached
+		s.FeedSources = feedSourcesCopy
+		s.AiDurationMs = aiDur
+		s.AiAttempts = aiAttemptsCopy
+		s.Steps = stepsCopy
+		s.Result = result
+		s.Error = errMsg
+	})
 
 	return result
 }

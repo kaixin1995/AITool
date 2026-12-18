@@ -401,16 +401,60 @@ func ApplyReasoningEffortE(body []byte, overrideEffort, targetProtocol string) (
 	return out, nil
 }
 
-// NormalizeResponsesBody Responses 体归一：store=false 兜底；Codex 剔 12 参数 +
-// 强制 stream=true（compact 时移除 stream）。
+// responsesInputTransientMetaKeys Responses input[] 条目级非标准回传残留元数据键。
+// 仅剥离 input[] 内各条目对象顶层的残留元数据，绝不删除请求顶层 root["metadata"]，
+// 也不改动 content / arguments / output / tools 内部结构。
+var responsesInputTransientMetaKeys = []string{
+	"internal_chat_message_metadata_passthrough",
+	"metadata",
+}
+
+// responsesInputOmitIfNullKeys Responses input[] 条目级在值为 JSON null 时应省略的可选字段。
+// 入口守卫宽容接收客户端序列化出的可选 null 字段，转发到严格上游/多级网关前清理为缺省，
+// 防止上游因 "status": null / "id": null 等触发 400 invalid_reference_shape。
+var responsesInputOmitIfNullKeys = []string{
+	"id",
+	"status",
+	"phase",
+	"channel",
+	"end_turn",
+	"namespace",
+	"reason",
+	"encrypted_content",
+}
+
+func stripResponsesInputTransientMeta(root map[string]any) {
+	items, ok := root["input"].([]any)
+	if !ok {
+		return
+	}
+	for _, node := range items {
+		item, isObj := node.(map[string]any)
+		if !isObj {
+			continue
+		}
+		for _, k := range responsesInputTransientMetaKeys {
+			delete(item, k)
+		}
+		for _, k := range responsesInputOmitIfNullKeys {
+			if v, exists := item[k]; exists && v == nil {
+				delete(item, k)
+			}
+		}
+	}
+}
+
+// NormalizeResponsesBody Responses 体归一：store=false 兜底 + 剥离 input[] 条目级非标准残留元数据；
+// Codex 剔 12 参数 + 强制 stream=true（compact 时移除 stream）。
 func NormalizeResponsesBody(body []byte, isCodex, isCompact bool) []byte {
 	var root map[string]any
-	if unmarshalJSON(body, &root) != nil {
+	if unmarshalJSON(body, &root) != nil || root == nil {
 		return body
 	}
 	if _, has := root["store"]; !has {
 		root["store"] = false
 	}
+	stripResponsesInputTransientMeta(root)
 	if isCodex {
 		for _, k := range CodexUnsupportedParameters {
 			delete(root, k)

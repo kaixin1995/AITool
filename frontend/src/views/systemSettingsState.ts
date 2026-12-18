@@ -29,6 +29,7 @@ export const SETTINGS_SECTION_FIELDS: Record<SettingsSectionKey, Array<keyof Sys
     'oauthFeaturesEnabled',
     'oauthInspectionEnabled',
     'oauthInspectionCacheEnabled',
+    'codexWeeklyAnchorEnabled',
     'oauthInspectionIntervalSeconds',
     'oauthQuotaMaxCacheHours',
     'oauthAutoDisableThresholdPercent'

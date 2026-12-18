@@ -32,6 +32,7 @@ export interface SystemSettings {
   oauthQuotaMaxCacheHours: number
   oauthAutoDisableThresholdPercent: number
   oauthInspectionCacheEnabled: boolean
+  codexWeeklyAnchorEnabled: boolean
   responsesUnknownItemPolicy: string
   defaultAiTargetMappingId: string | null
   defaultAiReasoningEffort?: string | null

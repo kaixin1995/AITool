@@ -294,6 +294,17 @@ func bridgeSSEStream(
 		}
 		evName, payload := parseSSEEventAndPayload(rawBlock)
 		if payload == "" {
+			// 已进入流式输出阶段时，将上游 SSE 注释保活帧（如 : ping / : keepalive）透传给客户端，
+			// 防止长思考静默期间下游代理或客户端读超时断连（首字节前绝不提前写头，保留 CanFallback）。
+			if headerWritten && emitFrame == nil && w != nil && hasSSECommentLine(rawBlock) {
+				if _, err := io.WriteString(w, ": keepalive\n\n"); err != nil {
+					outcome.ClientWriteFailed = true
+					return err
+				}
+				if flusher != nil {
+					flusher.Flush()
+				}
+			}
 			return nil
 		}
 		if firstTokenAt.IsZero() {
@@ -350,6 +361,7 @@ func bridgeSSEStream(
 				if sseErr.StatusCode >= 400 {
 					outcome.Result.StatusCode = sseErr.StatusCode
 				}
+				outcome.Result.Body = sseErr.ErrorPayloadJSON(strings.EqualFold(clientProtocol, "Anthropic"))
 				return errors.New(errMsg)
 			}
 			sawMidStreamError = true
@@ -598,6 +610,15 @@ func bridgeSSEStream(
 
 	outcome.Result.Success = true
 	return outcome
+}
+
+func hasSSECommentLine(block string) bool {
+	for _, line := range strings.Split(strings.ReplaceAll(block, "\r\n", "\n"), "\n") {
+		if strings.HasPrefix(line, ":") {
+			return true
+		}
+	}
+	return false
 }
 
 func parseSSEEventAndPayload(block string) (eventName, payload string) {

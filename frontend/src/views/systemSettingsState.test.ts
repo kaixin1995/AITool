@@ -146,6 +146,7 @@ describe('系统设置页签路由与分块独立保存', () => {
     oauthQuotaMaxCacheHours: 6,
     oauthAutoDisableThresholdPercent: 95,
     oauthInspectionCacheEnabled: false,
+    codexWeeklyAnchorEnabled: false,
     responsesUnknownItemPolicy: 'warn',
     defaultAiTargetMappingId: null,
     defaultAiReasoningEffort: '',
@@ -181,5 +182,13 @@ describe('系统设置页签路由与分块独立保存', () => {
     expect(isSettingsSectionDirty('logs', edited, baseSettings)).toBe(true)
     expect(isSettingsSectionDirty('proxy', edited, baseSettings)).toBe(false)
     expect(isSettingsSectionDirty('aiAssistant', edited, baseSettings)).toBe(false)
+  })
+
+  it('OAuth 区块包含 Codex 周刷新时间自动固定开关并正确检测脏状态', () => {
+    const edited: SystemSettings = { ...baseSettings, codexWeeklyAnchorEnabled: true }
+    expect(isSettingsSectionDirty('oauth', edited, baseSettings)).toBe(true)
+    const oauthPayload = buildSettingsSectionPayload('oauth', edited)
+    expect(oauthPayload.codexWeeklyAnchorEnabled).toBe(true)
+    expect(oauthPayload).not.toHaveProperty('proxyRetryCount')
   })
 })

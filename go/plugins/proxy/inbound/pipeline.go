@@ -222,25 +222,26 @@ func (p *pipeline) execute(ctx context.Context, w http.ResponseWriter, r *http.R
 	}
 	if len(req.UnknownFamilies) > 0 && strings.EqualFold(req.ClientProtocol, "Responses") {
 		if !HasNativeResponsesRoute(available) {
-			itemType := req.UnknownFamilies[0].Type
-			slog.Warn("Responses unknown item family cannot be converted",
-				"model", req.ModelName, "families", FormatUnknownFamilies(req.UnknownFamilies))
-			refErr := &ReferenceGuardError{
-				Code:       "unsupported_item_type_for_conversion",
-				Message:    fmt.Sprintf("请求包含协议转换不支持的条目类型 %q：当前可用站点均不支持 Responses 原生转发。请为该模型配置 Responses 原生站点后重试。", itemType),
-				Diagnostic: "item_type=" + itemType,
+			if itemType, hasTrulyUnknown := firstTrulyUnknownItemType(req.UnknownFamilies); hasTrulyUnknown {
+				slog.Warn("Responses unknown item family cannot be converted",
+					"model", req.ModelName, "families", FormatUnknownFamilies(req.UnknownFamilies))
+				refErr := &ReferenceGuardError{
+					Code:       "unsupported_item_type_for_conversion",
+					Message:    fmt.Sprintf("请求包含协议转换不支持的条目类型 %q：当前可用站点均不支持 Responses 原生转发。请为该模型配置 Responses 原生站点后重试。", itemType),
+					Diagnostic: "item_type=" + itemType,
+				}
+				outcome.StatusCode = refErr.HTTPStatus()
+				outcome.ErrorMessage = refErr.Error()
+				protoLabel := req.ClientProtocol
+				if req.EmitWSFrame != nil {
+					protoLabel = "ResponsesWebSocket"
+				}
+				if len(enteredHooks) == 0 {
+					p.recordGatewayRejection(ctx, r, reqID, protoLabel, req.ModelName, req.RawBody, refErr.HTTPStatus(), refErr.Code, refErr.Diagnostic)
+				}
+				p.writeAttemptFailure(w, r, req, nil, refErr)
+				return false, nil, refErr
 			}
-			outcome.StatusCode = refErr.HTTPStatus()
-			outcome.ErrorMessage = refErr.Error()
-			protoLabel := req.ClientProtocol
-			if req.EmitWSFrame != nil {
-				protoLabel = "ResponsesWebSocket"
-			}
-			if len(enteredHooks) == 0 {
-				p.recordGatewayRejection(ctx, r, reqID, protoLabel, req.ModelName, req.RawBody, refErr.HTTPStatus(), refErr.Code, refErr.Diagnostic)
-			}
-			p.writeAttemptFailure(w, r, req, nil, refErr)
-			return false, nil, refErr
 		}
 		available = PreferNativeResponsesRoutes(available, req.UnknownFamilies)
 	}
@@ -975,7 +976,51 @@ func (p *pipeline) writeAttemptFailure(w http.ResponseWriter, r *http.Request, r
 			msg = res.ErrorMessage
 		}
 	}
-	p.writeReqError(w, r, req, status, "server_error", msg, nil)
+	errType, errCode := classifyStandardGatewayError(status, msg, req.AnthropicErrFmt)
+	p.writeReqError(w, r, req, status, errType, msg, errCode)
+}
+
+func classifyStandardGatewayError(status int, msg string, anthropicFmt bool) (string, *string) {
+	if status == http.StatusTooManyRequests {
+		if proxycore.LooksLikeQuotaExhaustion(msg) {
+			code := "insufficient_quota"
+			if anthropicFmt {
+				return "rate_limit_error", &code
+			}
+			return "insufficient_quota", &code
+		}
+		code := "rate_limit_exceeded"
+		return "rate_limit_error", &code
+	}
+	switch status {
+	case http.StatusPaymentRequired:
+		code := "insufficient_quota"
+		return "insufficient_quota", &code
+	case http.StatusBadRequest, http.StatusUnprocessableEntity:
+		return "invalid_request_error", nil
+	case http.StatusUnauthorized:
+		return "authentication_error", nil
+	case http.StatusForbidden:
+		return "permission_error", nil
+	case http.StatusNotFound:
+		return "not_found_error", nil
+	case http.StatusServiceUnavailable, 529:
+		if anthropicFmt {
+			return "overloaded_error", nil
+		}
+		return "service_unavailable_error", nil
+	case http.StatusGatewayTimeout:
+		code := "upstream_timeout"
+		if anthropicFmt {
+			return "api_error", &code
+		}
+		return "timeout_error", &code
+	default:
+		if anthropicFmt {
+			return "api_error", nil
+		}
+		return "server_error", nil
+	}
 }
 
 func (p *pipeline) writeReqError(w http.ResponseWriter, _ *http.Request, req *inboundRequest, status int, errType, msg string, code *string) {
@@ -1040,6 +1085,17 @@ func HasNativeResponsesRoute(routes []*metadata.RouteTarget) bool {
 	return false
 }
 
+// firstTrulyUnknownItemType 返回首个真正未知的条目类型（KnownType == false）；
+// 若全部条目均为已知家族携带未来扩展字段（KnownType == true），则允许跨协议桥接转换。
+func firstTrulyUnknownItemType(families []UnknownItemFamily) (string, bool) {
+	for _, f := range families {
+		if !f.KnownType {
+			return f.Type, true
+		}
+	}
+	return "", false
+}
+
 // PreferNativeResponsesRoutes 当存在未知条目家族时收敛到原生 Responses 路由（上游是协议权威）；
 // 若无任何原生路由则原样保留，交由调用方返回 unsupported_item_type_for_conversion 精确错误。
 func PreferNativeResponsesRoutes(routes []*metadata.RouteTarget, families []UnknownItemFamily) []*metadata.RouteTarget {
@@ -1093,16 +1149,28 @@ func (p *pipeline) recordUnknownItemsAdmitted(ctx context.Context, r *http.Reque
 }
 
 func (p *pipeline) recordGatewayRejection(ctx context.Context, r *http.Request, reqID, clientProto, modelName string, rawBody []byte, statusCode int, category, diagnostic string) {
-	if p.d.GatewayDiag == nil {
-		return
-	}
 	var hdrs http.Header
 	reqPath, remoteAddr, source := "/v1/responses", "", "proxy"
 	if r != nil {
 		hdrs = r.Header
-		reqPath = r.URL.Path
+		if r.URL != nil && r.URL.Path != "" {
+			reqPath = r.URL.Path
+		}
 		remoteAddr = r.RemoteAddr
 		source = resolveSource(r)
+	}
+	slog.Warn("gateway rejected inbound request",
+		"requestId", reqID,
+		"protocol", clientProto,
+		"source", source,
+		"path", reqPath,
+		"model", modelName,
+		"status", statusCode,
+		"code", category,
+		"diagnostic", diagnostic,
+	)
+	if p.d.GatewayDiag == nil {
+		return
 	}
 	p.d.GatewayDiag.OnGatewayRejected(ctx, reqID, clientProto, source, reqPath, modelName, hdrs, rawBody, remoteAddr, statusCode, category, diagnostic)
 }

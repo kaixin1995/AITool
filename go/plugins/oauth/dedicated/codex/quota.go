@@ -64,6 +64,8 @@ type QuotaService struct {
 	AutoDisableDisabled bool
 	// Pricing 额度周期成本估算用的定价服务（nil = 不估算成本）。
 	Pricing PeriodPricing
+	// OnQuotaPersisted 真实查询上游额度并完成持久化后的回调（在释放账号 single-flight 锁之后触发，可空）。
+	OnQuotaPersisted func(accountID string, info *QuotaInfo, observedAt time.Time)
 
 	mu    sync.Mutex
 	cache map[string]quotaCacheEntry
@@ -152,7 +154,14 @@ func (s *QuotaService) QueryAccount(ctx context.Context, account *domain.CodexAc
 	if err != nil {
 		return nil, err
 	}
-	defer release()
+	locked := true
+	unlock := func() {
+		if locked {
+			locked = false
+			release()
+		}
+	}
+	defer unlock()
 	// 二次检查缓存（等待期间可能已被并发填充）。
 	if !forceRefresh {
 		if info := s.cached(cacheKey); info != nil {
@@ -163,8 +172,11 @@ func (s *QuotaService) QueryAccount(ctx context.Context, account *domain.CodexAc
 	info := s.queryUpstream(ctx, account, true)
 
 	// 失败响应不覆盖上一次成功额度，避免「刷新时间已更新但额度窗口为空」。
+	var persistedAt time.Time
+	persisted := false
 	if info.Success {
-		s.persist(ctx, account, info)
+		persistedAt = s.persist(ctx, account, info)
+		persisted = !persistedAt.IsZero()
 	}
 	if info.UpstreamUnauthorized {
 		// 401 必须清除旧成功结果，避免后续查询继续使用失效凭证的额度。
@@ -175,6 +187,10 @@ func (s *QuotaService) QueryAccount(ctx context.Context, account *domain.CodexAc
 		s.mu.Lock()
 		s.cache[cacheKey] = quotaCacheEntry{info: info, expires: s.now().Add(QuotaResultCacheTtl)}
 		s.mu.Unlock()
+	}
+	unlock()
+	if persisted && s.OnQuotaPersisted != nil {
+		s.OnQuotaPersisted(account.Id, info, persistedAt)
 	}
 	return info, nil
 }
@@ -189,14 +205,14 @@ func (s *QuotaService) cached(key string) *QuotaInfo {
 	return e.info
 }
 
-// persist 持久化（仅两列）+ 自动禁用判定。
-func (s *QuotaService) persist(ctx context.Context, account *domain.CodexAccount, info *QuotaInfo) {
+// persist 持久化（仅两列）+ 自动禁用判定；成功落库返回持久化时刻，失败返回零值。
+func (s *QuotaService) persist(ctx context.Context, account *domain.CodexAccount, info *QuotaInfo) time.Time {
 	checkedAt := s.now()
 	if _, err := s.Writer.ExecContext(ctx,
 		"UPDATE CodexAccounts SET LastQuotaRawJson=?, LastQuotaCheckedAt=? WHERE Id=? COLLATE NOCASE",
 		info.RawJSON, domain.FormatDbTime(checkedAt), account.Id); err != nil {
 		s.warn("Persist codex quota result failed for account", "accountId", account.Id, "error", err)
-		return
+		return time.Time{}
 	}
 	// 额度周期观察：失败只告警不影响额度结果；取消照常上抛（对齐 .NET catch 过滤）。
 	if err := ObserveQuotaPeriods(ctx, s.Writer, account.Id, account.LinkedSiteId, info, checkedAt, s.Pricing); err != nil {
@@ -210,23 +226,24 @@ func (s *QuotaService) persist(ctx context.Context, account *domain.CodexAccount
 	s.invalidate()
 
 	if s.AutoDisableDisabled || !account.IsEnabled {
-		return
+		return checkedAt
 	}
 	// 任一额度窗口达到阈值都应触发禁用：取所有窗口中的最大值。
 	maxPercent := maxUsedPercent(info)
 	if maxPercent == nil {
-		return
+		return checkedAt
 	}
 	var threshold int
 	if err := s.Reader.QueryRowContext(ctx, "SELECT CodexAutoDisableThresholdPercent FROM SystemRuntimeSettings WHERE Id=1").Scan(&threshold); err != nil {
 		s.warn("Read auto-disable threshold failed", "error", err)
-		return
+		return checkedAt
 	}
 	if *maxPercent >= float64(threshold) {
 		reason := fmt.Sprintf("额度使用 %.1f%% 达到全局阈值 %d", *maxPercent, threshold)
 		s.SetEnabled(ctx, account, false, "quota-threshold")
 		s.warn("Codex account auto-disabled", "accountId", account.Id, "reason", reason)
 	}
+	return checkedAt
 }
 
 func maxUsedPercent(info *QuotaInfo) *float64 {
@@ -302,7 +319,8 @@ func (s *QuotaService) queryUpstream(ctx context.Context, account *domain.CodexA
 		return info
 	}
 	info.RawJSON = body
-	r := ParseUsage(body, nil)
+	observed := info.CheckedAt
+	r := ParseUsage(body, &observed)
 	info.PlanType = r.PlanType
 	info.Windows = r.Windows
 	info.FiveHourUsed = firstWindowByID(r.Windows, "five-hour")

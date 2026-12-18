@@ -263,3 +263,41 @@ func TestResponsesToChatStreamingStableChunkID(t *testing.T) {
 		t.Fatalf("expected at least 3 chunks, got %d", count)
 	}
 }
+
+func TestResponsesToChatTextRefusalEmptyArgsAndArrayToolOutput(t *testing.T) {
+	req := `{
+		"model": "gpt-4o",
+		"input": [
+			{"type":"message","role":"user","content":[{"type":"text","text":"hello"}]},
+			{"type":"message","role":"assistant","content":[{"type":"refusal","refusal":"cannot do"}]},
+			{"type":"function_call","call_id":"call_empty","name":"noop","arguments":""},
+			{"type":"function_call_output","call_id":"call_empty","output":[{"type":"input_text","text":"tool ok"}]}
+		]
+	}`
+	outBytes, err := ConvertResponsesRequestToChat([]byte(req), "gpt-4o", false, false)
+	if err != nil {
+		t.Fatalf("ConvertResponsesRequestToChat failed: %v", err)
+	}
+	var out map[string]any
+	if err := json.Unmarshal(outBytes, &out); err != nil {
+		t.Fatal(err)
+	}
+	msgs := arrOf(out["messages"])
+	if len(msgs) != 3 {
+		t.Fatalf("expected 3 messages (user, assistant+tool_calls, tool), got %d: %s", len(msgs), outBytes)
+	}
+	if str(mapOf(msgs[0])["content"]) != "hello" {
+		t.Fatalf("user text block mismatch: %+v", msgs[0])
+	}
+	asst := mapOf(msgs[1])
+	if str(asst["content"]) != "cannot do" {
+		t.Fatalf("refusal block mismatch: %+v", asst)
+	}
+	tcs := arrOf(asst["tool_calls"])
+	if len(tcs) != 1 || str(mapOf(mapOf(tcs[0])["function"])["arguments"]) != "{}" {
+		t.Fatalf("empty function_call arguments must normalize to {}, got %+v", tcs)
+	}
+	if str(mapOf(msgs[2])["content"]) != "tool ok" {
+		t.Fatalf("array function_call_output should convert to Chat text, got %+v", msgs[2])
+	}
+}

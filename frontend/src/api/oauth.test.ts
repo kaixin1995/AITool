@@ -1,7 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { httpGet, httpPost } from './http'
+import { httpGet, httpPost, httpPut } from './http'
 import {
+  CODEX_WEEKLY_ANCHOR_TIMEOUT_MS,
+  anchorCodexWeeklyQuota,
   fetchOAuthModels,
+  updateOAuthAccount,
   exportCredentials,
   getOAuthInspectionLastRun,
   getOAuthInspectionLogs,
@@ -36,6 +39,7 @@ vi.mock('./http', () => ({
 
 const mockedHttpGet = vi.mocked(httpGet)
 const mockedHttpPost = vi.mocked(httpPost)
+const mockedHttpPut = vi.mocked(httpPut)
 
 beforeEach(() => {
   vi.resetAllMocks()
@@ -335,5 +339,38 @@ describe('OAuth 额度刷新错误透传', () => {
     })
 
     await expect(refreshGoogleQuota('g-1')).rejects.toThrow('上游返回 503')
+  })
+})
+
+describe('Codex 周额度刷新时间固定接口', () => {
+  it('updateOAuthAccount 支持携带单账号 weeklyAnchorMode 覆盖配置', async () => {
+    mockedHttpPut.mockResolvedValueOnce({ id: 'codex-1', displayName: 'Codex', weeklyAnchorMode: 1 })
+    await updateOAuthAccount('codex-1', 'Codex', undefined, 1)
+    expect(mockedHttpPut).toHaveBeenCalledWith('/api/admin/oauth/accounts/codex-1', {
+      displayName: 'Codex',
+      weeklyAnchorMode: 1
+    })
+  })
+
+  it('anchorCodexWeeklyQuota 调用手动固定周刷新时间端点并传入 120s 超时与静默错误配置', async () => {
+    expect(CODEX_WEEKLY_ANCHOR_TIMEOUT_MS).toBe(120_000)
+    mockedHttpPost.mockResolvedValueOnce({ id: 'codex-1', message: '已通过简短会话固定本周刷新时间' })
+    const res = await anchorCodexWeeklyQuota('codex-1')
+    expect(mockedHttpPost).toHaveBeenCalledWith(
+      '/api/admin/oauth/accounts/codex-1/anchor-weekly',
+      undefined,
+      { timeout: 120000, skipErrorNotify: true }
+    )
+    expect(res.id).toBe('codex-1')
+  })
+
+  it('anchorCodexWeeklyQuota 对含特殊字符的账号 ID 做 encodeURIComponent 编码', async () => {
+    mockedHttpPost.mockResolvedValueOnce({ id: 'codex/1?a=b#c', message: 'ok' })
+    await anchorCodexWeeklyQuota('codex/1?a=b#c')
+    expect(mockedHttpPost).toHaveBeenCalledWith(
+      '/api/admin/oauth/accounts/codex%2F1%3Fa%3Db%23c/anchor-weekly',
+      undefined,
+      { timeout: 120000, skipErrorNotify: true }
+    )
   })
 })

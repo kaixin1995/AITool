@@ -128,7 +128,7 @@ func parseDDLFull(ddl string) (tableSpec, bool) {
 		upperRest := strings.ToUpper(rest)
 		notNull := strings.Contains(upperRest, "NOT NULL") || strings.Contains(upperRest, "NOT  NULL")
 		isPK := strings.Contains(upperRest, "PRIMARY KEY")
-		colType := cutAt(rest, " NOT NULL", " NULL", " PRIMARY", " NOT  NULL")
+		colType := cutAt(rest, " NOT NULL", " NULL", " PRIMARY", " NOT  NULL", " DEFAULT")
 		cs := columnSpec{
 			Name:       col,
 			Type:       colType,

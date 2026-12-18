@@ -81,6 +81,8 @@ type AdminDeps struct {
 	ResetCredits *ResetCreditsService
 	// ModelRecovery 模型拉取的 401 恢复链（对齐 ModelCredentialRecovery.FetchAsync）。
 	ModelRecovery *oauthcore.ModelRefetch
+	// WeeklyAnchor 周额度自动固定服务（可空）。
+	WeeklyAnchor *WeeklyAnchorService
 	// Pricing 额度周期成本估算（nil = 不估算；*pricing.Service 同时满足 PeriodPricing）。
 	Pricing *pricing.Service
 	// Cache 配置变更后的缓存失效钩子（可空）。
@@ -134,6 +136,7 @@ func (a *AdminAPI) Mount(r chi.Router) {
 	r.Post("/import-credential", a.importCredential)
 	r.Get("/accounts", a.listAccounts)
 	r.Post("/accounts/{id}/refresh-quota", a.refreshQuota)
+	r.Post("/accounts/{id}/anchor-weekly", a.anchorWeekly)
 	r.Post("/accounts/{id}/reset-quota", a.resetQuota)
 	r.Post("/accounts/{id}/toggle", a.toggle)
 	r.Delete("/accounts/{id}", a.deleteAccount)
@@ -446,6 +449,10 @@ type accountSummary struct {
 	LastQuotaCheckedAt         dtoTime          `json:"lastQuotaCheckedAt"`
 	TokenExpiresAt             dtoTime          `json:"tokenExpiresAt"`
 	CreatedAt                  dtoTime          `json:"createdAt"`
+	WeeklyAnchorMode           int              `json:"weeklyAnchorMode"`
+	AnchoredWeeklyResetAt      dtoTime          `json:"anchoredWeeklyResetAt"`
+	LastWeeklyAnchorAt         dtoTime          `json:"lastWeeklyAnchorAt"`
+	LastWeeklyAnchorError      *string          `json:"lastWeeklyAnchorError"`
 	Message                    *string          `json:"message"`
 }
 
@@ -466,7 +473,10 @@ func (a *AdminAPI) summary(acct *domain.CodexAccount, message *string) accountSu
 		IsEnabled: acct.IsEnabled, RequiresReauth: acct.RequiresReauth, IsQuotaCooling: acct.IsQuotaCooling,
 		QuotaCoolingUntil: dtoTimePtrDb(acct.QuotaCoolingUntil), AutoDisableThreshold: acct.AutoDisableThreshold,
 		LastQuotaCheckedAt: dtoTimePtrDb(acct.LastQuotaCheckedAt), TokenExpiresAt: dtoTimePtrDb(acct.TokenExpiresAt),
-		CreatedAt: dtoTimeDb(acct.CreatedAt), Message: message,
+		CreatedAt: dtoTimeDb(acct.CreatedAt),
+		WeeklyAnchorMode: acct.WeeklyAnchorMode, AnchoredWeeklyResetAt: dtoTimePtrDb(acct.AnchoredWeeklyResetAt),
+		LastWeeklyAnchorAt: dtoTimePtrDb(acct.LastWeeklyAnchorAt), LastWeeklyAnchorError: acct.LastWeeklyAnchorError,
+		Message: message,
 	}
 	if acct.LastQuotaRawJson == nil || *acct.LastQuotaRawJson == "" {
 		return s

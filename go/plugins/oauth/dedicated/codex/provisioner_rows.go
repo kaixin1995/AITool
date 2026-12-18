@@ -13,11 +13,11 @@ import (
 // provisionAccountColumns 供给与管理端点用到的 CodexAccounts 列。
 const provisionAccountColumns = `Id, DisplayName, IsDisplayNameCustom, Email, AccountId, PlanType, AccessToken, RefreshToken, IdToken,
 	TokenExpiresAt, LastRefreshAt, LinkedSiteId, IsEnabled, RequiresReauth, DisabledByFeatureToggle, ManuallyDisabled, AutoDisableThreshold,
-	IsQuotaCooling, QuotaCoolingUntil, LastQuotaRawJson, LastQuotaCheckedAt, CreatedAt`
+	IsQuotaCooling, QuotaCoolingUntil, LastQuotaRawJson, LastQuotaCheckedAt, CreatedAt, WeeklyAnchorMode, AnchoredWeeklyResetAt, LastWeeklyAnchorAt, LastWeeklyAnchorError`
 
 // provisionSiteColumns 供给流程用到的 Sites 列。
 const provisionSiteColumns = `Id, Name, BaseUrl, EndpointPathMode, ApiKey, ProtocolType, SupportsOpenAi, SupportsAnthropic, SupportsResponses,
-	IsEnabled, CreatedAt, ManagedSource, ExtraHeadersJson, ClientEmulation`
+	IsEnabled, CreatedAt, ManagedSource, ExtraHeadersJson, ClientEmulation, EgressProxyUrl`
 
 // loadAccountById 按 Id 加载账号（.NET Guid 主键等值不区分文本大小写）；不存在返回 nil。
 func loadAccountById(ctx context.Context, q dbQuerier, id string) (*domain.CodexAccount, error) {
@@ -41,12 +41,13 @@ func loadSiteById(ctx context.Context, q dbQuerier, id string) (*domain.Site, er
 
 func scanProvisionAccount(rs rowScanner) (*domain.CodexAccount, error) {
 	a := &domain.CodexAccount{}
-	var email, accountID, plan, access, refresh, idToken, quotaRaw sql.NullString
-	var expiresAt, lastRefresh, coolingUntil, quotaChecked sql.NullString
+	var email, accountID, plan, access, refresh, idToken, quotaRaw, anchorErr sql.NullString
+	var expiresAt, lastRefresh, coolingUntil, quotaChecked, anchoredReset, lastAnchorAt sql.NullString
 	var threshold sql.NullFloat64
 	if err := rs.Scan(&a.Id, &a.DisplayName, &a.IsDisplayNameCustom, &email, &accountID, &plan, &access, &refresh, &idToken,
 		&expiresAt, &lastRefresh, &a.LinkedSiteId, &a.IsEnabled, &a.RequiresReauth, &a.DisabledByFeatureToggle,
-		&a.ManuallyDisabled, &threshold, &a.IsQuotaCooling, &coolingUntil, &quotaRaw, &quotaChecked, &a.CreatedAt); err != nil {
+		&a.ManuallyDisabled, &threshold, &a.IsQuotaCooling, &coolingUntil, &quotaRaw, &quotaChecked, &a.CreatedAt,
+		&a.WeeklyAnchorMode, &anchoredReset, &lastAnchorAt, &anchorErr); err != nil {
 		return nil, err
 	}
 	a.Email = nullStrPtr(email)
@@ -64,18 +65,22 @@ func scanProvisionAccount(rs rowScanner) (*domain.CodexAccount, error) {
 	a.QuotaCoolingUntil = parseDbTimePtr(coolingUntil)
 	a.LastQuotaRawJson = nullStrPtr(quotaRaw)
 	a.LastQuotaCheckedAt = parseDbTimePtr(quotaChecked)
+	a.AnchoredWeeklyResetAt = parseDbTimePtr(anchoredReset)
+	a.LastWeeklyAnchorAt = parseDbTimePtr(lastAnchorAt)
+	a.LastWeeklyAnchorError = nullStrPtr(anchorErr)
 	return a, nil
 }
 
 func scanProvisionSite(rs rowScanner) (*domain.Site, error) {
 	s := &domain.Site{}
-	var managed, extraHeaders sql.NullString
+	var managed, extraHeaders, egressProxy sql.NullString
 	if err := rs.Scan(&s.Id, &s.Name, &s.BaseUrl, &s.EndpointPathMode, &s.ApiKey, &s.ProtocolType, &s.SupportsOpenAi,
-		&s.SupportsAnthropic, &s.SupportsResponses, &s.IsEnabled, &s.CreatedAt, &managed, &extraHeaders, &s.ClientEmulation); err != nil {
+		&s.SupportsAnthropic, &s.SupportsResponses, &s.IsEnabled, &s.CreatedAt, &managed, &extraHeaders, &s.ClientEmulation, &egressProxy); err != nil {
 		return nil, err
 	}
 	s.ManagedSource = nullStrPtr(managed)
 	s.ExtraHeadersJson = nullStrPtr(extraHeaders)
+	s.EgressProxyUrl = nullStrPtr(egressProxy)
 	return s, nil
 }
 

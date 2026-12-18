@@ -4,6 +4,8 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"path/filepath"
@@ -57,6 +59,7 @@ type gatewayExtras struct {
 	cacheAdapter       *proxywiring.CacheInvalidatorAdapter
 	usageTracker       *inspection.SiteUsageTracker
 	telemetry          *coreproxy.UsageLogWriter
+	inboundPlugin      *inbound.Plugin
 	devicePlugin       *devicehost.Plugin
 	poolsPlugin        *pools.Plugin
 	siteQuotaPlugin    *sitequota.Plugin
@@ -148,6 +151,10 @@ func (w *gatewayWiring) wireCodexDeps(d codex.PluginDeps) codex.PluginDeps {
 	}
 	d.StateWriter = w.stateWriter
 	d.Inspection = &w.inspectionHandler
+	d.AnchorExecutor = &proxywiring.CodexAnchorExecutorAdapter{
+		InboundFn: func() *inbound.Plugin { return w.inboundPlugin },
+	}
+	d.RecordUsage = proxywiring.NewUsageRecorder(w.telemetry)
 	return d
 }
 
@@ -299,21 +306,73 @@ func (h *fullGatewayDiagHook) OnGatewayRejected(ctx context.Context, reqID, clie
 		if strings.TrimSpace(diagnostic) != "" {
 			msg = msg + ": " + diagnostic
 		}
+		clientErrBody := buildGatewayRejectionResponseBody(category, diagnostic)
 		h.w.dumpsPlugin.Service().Record(dumps.DiagnosticRecordInput{
-			RequestID:      reqID,
-			ClientProtocol: clientProto,
-			RequestSource:  source,
-			ClientIP:       remoteAddr,
-			UserAgent:      ua,
-			RequestPath:    reqPath,
-			RouteName:      "gateway rejection",
-			RequestModel:   modelName,
-			ClientHeaders:  flatHdrs,
-			RawRequestBody: string(rawBody),
-			Success:        false,
-			StatusCode:     statusCode,
-			ErrorMessage:   msg,
+			RequestID:          reqID,
+			ClientProtocol:     clientProto,
+			RequestSource:      source,
+			ClientIP:           remoteAddr,
+			UserAgent:          ua,
+			RequestPath:        reqPath,
+			RouteName:          "gateway rejection",
+			RequestModel:       modelName,
+			ClientHeaders:      flatHdrs,
+			RawRequestBody:     string(rawBody),
+			Success:            false,
+			StatusCode:         statusCode,
+			ErrorMessage:       msg,
+			ResponseBody:       clientErrBody,
+			ClientResponseBody: clientErrBody,
 		})
+	}
+}
+
+func buildGatewayRejectionResponseBody(category, diagnostic string) string {
+	code := trace.SafeGatewayRejectionLabel(category)
+	msg := gatewayRejectionClientMessage(code, diagnostic)
+	b, err := json.Marshal(map[string]any{
+		"error": map[string]any{
+			"type":    "invalid_request_error",
+			"code":    code,
+			"message": msg,
+		},
+	})
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+func gatewayRejectionClientMessage(code, diagnostic string) string {
+	switch code {
+	case "invalid_reference_shape":
+		return "The upstream reference shape is invalid or unsupported."
+	case "invalid_reference_context":
+		return "The upstream reference context is invalid."
+	case "unknown_reference":
+		return "The upstream reference is unknown or expired."
+	case "reference_conflict":
+		return "The upstream reference conflicts with another owner."
+	case "reference_replay_required":
+		return "The upstream reference requires full inline replay."
+	case "reference_owner_mismatch":
+		return "The selected upstream does not match the reference restriction."
+	case "reference_store_unavailable":
+		return "Upstream reference ownership could not be persisted or verified."
+	case "unsupported_item_type_for_conversion":
+		trimmed := strings.TrimSpace(diagnostic)
+		if strings.HasPrefix(trimmed, "item_type=") {
+			itemType := strings.TrimSpace(strings.TrimPrefix(trimmed, "item_type="))
+			if itemType != "" {
+				return fmt.Sprintf("请求包含协议转换不支持的条目类型 %q：当前可用站点均不支持 Responses 原生转发。请为该模型配置 Responses 原生站点后重试。", itemType)
+			}
+		}
+		return "请求包含协议转换不支持的条目类型：当前可用站点均不支持 Responses 原生转发。请为该模型配置 Responses 原生站点后重试。"
+	default:
+		if strings.TrimSpace(diagnostic) != "" {
+			return code + ": " + diagnostic
+		}
+		return code
 	}
 }
 
@@ -489,6 +548,7 @@ func setupFullOrMinimalStack(
 		return nil
 	}
 	inPlugin := inbound.New(inDeps)
+	gw.inboundPlugin = inPlugin
 	aiCompleter := proxywiring.NewHeadersAiCompleterWithOptions(metaCache, inPlugin, proxywiring.AiCompleterOptions{
 		RecordLog: proxywiring.NewUsageRecorder(telemetry),
 		Logger:    logger,

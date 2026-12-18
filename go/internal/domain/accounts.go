@@ -2,6 +2,13 @@ package domain
 
 import "github.com/kaixin1995/AITool/go/internal/decimal"
 
+// Codex 账号周额度自动固定模式（单账号三态覆盖：0=跟随全局，1=单独开启，2=单独关闭）。
+const (
+	WeeklyAnchorModeInherit  = 0
+	WeeklyAnchorModeEnabled  = 1
+	WeeklyAnchorModeDisabled = 2
+)
+
 // CodexAccount OpenAI Codex OAuth 账号（AccountId+Email 组成 workspace 复合判重键）。
 type CodexAccount struct {
 	Id                      string   `db:"Id"                    json:"id"`
@@ -26,6 +33,10 @@ type CodexAccount struct {
 	LastQuotaRawJson        *string  `db:"LastQuotaRawJson"      json:"lastQuotaRawJson"`
 	LastQuotaCheckedAt      *DbTime  `db:"LastQuotaCheckedAt"    json:"lastQuotaCheckedAt"`
 	CreatedAt               DbTime   `db:"CreatedAt"             json:"createdAt"`
+	WeeklyAnchorMode        int      `db:"WeeklyAnchorMode"      json:"weeklyAnchorMode"`
+	AnchoredWeeklyResetAt   *DbTime  `db:"AnchoredWeeklyResetAt" json:"anchoredWeeklyResetAt"`
+	LastWeeklyAnchorAt      *DbTime  `db:"LastWeeklyAnchorAt"    json:"lastWeeklyAnchorAt"`
+	LastWeeklyAnchorError   *string  `db:"LastWeeklyAnchorError" json:"lastWeeklyAnchorError"`
 }
 
 func (CodexAccount) TableName() string { return "CodexAccounts" }

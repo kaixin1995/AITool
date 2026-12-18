@@ -55,6 +55,10 @@ type PluginDeps struct {
 	StateWriter *oauthcore.StateWriter
 	// Inspection 巡检端点处理器（nil = /inspection/* 返回 501）。
 	Inspection InspectionHandler
+	// AnchorExecutor 周额度锚定简短会话的单目标转发端口（可空 = 未装配时不发送锚定会话）。
+	AnchorExecutor AnchorSessionExecutor
+	// RecordUsage 锚定会话的用量日志写入钩子（可空 = 直接落库）。
+	RecordUsage func(entry *domain.ProxyUsageLog)
 	// Cache 配置变更后的缓存失效（可空）。
 	Cache  oauthcore.CacheInvalidator
 	Logger *slog.Logger
@@ -79,6 +83,7 @@ type services struct {
 	reset       *ResetCreditsService
 	provisioner *Provisioner
 	recovery    *oauthcore.ModelRefetch
+	anchor      *WeeklyAnchorService
 	admin       *AdminAPI
 }
 
@@ -140,7 +145,7 @@ func (p *Plugin) Start(ctx context.Context, rt pluginsdk.Runtime) error {
 		}}); err != nil {
 		return err
 	}
-	return rt.ScheduleJob(pluginsdk.JobSpec{ID: "cooldown-recovery", Kind: pluginsdk.JobInterval, Interval: CooldownRecoveryInterval,
+	if err := rt.ScheduleJob(pluginsdk.JobSpec{ID: "cooldown-recovery", Kind: pluginsdk.JobInterval, Interval: CooldownRecoveryInterval,
 		Run: func(ctx context.Context) error {
 			recovered, err := RecoverDueCooling(ctx, p.d.Writer, p.d.Reader, p.now()(), cacheInvalidate(p.d.Cache))
 			if err != nil {
@@ -149,11 +154,30 @@ func (p *Plugin) Start(ctx context.Context, rt pluginsdk.Runtime) error {
 				p.logger(rt).Info("Codex cooldown recovered", "recovered", recovered)
 			}
 			return err
+		}}); err != nil {
+		return err
+	}
+	sv.anchor.Start(ctx)
+	return rt.ScheduleJob(pluginsdk.JobSpec{ID: "weekly-anchor-watch", Kind: pluginsdk.JobInterval, Interval: WeeklyAnchorWatchInterval,
+		Run: func(ctx context.Context) error {
+			if err := sv.anchor.WatchTick(ctx); err != nil {
+				p.logger(rt).Error("Codex weekly anchor watch loop error", "error", err)
+				return err
+			}
+			return nil
 		}})
 }
 
 func (p *Plugin) Reload(context.Context, json.RawMessage) error { return nil }
-func (p *Plugin) Stop(context.Context) error                    { return nil }
+func (p *Plugin) Stop(context.Context) error {
+	p.mu.Lock()
+	sv := p.sv
+	p.mu.Unlock()
+	if sv != nil && sv.anchor != nil {
+		sv.anchor.Stop()
+	}
+	return nil
+}
 
 // ApplyFeatureToggle OAuth 总开关变化（宿主在保存系统设置且开关翻转时调用；对齐 ApplyFeatureToggleAsync）。
 func (p *Plugin) ApplyFeatureToggle(ctx context.Context, enabled bool) error {
@@ -175,7 +199,8 @@ func (p *Plugin) Provisioner() *Provisioner { return p.ensure().provisioner }
 func (p *Plugin) ModelRecovery() *oauthcore.ModelRefetch {
 	return p.ensure().recovery
 }
-func (p *Plugin) Admin() *AdminAPI { return p.ensure().admin }
+func (p *Plugin) WeeklyAnchor() *WeeklyAnchorService { return p.ensure().anchor }
+func (p *Plugin) Admin() *AdminAPI                   { return p.ensure().admin }
 
 // ensure 懒建服务集（Register 不做 IO；首次访问发生在 Start 或内核重建路由时）。
 func (p *Plugin) ensure() *services {
@@ -227,10 +252,14 @@ func (p *Plugin) build() *services {
 	provisioner.Now = p.now()
 	recovery := &oauthcore.ModelRefetch{Writer: d.Writer, Reader: d.Reader, Invalidator: invalidator,
 		Providers: map[string]oauthcore.RefreshProvider{VendorKey: refresher}}
+	anchor := NewWeeklyAnchorService(d.Writer, d.Reader, quota, models, recovery, d.AnchorExecutor, d.RecordUsage, d.Network, invalidate, logger)
+	anchor.Now = p.now()
+	quota.OnQuotaPersisted = anchor.NotifyQuotaObserved
 	admin := NewAdminAPI(AdminDeps{
 		Writer: d.Writer, Reader: d.Reader, OAuth: oauth, ModelFetcher: models, Versions: versions,
 		EnsureClientFresh: d.EnsureClientFresh,
 		Provisioner: provisioner, Quota: quota, Cooldown: cooldown, ResetCredits: reset, ModelRecovery: recovery,
+		WeeklyAnchor: anchor,
 		Pricing: d.Pricing, Cache: d.Cache, Network: d.Network, Operations: d.Operations,
 		FeatureEnabled:    p.settingEnabled("CodexFeaturesEnabled"),
 		InspectionEnabled: p.settingEnabled("CodexInspectionEnabled"),
@@ -238,7 +267,7 @@ func (p *Plugin) build() *services {
 		Now:               p.now(), Logger: logger,
 	})
 	return &services{oauth: oauth, models: models, refresher: refresher, renewal: renewal, quota: quota, cooldown: cooldown,
-		reset: reset, provisioner: provisioner, recovery: recovery, admin: admin}
+		reset: reset, provisioner: provisioner, recovery: recovery, anchor: anchor, admin: admin}
 }
 
 func (p *Plugin) logger(rt pluginsdk.Runtime) *slog.Logger {

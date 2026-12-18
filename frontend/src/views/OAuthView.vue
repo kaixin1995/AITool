@@ -632,13 +632,21 @@ watch(exportMode, active => { if (active) accountViewMode.value = 'card' })
 const selectedExportAccountIds = ref<string[]>([])
 const exportLoading = ref(false)
 
-// 编辑账号（重命名 + 修改凭证）弹窗
+// 编辑账号（重命名 + 修改凭证 + Codex 周刷新时间固定模式）弹窗
 const editModal = ref(false)
 const editAccount = ref<UnifiedAccount | null>(null)
 const editDisplayName = ref('')
 const editRefreshToken = ref('')
+const editWeeklyAnchorMode = ref<number>(0)
 const editLoading = ref(false)
 const editTokenRefreshing = ref(false)
+const editAnchoringWeekly = ref(false)
+
+const WEEKLY_ANCHOR_MODE_OPTIONS = [
+  { label: '跟随全局设置', value: 0 },
+  { label: '单独开启（自动简短会话固定周刷新时间）', value: 1 },
+  { label: '单独关闭（允许本号周刷新时间顺延）', value: 2 }
+]
 
 // 重置额度信用弹窗
 const resetCreditModal = ref(false)
@@ -1641,6 +1649,7 @@ function openEdit(acc: UnifiedAccount): void {
   editAccount.value = acc
   editDisplayName.value = acc.displayName
   editRefreshToken.value = ''
+  editWeeklyAnchorMode.value = acc.weeklyAnchorMode ?? 0
   editPartialError.value = ''
   editNetworkConflict.value = false
   editNetworkOriginal.value = networkSummary(acc)
@@ -1658,6 +1667,7 @@ async function rebaseEditNetwork(): Promise<void> {
   editPartialError.value = '已载入最新网络策略；请核对待保存选择后再次保存。账户资料尚未提交。'
 }
 async function handleSaveEdit(): Promise<void> {
+  if (editAnchoringWeekly.value || editTokenRefreshing.value) return
   if (!canUseVendorCatalog.value || (editAccount.value && !canOperateAccount(editAccount.value.provider))) return
   if (editNetworkConflict.value) { message.warning('网络策略已变化，请先确认基于最新策略重新编辑'); return }
   if (!editAccount.value || !editDisplayName.value.trim()) { message.warning('名称不能为空'); return }
@@ -1681,7 +1691,8 @@ async function handleSaveEdit(): Promise<void> {
       const result = await api.updateOAuthAccount(
         editAccount.value.id,
         editDisplayName.value.trim(),
-        editRefreshToken.value || undefined
+        editRefreshToken.value || undefined,
+        editWeeklyAnchorMode.value
       )
       if (result.message) {
         message.warning(result.message)
@@ -1736,7 +1747,7 @@ async function handleSaveEdit(): Promise<void> {
 
 // 手动刷新 access_token（兜底手段：自动刷新未生效时用此恢复）
 async function handleManualRefreshToken(): Promise<void> {
-  if (!editAccount.value) return
+  if (!editAccount.value || editLoading.value || editAnchoringWeekly.value || editTokenRefreshing.value) return
   editTokenRefreshing.value = true
   try {
     if (editAccount.value.provider === 'codex') {
@@ -1757,6 +1768,40 @@ async function handleManualRefreshToken(): Promise<void> {
     message.error((e as Error).message)
   } finally {
     editTokenRefreshing.value = false
+  }
+}
+
+// 手动执行一次简短会话以立即固定 Codex 周刷新时间
+async function handleManualAnchorWeekly(): Promise<void> {
+  if (!editAccount.value || editAccount.value.provider !== 'codex') return
+  if (editLoading.value || editTokenRefreshing.value || editAnchoringWeekly.value) return
+  const targetId = editAccount.value.id
+  editAnchoringWeekly.value = true
+  try {
+    const res = await api.anchorCodexWeeklyQuota(targetId)
+    message.success(res.message || '已通过简短会话固定本周刷新时间')
+    await load()
+    if (editAccount.value && editAccount.value.id === targetId && editAccount.value.provider === 'codex') {
+      const updated = accounts.value.find(a => a.id === targetId && a.provider === 'codex')
+      if (updated) editAccount.value = updated
+    }
+  } catch (e) {
+    try {
+      await loadAccounts(false)
+      if (editAccount.value && editAccount.value.id === targetId && editAccount.value.provider === 'codex') {
+        const updated = accounts.value.find(a => a.id === targetId && a.provider === 'codex')
+        if (updated) editAccount.value = updated
+      }
+    } catch {
+      /* 忽略列表刷新异常 */
+    }
+    if (e instanceof ApiError && e.status === 404) {
+      message.error('当前运行中的后端版本尚未包含周刷新时间固定接口，请重新构建并重启服务后重试')
+    } else {
+      message.error((e as Error).message || '固定周刷新时间失败')
+    }
+  } finally {
+    editAnchoringWeekly.value = false
   }
 }
 
@@ -2353,6 +2398,27 @@ onUnmounted(() => {
                     <div class="oauth-badges">
                       <NTag size="small" :type="providerTagType(acc)" :bordered="false">{{ providerLabel(acc) }}</NTag>
                       <NTag size="small" :type="accountStatusType(acc)" :bordered="false">{{ accountStatusLabel(acc) }}</NTag>
+                      <NTag
+                        v-if="acc.provider === 'codex' && acc.weeklyAnchorMode === 1"
+                        size="small"
+                        type="info"
+                        :bordered="false"
+                        :title="acc.lastWeeklyAnchorAt ? `最近固定：${formatDateTime(acc.lastWeeklyAnchorAt)}` : '已为本号单独开启周刷新时间自动固定'"
+                      >周固定:开</NTag>
+                      <NTag
+                        v-else-if="acc.provider === 'codex' && acc.weeklyAnchorMode === 2"
+                        size="small"
+                        type="default"
+                        :bordered="false"
+                        title="已为本号单独关闭周刷新时间自动固定"
+                      >周固定:关</NTag>
+                      <NTag
+                        v-if="acc.provider === 'codex' && acc.lastWeeklyAnchorError"
+                        size="small"
+                        type="warning"
+                        :bordered="false"
+                        :title="`最近周固定失败：${acc.lastWeeklyAnchorError}`"
+                      >周固定异常</NTag>
                       <span v-if="acc.planType" class="oauth-plan">{{ acc.planType }}</span>
                       <span v-if="acc.creditAmount != null" class="oauth-plan">积分 {{ acc.creditAmount }}</span>
                       <!-- Kimi 的 access_token 官方即约 15 分钟一换（后台自动续期），常驻红色预警没有参考价值 -->
@@ -2962,18 +3028,51 @@ onUnmounted(() => {
         <div v-if="editAccount?.provider === 'codex' || editAccount?.provider === 'kimi'">
           <p class="edit-label">手动刷新 Token</p>
           <NSpace align="center" :size="8">
-            <NButton v-if="editAccount && !deviceVendorOf(editAccount.provider)" :loading="editTokenRefreshing" @click="handleManualRefreshToken">立即刷新 access_token</NButton>
+            <NButton v-if="editAccount && !deviceVendorOf(editAccount.provider)" :loading="editTokenRefreshing" :disabled="editLoading || editAnchoringWeekly" @click="handleManualRefreshToken">立即刷新 access_token</NButton>
             <span v-if="editAccount?.tokenExpiresAt" class="edit-hint">
               当前过期：{{ formatDateTime(editAccount.tokenExpiresAt) }}
             </span>
           </NSpace>
           <p class="edit-hint">用现有 refresh_token 立即刷新 access_token 并更新过期时间。自动刷新未生效时可在此手动恢复。</p>
         </div>
+        <div v-if="editAccount?.provider === 'codex'">
+          <p class="edit-label">周刷新时间自动固定</p>
+          <NSpace vertical :size="8">
+            <NSelect
+              v-model:value="editWeeklyAnchorMode"
+              :options="WEEKLY_ANCHOR_MODE_OPTIONS"
+              :disabled="editLoading || editAnchoringWeekly"
+            />
+            <NSpace align="center" :size="8">
+              <NButton
+                size="small"
+                secondary
+                :loading="editAnchoringWeekly"
+                :disabled="editLoading || editTokenRefreshing"
+                @click="handleManualAnchorWeekly"
+              >
+                立即发送简短会话固定
+              </NButton>
+              <span v-if="editAccount?.lastWeeklyAnchorAt" class="edit-hint">
+                最近固定：{{ formatDateTime(editAccount.lastWeeklyAnchorAt) }}
+              </span>
+            </NSpace>
+            <p v-if="editAccount?.anchoredWeeklyResetAt" class="edit-hint">
+              已锚定下次周重置：{{ formatDateTime(editAccount.anchoredWeeklyResetAt) }}
+            </p>
+            <NAlert v-if="editAccount?.lastWeeklyAnchorError" type="warning" :show-icon="false">
+              最近周刷新固定失败：{{ editAccount.lastWeeklyAnchorError }}
+            </NAlert>
+            <p class="edit-hint">
+              周额度到期刷新或官方突然提前刷新后处于 0% 顺延状态时，自动发送一次极简会话锚定下一次周刷新时间。
+            </p>
+          </NSpace>
+        </div>
       </NSpace>
       <template #footer>
         <NSpace justify="end">
           <NButton @click="editModal = false">取消</NButton>
-          <NButton type="primary" :loading="editLoading" :disabled="editNetworkConflict || !canUseVendorCatalog || (editAccount != null && !canOperateAccount(editAccount.provider))" @click="handleSaveEdit">保存</NButton>
+          <NButton type="primary" :loading="editLoading" :disabled="editNetworkConflict || editAnchoringWeekly || editTokenRefreshing || !canUseVendorCatalog || (editAccount != null && !canOperateAccount(editAccount.provider))" @click="handleSaveEdit">保存</NButton>
         </NSpace>
       </template>
     </NModal>

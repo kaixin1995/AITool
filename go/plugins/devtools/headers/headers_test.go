@@ -3,10 +3,12 @@ package headers
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -347,5 +349,197 @@ func TestEnsureProfileFreshAndStartupAutoUpgrade(t *testing.T) {
 			time.Sleep(20 * time.Millisecond)
 		}
 		t.Fatal("启动后自动升级未在预期时间内将 CodexCli 升级到 0.178.0")
+	})
+}
+
+type capturedLogRecord struct {
+	msg   string
+	attrs map[string]any
+}
+
+type captureSlogHandler struct {
+	mu      *sync.Mutex
+	records *[]capturedLogRecord
+}
+
+func (h *captureSlogHandler) Enabled(context.Context, slog.Level) bool { return true }
+func (h *captureSlogHandler) Handle(_ context.Context, r slog.Record) error {
+	attrs := make(map[string]any)
+	r.Attrs(func(a slog.Attr) bool {
+		attrs[a.Key] = a.Value.Any()
+		return true
+	})
+	h.mu.Lock()
+	*h.records = append(*h.records, capturedLogRecord{msg: r.Message, attrs: attrs})
+	h.mu.Unlock()
+	return nil
+}
+func (h *captureSlogHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h *captureSlogHandler) WithGroup(string) slog.Handler      { return h }
+
+func TestClaudeCodeDesktopAutoUpgradeLoggingAndMismatch(t *testing.T) {
+	setupClaudeDesktop := func(t *testing.T, cliHTML, npmJSON, deskHTML string) (*Plugin, *headerprofile.Catalog, *[]capturedLogRecord, string, string) {
+		t.Helper()
+		dir := t.TempDir()
+		cat := headerprofile.NewCatalog(filepath.Join(dir, "profiles.json"), "")
+		prof, err := cat.GetByKey(headerprofile.KeyClaudeCodeDesktop)
+		if err != nil || prof == nil {
+			t.Fatalf("missing built-in ClaudeCodeDesktop: %v", err)
+		}
+		// 固定初始版本确保测试完全确定性
+		initHeaders := `{"User-Agent":"claude-cli/2.1.337 (external, claude-desktop)","Anthropic-Client-Version":"1.1.3800"}`
+		if _, err := cat.Update(prof.Id, func(cur *headerprofile.Profile) {
+			cp := initHeaders
+			cur.HeadersJson = &cp
+		}); err != nil {
+			t.Fatalf("seed ClaudeCodeDesktop: %v", err)
+		}
+		mockClient := &http.Client{
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				rec := httptest.NewRecorder()
+				switch req.URL.String() {
+				case "https://code.claude.com/docs/en/changelog":
+					if cliHTML == "" {
+						rec.WriteHeader(http.StatusNotFound)
+					} else {
+						_, _ = rec.WriteString(cliHTML)
+					}
+				case "https://registry.npmjs.org/@anthropic-ai/claude-code/latest":
+					if npmJSON == "" {
+						rec.WriteHeader(http.StatusNotFound)
+					} else {
+						_, _ = rec.WriteString(npmJSON)
+					}
+				case "https://aiticker.site/tools/claude-desktop/releases/":
+					if deskHTML == "" {
+						rec.WriteHeader(http.StatusNotFound)
+					} else {
+						_, _ = rec.WriteString(deskHTML)
+					}
+				default:
+					rec.WriteHeader(http.StatusNotFound)
+				}
+				return rec.Result(), nil
+			}),
+		}
+		var mu sync.Mutex
+		var logs []capturedLogRecord
+		logger := slog.New(&captureSlogHandler{mu: &mu, records: &logs})
+		p := NewPlugin(Deps{
+			Catalog:                 cat,
+			ReleaseFeed:             NewReleaseFeedService(mockClient),
+			Logger:                  logger,
+			AutoUpgradePause:        -1,
+			StartupAutoUpgradeDelay: -1,
+		})
+		return p, cat, &logs, "2.1.337", "1.1.3800"
+	}
+
+	t.Run("双源不一致跳过CLI仅升级Desktop时日志与摘要无空版本", func(t *testing.T) {
+		p, cat, logs, curCLI, curDesk := setupClaudeDesktop(
+			t,
+			`<div class="update-container" id="2-1-339"></div>`,
+			`{"version":"2.1.338"}`,
+			`<ul class="rel-list"><li><a><code>v1.1.3814</code></a></li></ul>`,
+		)
+		if !p.EnsureProfileFresh(context.Background(), headerprofile.KeyClaudeCodeDesktop) {
+			t.Fatal("仅 Desktop 升级时应返回 true")
+		}
+		prof, _ := cat.GetByKey(headerprofile.KeyClaudeCodeDesktop)
+		hdrs, _ := prof.HeaderMap()
+		if !strings.Contains(hdrs["User-Agent"], curCLI) {
+			t.Fatalf("双源不一致时 CLI 版本应保持 %s, got %q", curCLI, hdrs["User-Agent"])
+		}
+		if hdrs["Anthropic-Client-Version"] != "1.1.3814" {
+			t.Fatalf("Desktop 版本应升级为 1.1.3814, got %q", hdrs["Anthropic-Client-Version"])
+		}
+		// 校验 slog.Info 的 cliTo / desktopTo 为实际生效版本
+		foundSlog := false
+		for _, rec := range *logs {
+			if rec.msg == "ClaudeCodeDesktop 模板已自动升级" {
+				foundSlog = true
+				if rec.attrs["cliFrom"] != curCLI || rec.attrs["cliTo"] != curCLI ||
+					rec.attrs["desktopFrom"] != curDesk || rec.attrs["desktopTo"] != "1.1.3814" {
+					t.Fatalf("slog 字段不准确: %+v", rec.attrs)
+				}
+			}
+		}
+		if !foundSlog {
+			t.Fatalf("未捕获到 ClaudeCodeDesktop 模板已自动升级 日志: %+v", *logs)
+		}
+		// 校验操作日志：CurrentVersion/LatestVersion 使用 Desktop 版本，Summary 明确区分保持与升级
+		opLogs := p.tracker.ListLogs(prof.Id, "succeeded", 10)
+		if len(opLogs) != 1 {
+			t.Fatalf("预期 1 条成功操作日志, got %+v", opLogs)
+		}
+		entry := opLogs[0]
+		if entry.CurrentVersion != curDesk || entry.LatestVersion != "1.1.3814" {
+			t.Fatalf("仅 Desktop 升级时应记录 Desktop 版本 (%s -> 1.1.3814), got %s -> %s", curDesk, entry.CurrentVersion, entry.LatestVersion)
+		}
+		if strings.Contains(entry.Summary, curCLI+"→") ||
+			!strings.Contains(entry.Summary, "CLI 保持 "+curCLI+"（发布源暂未对齐）") ||
+			!strings.Contains(entry.Summary, "Desktop "+curDesk+"→1.1.3814") {
+			t.Fatalf("摘要格式不符: %q", entry.Summary)
+		}
+	})
+
+	t.Run("仅升级CLI且Desktop保持时日志与摘要准确", func(t *testing.T) {
+		p, cat, logs, curCLI, curDesk := setupClaudeDesktop(
+			t,
+			`<div class="update-container" id="2-1-340"></div>`,
+			`{"version":"2.1.340"}`,
+			`<ul class="rel-list"><li><a><code>v1.1.3800</code></a></li></ul>`,
+		)
+		if !p.EnsureProfileFresh(context.Background(), headerprofile.KeyClaudeCodeDesktop) {
+			t.Fatal("仅 CLI 升级时应返回 true")
+		}
+		prof, _ := cat.GetByKey(headerprofile.KeyClaudeCodeDesktop)
+		hdrs, _ := prof.HeaderMap()
+		if !strings.Contains(hdrs["User-Agent"], "2.1.340") || hdrs["Anthropic-Client-Version"] != curDesk {
+			t.Fatalf("头升级结果不符: %+v", hdrs)
+		}
+		for _, rec := range *logs {
+			if rec.msg == "ClaudeCodeDesktop 模板已自动升级" {
+				if rec.attrs["cliTo"] != "2.1.340" || rec.attrs["desktopTo"] != curDesk {
+					t.Fatalf("slog 生效版本不准确: %+v", rec.attrs)
+				}
+			}
+		}
+		opLogs := p.tracker.ListLogs(prof.Id, "succeeded", 10)
+		if len(opLogs) != 1 || opLogs[0].CurrentVersion != curCLI || opLogs[0].LatestVersion != "2.1.340" {
+			t.Fatalf("仅 CLI 升级日志版本不符: %+v", opLogs)
+		}
+		if !strings.Contains(opLogs[0].Summary, "CLI "+curCLI+"→2.1.340") ||
+			!strings.Contains(opLogs[0].Summary, "Desktop 保持 "+curDesk) {
+			t.Fatalf("仅 CLI 升级摘要不符: %q", opLogs[0].Summary)
+		}
+	})
+
+	t.Run("CLI与Desktop同时升级时双端版本均准确记录", func(t *testing.T) {
+		p, cat, logs, curCLI, curDesk := setupClaudeDesktop(
+			t,
+			`<div class="update-container" id="2-1-341"></div>`,
+			`{"version":"2.1.341"}`,
+			`<ul class="rel-list"><li><a><code>v1.1.3820</code></a></li></ul>`,
+		)
+		if !p.EnsureProfileFresh(context.Background(), headerprofile.KeyClaudeCodeDesktop) {
+			t.Fatal("双升级时应返回 true")
+		}
+		prof, _ := cat.GetByKey(headerprofile.KeyClaudeCodeDesktop)
+		for _, rec := range *logs {
+			if rec.msg == "ClaudeCodeDesktop 模板已自动升级" {
+				if rec.attrs["cliTo"] != "2.1.341" || rec.attrs["desktopTo"] != "1.1.3820" {
+					t.Fatalf("双升级 slog 不准确: %+v", rec.attrs)
+				}
+			}
+		}
+		opLogs := p.tracker.ListLogs(prof.Id, "succeeded", 10)
+		if len(opLogs) != 1 || opLogs[0].CurrentVersion != curCLI || opLogs[0].LatestVersion != "2.1.341" {
+			t.Fatalf("双升级操作日志版本不符: %+v", opLogs)
+		}
+		if !strings.Contains(opLogs[0].Summary, "CLI "+curCLI+"→2.1.341") ||
+			!strings.Contains(opLogs[0].Summary, "Desktop "+curDesk+"→1.1.3820") {
+			t.Fatalf("双升级摘要不符: %q", opLogs[0].Summary)
+		}
 	})
 }

@@ -3,6 +3,7 @@ import { createRenderer, defineComponent, nextTick, ssrContextKey, type App, typ
 import OAuthView from './OAuthView.vue'
 import oauthTemplate from './OAuthView.vue?raw'
 import * as api from '@/api/oauth'
+import { ApiError } from '@/api/http'
 import * as deviceApi from '@/api/deviceOauth'
 import { getAccountNetworkCapabilities, getAccountNetworkSummaries, getAccountProxyOptions, saveAccountNetworkPolicy, type AccountNetworkSummary } from '@/api/accountNetwork'
 
@@ -16,7 +17,8 @@ vi.mock('naive-ui', () => ({
 vi.mock('@/api/oauth', async (original) => ({
   ...await original<typeof import('@/api/oauth')>(),
   listOAuthAccounts: vi.fn(), listGoogleAccounts: vi.fn(), listKimiAccounts: vi.fn(), listXaiAccounts: vi.fn(),
-  startKimiDeviceFlow: vi.fn(), startXaiDeviceFlow: vi.fn(), pollKimiToken: vi.fn(), pollXaiToken: vi.fn(), updateKimiAccount: vi.fn()
+  startKimiDeviceFlow: vi.fn(), startXaiDeviceFlow: vi.fn(), pollKimiToken: vi.fn(), pollXaiToken: vi.fn(),
+  updateKimiAccount: vi.fn(), updateOAuthAccount: vi.fn(), anchorCodexWeeklyQuota: vi.fn(), refreshOAuthToken: vi.fn()
 }))
 vi.mock('@/api/deviceOauth', async (original) => ({
   ...await original<typeof import('@/api/deviceOauth')>(), fetchDeviceOAuthAccounts: vi.fn(), fetchDeviceOAuthVendors: vi.fn(), fetchDeviceOAuthModels: vi.fn()
@@ -47,7 +49,17 @@ interface OAuthSetup {
   accountViewMode: Ref<string>
   filteredAccounts: Ref<Array<{ id: string }>>
   editModal: Ref<boolean>
-  editAccount: Ref<{ provider: string } | null>
+  editAccount: Ref<{
+    id?: string
+    provider: string
+    anchoredWeeklyResetAt?: string | null
+    lastWeeklyAnchorAt?: string | null
+    lastWeeklyAnchorError?: string | null
+  } | null>
+  editWeeklyAnchorMode: Ref<number>
+  editLoading: Ref<boolean>
+  editTokenRefreshing: Ref<boolean>
+  editAnchoringWeekly: Ref<boolean>
   loadDeviceVendors(): Promise<void>
   loadAccounts(showError: boolean): Promise<void>
   setProviderFilter(value: string): void
@@ -68,6 +80,8 @@ interface OAuthSetup {
   openEdit(account: object): void
   rebaseEditNetwork(): Promise<void>
   handleSaveEdit(): Promise<void>
+  handleManualRefreshToken(): Promise<void>
+  handleManualAnchorWeekly(): Promise<void>
   handleStartOAuth(): Promise<void>
   handleManualCheckDeviceAuth(): Promise<void>
   clearAllDeviceFlows(): void
@@ -106,6 +120,17 @@ beforeEach(() => {
   vi.mocked(getAccountNetworkSummaries).mockResolvedValue([])
   vi.mocked(getAccountProxyOptions).mockResolvedValue([])
   vi.mocked(api.updateKimiAccount).mockResolvedValue(undefined)
+  vi.mocked(api.updateOAuthAccount).mockResolvedValue({
+    id: 'codex-1', displayName: 'Codex', email: null, accountId: null, planType: null,
+    isEnabled: true, isQuotaCooling: false, quotaCoolingUntil: null, lastQuotaCheckedAt: null,
+    tokenExpiresAt: null, createdAt: null
+  })
+  vi.mocked(api.refreshOAuthToken).mockResolvedValue(undefined)
+  vi.mocked(api.anchorCodexWeeklyQuota).mockResolvedValue({
+    id: 'codex-1', displayName: 'Codex', email: null, accountId: null, planType: null,
+    isEnabled: true, isQuotaCooling: false, quotaCoolingUntil: null, lastQuotaCheckedAt: null,
+    tokenExpiresAt: null, createdAt: null, message: '已通过简短会话固定本周刷新时间'
+  })
   vi.mocked(api.startKimiDeviceFlow).mockResolvedValue({ ...flow, deviceId: 'device', serverSessionId: 'kimi-server' })
   vi.mocked(api.startXaiDeviceFlow).mockResolvedValue({ ...flow, serverSessionId: 'xai-server' })
   vi.mocked(api.pollKimiToken).mockResolvedValue({ status: 'pending' })
@@ -457,5 +482,168 @@ describe('OAuthView network-first save and conflict handling', () => {
     await state.handleSaveEdit()
     expect(saveAccountNetworkPolicy).toHaveBeenLastCalledWith({ providerKey: 'kimi', accountId: 'account' }, { mode: 1 }, 'concurrent-revision')
     expect(api.updateKimiAccount).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('Codex 周刷新时间手动固定与编辑弹窗并发互锁', () => {
+  const baseCodex: api.OAuthAccount = {
+    id: 'codex-1',
+    displayName: 'Codex Main',
+    email: 'codex@example.test',
+    accountId: 'acc-1',
+    planType: 'plus',
+    isEnabled: true,
+    isQuotaCooling: false,
+    quotaCoolingUntil: null,
+    lastQuotaCheckedAt: null,
+    tokenExpiresAt: '2026-12-20T00:00:00Z',
+    createdAt: '2026-12-01T00:00:00Z',
+    weeklyAnchorMode: 1,
+    anchoredWeeklyResetAt: null,
+    lastWeeklyAnchorAt: null,
+    lastWeeklyAnchorError: '旧失败信息'
+  }
+
+  function deferred<T>() {
+    let resolve!: (value: T) => void
+    let reject!: (reason: unknown) => void
+    const promise = new Promise<T>((ok, fail) => { resolve = ok; reject = fail })
+    return { promise, resolve, reject }
+  }
+
+  it('模板正确绑定编辑弹窗互锁禁用态与周刷新固定失败文案', () => {
+    expect(oauthTemplate).toContain(':loading="editTokenRefreshing" :disabled="editLoading || editAnchoringWeekly" @click="handleManualRefreshToken"')
+    expect(oauthTemplate).toMatch(/v-model:value="editWeeklyAnchorMode"[\s\S]*?:disabled="editLoading \|\| editAnchoringWeekly"/)
+    expect(oauthTemplate).toMatch(/:loading="editAnchoringWeekly"[\s\S]*?:disabled="editLoading \|\| editTokenRefreshing"[\s\S]*?@click="handleManualAnchorWeekly"/)
+    expect(oauthTemplate).toContain(':disabled="editNetworkConflict || editAnchoringWeekly || editTokenRefreshing || !canUseVendorCatalog || (editAccount != null && !canOperateAccount(editAccount.provider))" @click="handleSaveEdit"')
+    expect(oauthTemplate).toContain('最近周刷新固定失败：{{ editAccount.lastWeeklyAnchorError }}')
+  })
+
+  it('手动固定成功时提示后端消息并刷新同步最新锚定状态', async () => {
+    const anchoredAccount: api.OAuthAccount = {
+      ...baseCodex,
+      anchoredWeeklyResetAt: '2026-12-18T12:00:00Z',
+      lastWeeklyAnchorAt: '2026-12-11T12:00:00Z',
+      lastWeeklyAnchorError: null
+    }
+    vi.mocked(api.listOAuthAccounts)
+      .mockResolvedValueOnce([baseCodex])
+      .mockResolvedValueOnce([anchoredAccount])
+    vi.mocked(api.anchorCodexWeeklyQuota).mockResolvedValueOnce({
+      ...anchoredAccount,
+      message: '已锚定本周刷新时间'
+    })
+
+    const state = await mountOAuth()
+    state.openEdit(state.accounts.value[0])
+    await state.handleManualAnchorWeekly()
+
+    expect(api.anchorCodexWeeklyQuota).toHaveBeenCalledWith('codex-1')
+    expect(mocks.message.success).toHaveBeenCalledTimes(1)
+    expect(mocks.message.success).toHaveBeenCalledWith('已锚定本周刷新时间')
+    expect(mocks.message.error).not.toHaveBeenCalled()
+    expect(state.editAnchoringWeekly.value).toBe(false)
+    expect(state.editAccount.value?.anchoredWeeklyResetAt).toBe('2026-12-18T12:00:00Z')
+    expect(state.editAccount.value?.lastWeeklyAnchorAt).toBe('2026-12-11T12:00:00Z')
+    expect(state.editAccount.value?.lastWeeklyAnchorError).toBeNull()
+  })
+
+  it('手动固定失败时仅单次报错并静默重载同步后端落盘的 lastWeeklyAnchorError', async () => {
+    const failedAccount: api.OAuthAccount = {
+      ...baseCodex,
+      lastWeeklyAnchorError: '[gpt-5] 上游返回 502'
+    }
+    vi.mocked(api.listOAuthAccounts)
+      .mockResolvedValueOnce([baseCodex])
+      .mockResolvedValueOnce([failedAccount])
+    vi.mocked(api.anchorCodexWeeklyQuota).mockRejectedValueOnce(new ApiError('[gpt-5] 上游返回 502', '', 400))
+
+    const state = await mountOAuth()
+    state.openEdit(state.accounts.value[0])
+    await state.handleManualAnchorWeekly()
+
+    expect(mocks.message.error).toHaveBeenCalledTimes(1)
+    expect(mocks.message.error).toHaveBeenCalledWith('[gpt-5] 上游返回 502')
+    expect(state.editAccount.value?.lastWeeklyAnchorError).toBe('[gpt-5] 上游返回 502')
+    expect(state.editAnchoringWeekly.value).toBe(false)
+  })
+
+  it('手动固定失败且列表静默重载也失败时仍仅弹出原始失败提示', async () => {
+    vi.mocked(api.listOAuthAccounts)
+      .mockResolvedValueOnce([baseCodex])
+      .mockRejectedValueOnce(new Error('列表重载网络错误'))
+    vi.mocked(api.anchorCodexWeeklyQuota).mockRejectedValueOnce(new Error('锚定超时'))
+
+    const state = await mountOAuth()
+    state.openEdit(state.accounts.value[0])
+    await state.handleManualAnchorWeekly()
+
+    expect(mocks.message.error).toHaveBeenCalledTimes(1)
+    expect(mocks.message.error).toHaveBeenCalledWith('锚定超时')
+    expect(state.editAnchoringWeekly.value).toBe(false)
+  })
+
+  it('跨版本旧后端返回 404 时给出明确升级提示且仅提示一次', async () => {
+    vi.mocked(api.listOAuthAccounts)
+      .mockResolvedValueOnce([baseCodex])
+      .mockResolvedValueOnce([baseCodex])
+    vi.mocked(api.anchorCodexWeeklyQuota).mockRejectedValueOnce(new ApiError('Not Found', '', 404))
+
+    const state = await mountOAuth()
+    state.openEdit(state.accounts.value[0])
+    await state.handleManualAnchorWeekly()
+
+    expect(mocks.message.error).toHaveBeenCalledTimes(1)
+    expect(mocks.message.error).toHaveBeenCalledWith(
+      '当前运行中的后端版本尚未包含周刷新时间固定接口，请重新构建并重启服务后重试'
+    )
+    expect(state.editAnchoringWeekly.value).toBe(false)
+  })
+
+  it('手动固定在途期间阻止保存与手动刷新 Token，完成后恢复可保存', async () => {
+    const pendingAnchor = deferred<api.OAuthAccount & { message?: string | null }>()
+    vi.mocked(api.listOAuthAccounts).mockResolvedValue([baseCodex])
+    vi.mocked(api.anchorCodexWeeklyQuota).mockReturnValueOnce(pendingAnchor.promise)
+
+    const state = await mountOAuth()
+    state.openEdit(state.accounts.value[0])
+    state.networkReady.value = false
+
+    const anchorTask = state.handleManualAnchorWeekly()
+    expect(state.editAnchoringWeekly.value).toBe(true)
+
+    await state.handleSaveEdit()
+    await state.handleManualRefreshToken()
+    expect(api.updateOAuthAccount).not.toHaveBeenCalled()
+    expect(api.refreshOAuthToken).not.toHaveBeenCalled()
+
+    pendingAnchor.resolve({ ...baseCodex, message: 'ok' })
+    await anchorTask
+    expect(state.editAnchoringWeekly.value).toBe(false)
+
+    await state.handleSaveEdit()
+    expect(api.updateOAuthAccount).toHaveBeenCalledTimes(1)
+  })
+
+  it('手动刷新 Token 在途期间阻止保存与手动固定周刷新时间', async () => {
+    const pendingRefresh = deferred<void>()
+    vi.mocked(api.listOAuthAccounts).mockResolvedValue([baseCodex])
+    vi.mocked(api.refreshOAuthToken).mockReturnValueOnce(pendingRefresh.promise)
+
+    const state = await mountOAuth()
+    state.openEdit(state.accounts.value[0])
+    state.networkReady.value = false
+
+    const refreshTask = state.handleManualRefreshToken()
+    expect(state.editTokenRefreshing.value).toBe(true)
+
+    await state.handleSaveEdit()
+    await state.handleManualAnchorWeekly()
+    expect(api.updateOAuthAccount).not.toHaveBeenCalled()
+    expect(api.anchorCodexWeeklyQuota).not.toHaveBeenCalled()
+
+    pendingRefresh.resolve(undefined)
+    await refreshTask
+    expect(state.editTokenRefreshing.value).toBe(false)
   })
 })

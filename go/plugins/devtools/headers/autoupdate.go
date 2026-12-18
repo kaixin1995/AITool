@@ -318,8 +318,9 @@ func (p *Plugin) upgradeClaudeDesktopProfile(ctx context.Context, prof headerpro
 			desk = strings.TrimSpace(*s.Version)
 		}
 	}
+	cliSourcesMismatch := cli != "" && npm != "" && cli != npm
 	latestCLI := ""
-	if cli != "" && npm != "" && cli != npm {
+	if cliSourcesMismatch {
 		latestCLI = ""
 	} else if cli != "" {
 		latestCLI = cli
@@ -328,21 +329,24 @@ func (p *Plugin) upgradeClaudeDesktopProfile(ctx context.Context, prof headerpro
 	}
 	curDesk := strings.TrimSpace(findHeaderCI(hdrs, "Anthropic-Client-Version"))
 	updated := make(map[string]string, len(hdrs))
-	changed := false
+	cliUpgraded := false
+	deskUpgraded := false
 	for k, v := range hdrs {
 		nv := v
 		if strings.EqualFold(k, "User-Agent") && latestCLI != "" && clientversion.CompareVersions(latestCLI, curVer) > 0 {
 			nv = clientversion.ReplaceProductVersions(userAgent, curVer, latestCLI)
 			if nv != v {
-				changed = true
+				cliUpgraded = true
 			}
 		} else if strings.EqualFold(k, "Anthropic-Client-Version") && curDesk != "" && desk != "" && clientversion.CompareVersions(desk, curDesk) > 0 {
 			nv = desk
-			changed = true
+			if nv != v {
+				deskUpgraded = true
+			}
 		}
 		updated[k] = nv
 	}
-	if !changed {
+	if !cliUpgraded && !deskUpgraded {
 		return false
 	}
 	b, err := json.MarshalIndent(updated, "", "  ")
@@ -353,16 +357,48 @@ func (p *Plugin) upgradeClaudeDesktopProfile(ctx context.Context, prof headerpro
 	if clientemulation.ValidateHeadersJSON(proposedJSON) != nil {
 		return false
 	}
+
+	effectiveCLI := curVer
+	if cliUpgraded {
+		effectiveCLI = latestCLI
+	}
+	effectiveDesk := curDesk
+	if deskUpgraded {
+		effectiveDesk = desk
+	}
+	logCurVer, logLatestVer := curVer, latestCLI
+	if !cliUpgraded && deskUpgraded {
+		logCurVer, logLatestVer = curDesk, desk
+	}
+
 	if _, uerr := p.d.Catalog.Update(prof.Id, func(cur *headerprofile.Profile) {
 		cp := proposedJSON
 		cur.HeadersJson = &cp
 	}); uerr != nil {
 		p.logger().Warn("ClaudeCodeDesktop 模板自动升级写回失败", "error", uerr)
-		p.recordAutoLog(prof, trigger, startedAt, curVer, latestCLI, false, false, "failed", "自动升级写回失败: "+uerr.Error(), feedDur, false, probes, 0, nil)
+		p.recordAutoLog(prof, trigger, startedAt, logCurVer, logLatestVer, false, false, "failed", "自动升级写回失败: "+uerr.Error(), feedDur, false, probes, 0, nil)
 		return false
 	}
-	p.logger().Info("ClaudeCodeDesktop 模板已自动升级", "cliFrom", curVer, "cliTo", latestCLI, "desktopFrom", curDesk, "desktopTo", desk)
-	p.recordAutoLog(prof, trigger, startedAt, curVer, latestCLI, true, false, "succeeded", fmt.Sprintf("ClaudeCodeDesktop 自动升级（CLI %s→%s，Desktop %s→%s）", curVer, latestCLI, curDesk, desk), feedDur, false, probes, 0, nil)
+
+	var cliPart string
+	switch {
+	case cliUpgraded:
+		cliPart = fmt.Sprintf("CLI %s→%s", curVer, latestCLI)
+	case cliSourcesMismatch:
+		cliPart = fmt.Sprintf("CLI 保持 %s（发布源暂未对齐）", curVer)
+	default:
+		cliPart = fmt.Sprintf("CLI 保持 %s", curVer)
+	}
+	parts := []string{cliPart}
+	if deskUpgraded {
+		parts = append(parts, fmt.Sprintf("Desktop %s→%s", curDesk, desk))
+	} else if curDesk != "" {
+		parts = append(parts, fmt.Sprintf("Desktop 保持 %s", curDesk))
+	}
+	summary := fmt.Sprintf("ClaudeCodeDesktop 自动升级（%s）", strings.Join(parts, "，"))
+
+	p.logger().Info("ClaudeCodeDesktop 模板已自动升级", "cliFrom", curVer, "cliTo", effectiveCLI, "desktopFrom", curDesk, "desktopTo", effectiveDesk)
+	p.recordAutoLog(prof, trigger, startedAt, logCurVer, logLatestVer, true, false, "succeeded", summary, feedDur, false, probes, 0, nil)
 	return true
 }
 

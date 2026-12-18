@@ -679,8 +679,12 @@ func LooksLikeServerOverloaded(errorBody string) bool {
 }
 
 var quotaExhaustionWords = []string{
-	"usage_limit_reached", "usage limit", "quota_exceeded", "insufficient_quota",
-	"insufficient quota", "billing", "credit exhausted", "余额不足", "额度不足", "配额不足", "欠费", "用完",
+	"usage_limit_reached", "usage limit", "quota_exceeded", "token_quota_exceeded",
+	"insufficient_quota", "insufficient quota", "exceeded your current quota",
+	"insufficient_balance", "insufficient balance", "balance_insufficient", "balance is insufficient",
+	"insufficient_funds", "insufficient credits", "out of credits", "credits exhausted", "credit exhausted",
+	"subscription_sharing_usage_limit_exceeded", "subscription_sharing_workplace_individual_usage_limit_exceeded",
+	"billing", "余额不足", "余额已用尽", "额度不足", "额度已用尽", "配额不足", "配额已用尽", "积分不足", "欠费", "用完",
 }
 
 var rateLimitOnlyWords = []string{

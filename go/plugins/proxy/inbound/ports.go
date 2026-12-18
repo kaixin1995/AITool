@@ -85,8 +85,9 @@ func ParseUnknownItemPolicy(value string) UnknownItemPolicy {
 
 // UnknownItemFamily 脱敏后的未知条目家族标签（不含客户端值）。
 type UnknownItemFamily struct {
-	Type   string
-	Fields []string
+	Type      string
+	Fields    []string
+	KnownType bool
 }
 
 // ReferenceResolution 引用解析完整结果。

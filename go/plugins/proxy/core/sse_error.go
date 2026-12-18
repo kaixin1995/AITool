@@ -49,6 +49,67 @@ func (e *SSEErrorInfo) FormattedMessage() string {
 	}
 }
 
+// ErrorPayloadJSON 构造保留原始错误码与类型的标准错误 JSON 体（供首字节前截获 SSE 错误透传给客户端）。
+func (e *SSEErrorInfo) ErrorPayloadJSON(anthropicFmt bool) []byte {
+	if e == nil {
+		return nil
+	}
+	msg := strings.TrimSpace(e.Message)
+	if msg == "" {
+		msg = e.FormattedMessage()
+	}
+	errType := strings.TrimSpace(e.Type)
+	if errType == "" {
+		switch e.StatusCode {
+		case http.StatusTooManyRequests:
+			errType = "rate_limit_error"
+		case http.StatusPaymentRequired:
+			errType = "insufficient_quota"
+		case http.StatusUnauthorized:
+			errType = "authentication_error"
+		case http.StatusForbidden:
+			errType = "permission_error"
+		case http.StatusBadRequest, http.StatusUnprocessableEntity:
+			errType = "invalid_request_error"
+		case http.StatusServiceUnavailable, 529:
+			if anthropicFmt {
+				errType = "overloaded_error"
+			} else {
+				errType = "service_unavailable_error"
+			}
+		default:
+			if anthropicFmt {
+				errType = "api_error"
+			} else {
+				errType = "server_error"
+			}
+		}
+	}
+	if anthropicFmt {
+		b, _ := json.Marshal(map[string]any{
+			"type": "error",
+			"error": map[string]any{
+				"type":    errType,
+				"message": msg,
+			},
+		})
+		return b
+	}
+	errObj := map[string]any{
+		"type":    errType,
+		"message": msg,
+	}
+	code := strings.TrimSpace(e.Code)
+	if code == "" && (e.StatusCode == http.StatusTooManyRequests || e.StatusCode == http.StatusPaymentRequired) && LooksLikeQuotaExhaustion(e.FormattedMessage()) {
+		code = "insufficient_quota"
+	}
+	if code != "" {
+		errObj["code"] = code
+	}
+	b, _ := json.Marshal(map[string]any{"error": errObj})
+	return b
+}
+
 // ParseSSEErrorPayload 解析上游 SSE 单条事件载荷；命中错误事件时返回结构化详情与映射状态码。
 // 兼容：
 //  1. OpenAI/Codex: {"type":"error","error":{"code":"server_is_overloaded","type":"service_unavailable_error","message":"...","headers":{"retry-after":"343"}}}
