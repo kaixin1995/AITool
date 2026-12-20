@@ -12,7 +12,7 @@ import (
 // BuildOpenAIResponseFromAnthropic Anthropic 响应 → OpenAI chat.completion。
 func BuildOpenAIResponseFromAnthropic(body []byte, model string, inputTokens, cachedTokens, outputTokens int64) ([]byte, error) {
 	var root map[string]any
-	if json.Unmarshal(body, &root) != nil {
+	if unmarshalJSON(body, &root) != nil {
 		return body, nil
 	}
 	toolCalls := []any{}
@@ -103,7 +103,7 @@ func BuildOpenAIResponseFromAnthropic(body []byte, model string, inputTokens, ca
 // BuildAnthropicResponseFromOpenAI OpenAI 响应 → Anthropic messages 响应。
 func BuildAnthropicResponseFromOpenAI(body []byte, model string, inputTokens, cachedTokens, outputTokens int64) ([]byte, error) {
 	var root map[string]any
-	if json.Unmarshal(body, &root) != nil {
+	if unmarshalJSON(body, &root) != nil {
 		return nil, errors.New("invalid OpenAI response JSON")
 	}
 	choices := arr(root["choices"])
@@ -172,7 +172,7 @@ func BuildAnthropicResponseFromOpenAI(body []byte, model string, inputTokens, ca
 			fn := obj(tcObj["function"])
 			var input map[string]any
 			args := str(fn["arguments"])
-			if json.Unmarshal([]byte(args), &input) != nil || input == nil {
+			if unmarshalJSON([]byte(args), &input) != nil || input == nil {
 				input = map[string]any{}
 			}
 			hasTools = true
@@ -182,7 +182,7 @@ func BuildAnthropicResponseFromOpenAI(body []byte, model string, inputTokens, ca
 		}
 	} else if legacyFn := obj(message["function_call"]); legacyFn != nil && str(legacyFn["name"]) != "" {
 		var input map[string]any
-		if json.Unmarshal([]byte(str(legacyFn["arguments"])), &input) != nil || input == nil {
+		if unmarshalJSON([]byte(str(legacyFn["arguments"])), &input) != nil || input == nil {
 			input = map[string]any{}
 		}
 		hasTools = true
@@ -213,17 +213,22 @@ func BuildAnthropicResponseFromOpenAI(body []byte, model string, inputTokens, ca
 			cacheCreation = cw2
 		}
 	}
-	effectiveInput := upstreamInput
-	if effectiveInput <= 0 {
-		effectiveInput = inputTokens
+	var netInput int64
+	if upstreamInput > 0 {
+		netInput = upstreamInput - cacheRead - cacheCreation
+		if netInput < 0 {
+			netInput = 0
+		}
+	} else {
+		// inputTokens 传入方已是扣除缓存后的净新输入，不可二次减去 cacheRead/cacheCreation。
+		netInput = inputTokens
+		if netInput < 0 {
+			netInput = 0
+		}
 	}
 	effectiveOutput := upstreamOutput
 	if effectiveOutput <= 0 {
 		effectiveOutput = outputTokens
-	}
-	netInput := effectiveInput - cacheRead - cacheCreation
-	if netInput < 0 {
-		netInput = 0
 	}
 	out := map[string]any{
 		"id":            orDefault(str(root["id"]), "msg_"+randHex12()),

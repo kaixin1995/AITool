@@ -153,7 +153,7 @@ func TestExtractJSONBlockAndPrereleaseUpgrade(t *testing.T) {
 		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			if req.URL.String() == "https://www.workbuddy.ai/docs/workbuddy/Changelog" {
 				rec := httptest.NewRecorder()
-				_, _ = rec.WriteString(`<main><h1>Changelog</h1><h2>5.11.4 (2026-11-28) [Preview]</h2></main>`)
+				_, _ = rec.WriteString(`<main><h1>Changelog</h1><h2>5.12.0 (2026-12-05) [Preview]</h2></main>`)
 				return rec.Result(), nil
 			}
 			rec := httptest.NewRecorder()
@@ -167,7 +167,7 @@ func TestExtractJSONBlockAndPrereleaseUpgrade(t *testing.T) {
 		ReleaseFeed: NewReleaseFeedService(mockClient),
 		AiComplete: func(_ context.Context, prompt string) (string, error) {
 			seenPrompt = prompt
-			return "```json\n{\"version\":\"v5.11.4\",\"known\":true,\"note\":\"workbuddy.ai 官方更新页 5.11.4 测试版\"}\n```", nil
+			return "```json\n{\"version\":\"v5.12.0\",\"known\":true,\"note\":\"workbuddy.ai 官方更新页 5.12.0 测试版\"}\n```", nil
 		},
 	})
 	r := chi.NewRouter()
@@ -179,7 +179,7 @@ func TestExtractJSONBlockAndPrereleaseUpgrade(t *testing.T) {
 		t.Fatalf("WorkBuddyGlobal ai-latest-version status=%d body=%s", w.Code, w.Body.String())
 	}
 	body := w.Body.String()
-	if !strings.Contains(body, `"latestVersion":"5.11.4"`) || !strings.Contains(body, `"changed":true`) || !strings.Contains(body, `workbuddy-ai/5.11.4`) {
+	if !strings.Contains(body, `"latestVersion":"5.12.0"`) || !strings.Contains(body, `"changed":true`) || !strings.Contains(body, `workbuddy-ai/5.12.0`) {
 		t.Fatalf("WorkBuddyGlobal upgrade response mismatch: %s", body)
 	}
 	if !strings.Contains(seenPrompt, "workbuddy.ai/docs/workbuddy/Changelog") || !strings.Contains(seenPrompt, "允许灰度版") {
@@ -211,11 +211,11 @@ func TestDailyAutoUpgradeScheduleAndExecution(t *testing.T) {
 			rec := httptest.NewRecorder()
 			switch req.URL.String() {
 			case "https://www.workbuddy.cn/docs/workbuddy/Changelog":
-				_, _ = rec.WriteString(`<main><h1>WorkBuddy 更新日志</h1><h2>5.12.2 版本发布（2026-11-30）[灰度中]</h2></main>`)
+				_, _ = rec.WriteString(`<main><h1>WorkBuddy 更新日志</h1><h2>5.13.0 版本发布（2026-12-05）[灰度中]</h2></main>`)
 			case "https://www.workbuddy.ai/docs/workbuddy/Changelog":
-				_, _ = rec.WriteString(`<main><h1>Changelog</h1><h2>5.11.4</h2></main>`)
+				_, _ = rec.WriteString(`<main><h1>Changelog</h1><h2>5.12.0</h2></main>`)
 			case "https://api.github.com/repos/openai/codex/releases?per_page=5":
-				_, _ = rec.WriteString(`[{"tag_name":"rust-v0.155.0-alpha.1","prerelease":true,"published_at":"2026-12-03T00:00:00Z"}]`)
+				_, _ = rec.WriteString(`[{"tag_name":"rust-v0.177.0-alpha.1","prerelease":true,"published_at":"2026-12-05T00:00:00Z"}]`)
 			default:
 				rec.WriteHeader(http.StatusNotFound)
 			}
@@ -239,17 +239,17 @@ func TestDailyAutoUpgradeScheduleAndExecution(t *testing.T) {
 
 	wb, _ := cat.GetByKey(headerprofile.KeyWorkBuddy)
 	wbHdrs, _ := wb.HeaderMap()
-	if wbHdrs["User-Agent"] != "WorkBuddy/5.12.2 WorkBuddy/5.12.2 CLI/2.165.0" || wbHdrs["X-IDE-Version"] != "5.12.2" {
+	if wbHdrs["User-Agent"] != "WorkBuddy/5.13.0 WorkBuddy/5.13.0 CLI/2.165.0" || wbHdrs["X-IDE-Version"] != "5.13.0" {
 		t.Fatalf("WorkBuddy auto-upgrade mismatch: %+v", wbHdrs)
 	}
 	wbg, _ := cat.GetByKey(headerprofile.KeyWorkBuddyGlobal)
 	wbgHdrs, _ := wbg.HeaderMap()
-	if wbgHdrs["User-Agent"] != "WorkBuddy/5.11.4 workbuddy-ai/5.11.4 CLI/2.165.0" || wbgHdrs["X-IDE-Version"] != "5.11.4" {
+	if wbgHdrs["User-Agent"] != "WorkBuddy/5.12.0 workbuddy-ai/5.12.0 CLI/2.165.0" || wbgHdrs["X-IDE-Version"] != "5.12.0" {
 		t.Fatalf("WorkBuddyGlobal auto-upgrade mismatch: %+v", wbgHdrs)
 	}
 	codex, _ := cat.GetByKey(headerprofile.KeyCodexCli)
 	codexHdrs, _ := codex.HeaderMap()
-	if !strings.Contains(codexHdrs["User-Agent"], "Codex Desktop/0.155.0-alpha.1") {
+	if !strings.Contains(codexHdrs["User-Agent"], "Codex Desktop/0.177.0-alpha.1") {
 		t.Fatalf("CodexCli prerelease auto-upgrade mismatch: %+v", codexHdrs)
 	}
 }

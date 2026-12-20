@@ -26,6 +26,7 @@ type CredentialLease struct {
 	Device       bool
 	DeviceVendor string
 	Snapshot     *CredentialSnapshot
+	Release      func()
 }
 
 // CredentialSnapshot 发送凭据快照（失效条件写的全部依据）。
@@ -106,10 +107,14 @@ type RefreshProvider interface {
 type RefreshRefusedError struct {
 	Reason     string
 	StatusCode int
+	Cause      error
 }
 
 // Error 消息原样透出（对齐 .NET OAuthRefreshRefusedException(message) 的 Message）。
 func (e *RefreshRefusedError) Error() string { return e.Reason }
+
+// Unwrap 保留底层哨兵错误，确保 errors.Is 与 errors.As 同时成立。
+func (e *RefreshRefusedError) Unwrap() error { return e.Cause }
 
 // CredentialLocks 各专用厂商共用的按账号凭证锁（对齐 NetworkBoundOAuthClientFactory.LockCredentialsAsync 的静态
 // KeyedAsyncLock）：实时刷新、后台续期、导入与凭证编辑持有同一把锁。
@@ -316,12 +321,20 @@ func (r *Resolver) Resolve(ctx context.Context, input ForwardRequestInput) (*Cre
 	isDevice := provider == "device-oauth"
 	// 设备 OAuth 账号：发送前拿按账号刷新门，与后台刷新/401 刷新 single-flight，
 	// 保证读到的令牌不会在发送途中被刷新替换（租约随返回的 lease.Release 归还）。
+	var deviceRelease func()
 	if isDevice && r.DeviceLock != nil {
 		release, gerr := r.DeviceLock.Acquire(ctx, "device-oauth:"+strings.ToLower(input.Account.AccountID))
 		if gerr != nil {
 			return nil, gerr
 		}
-		defer release()
+		deviceRelease = release
+	}
+	releasedOnErr := false
+	releaseOnErr := func() {
+		if deviceRelease != nil && !releasedOnErr {
+			releasedOnErr = true
+			deviceRelease()
+		}
 	}
 
 	accountID := strings.ToLower(input.Account.AccountID)
@@ -332,12 +345,14 @@ func (r *Resolver) Resolve(ctx context.Context, input ForwardRequestInput) (*Cre
 		credentialSnapshotArgs(provider, accountID, input.SiteID)...,
 	).Scan(&snapManaged, &snapBase, &deviceVendor, &accessToken, &refreshToken, &lastRefreshText, &ownerCount, &expectedCount)
 	if err != nil {
+		releaseOnErr()
 		return nil, BlockedError{}
 	}
 	if !strings.EqualFold(strings.TrimSpace(nullStr(snapManaged)), strings.TrimSpace(managedSource.String)) ||
 		!sameAddress(snapBase.String, input.TargetBaseURL) ||
 		ownerCount != 1 || expectedCount != 1 ||
 		(isDevice && (!accessToken.Valid || strings.TrimSpace(accessToken.String) == "")) {
+		releaseOnErr()
 		return nil, BlockedError{}
 	}
 	snapshot := &CredentialSnapshot{
@@ -354,7 +369,7 @@ func (r *Resolver) Resolve(ctx context.Context, input ForwardRequestInput) (*Cre
 		snapshot.LastRefreshAt = &t
 		snapshot.LastRefreshAtKey = strPtr(domain.FormatDbTime(t))
 	}
-	lease := &CredentialLease{Device: isDevice, DeviceVendor: nullStr(deviceVendor), Snapshot: snapshot}
+	lease := &CredentialLease{Device: isDevice, DeviceVendor: nullStr(deviceVendor), Snapshot: snapshot, Release: deviceRelease}
 	if isDevice {
 		lease.APIKey = accessToken.String
 	} else {

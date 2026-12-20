@@ -41,8 +41,9 @@ func looksLikeSSE(raw []byte) bool {
 	return strings.Contains(head, "data:") || strings.Contains(head, "event:")
 }
 
-// geminiSSEHasFinishReason Gemini SSE 完整性门槛（解析 JSON payload 并检查 non-empty finishReason）。
+// geminiSSEHasFinishReason Gemini SSE 完整性门槛（解析 JSON payload 并检查正常 finishReason：仅 STOP / MAX_TOKENS，排除 SAFETY 等失败终态及 error 封套）。
 func geminiSSEHasFinishReason(sseText string) bool {
+	hasNormalFinish := false
 	for _, evt := range splitSSEEvents(sseText) {
 		payload := strings.TrimSpace(evt)
 		if payload == "" || payload == "[DONE]" {
@@ -52,17 +53,32 @@ func geminiSSEHasFinishReason(sseText string) bool {
 		if json.Unmarshal([]byte(payload), &root) != nil {
 			continue
 		}
+		if errVal, has := root["error"]; has && errVal != nil {
+			return false
+		}
+		if wrapped, ok := root["response"].(map[string]any); ok {
+			if errVal, has := wrapped["error"]; has && errVal != nil {
+				return false
+			}
+		}
 		for _, c := range candidatesOf(root) {
 			cand, _ := c.(map[string]any)
-			if fr, ok := cand["finishReason"].(string); ok && strings.TrimSpace(fr) != "" {
-				return true
+			fr, _ := cand["finishReason"].(string)
+			if strings.TrimSpace(fr) == "" {
+				fr, _ = cand["finish_reason"].(string)
 			}
-			if fr, ok := cand["finish_reason"].(string); ok && strings.TrimSpace(fr) != "" {
-				return true
+			upper := strings.ToUpper(strings.TrimSpace(fr))
+			if upper == "" {
+				continue
+			}
+			if upper == "STOP" || upper == "MAX_TOKENS" {
+				hasNormalFinish = true
+			} else {
+				return false
 			}
 		}
 	}
-	return false
+	return hasNormalFinish
 }
 
 // extractResponsesCompletion Responses SSE → response.completed / response.incomplete 载荷。
@@ -431,21 +447,26 @@ func extractUsageFromSSEPayload(payload, protocolType string) (int64, int64, int
 // Anthropic input_tokens 原样保留；OpenAI/Responses/Gemini 从总输入扣除 cached；cached 独立。
 func ExtractUsage(body []byte, protocolType string) (int64, int64, int64) {
 	if strings.EqualFold(protocolType, "Gemini") && looksLikeSSE(body) {
-		var in, cached, out int64
+		var maxPromptTotal, maxCached, maxOut int64
 		for _, evt := range splitSSEEvents(string(body)) {
 			if i, c, o, ok := extractUsageFromSSEPayload(strings.TrimSpace(evt), protocolType); ok {
-				if i > in {
-					in = i
+				promptTotal := i + c
+				if promptTotal > maxPromptTotal {
+					maxPromptTotal = promptTotal
 				}
-				if c > cached {
-					cached = c
+				if c > maxCached {
+					maxCached = c
 				}
-				if o > out {
-					out = o
+				if o > maxOut {
+					maxOut = o
 				}
 			}
 		}
-		return in, cached, out
+		netIn := maxPromptTotal - maxCached
+		if netIn < 0 {
+			netIn = 0
+		}
+		return netIn, maxCached, maxOut
 	}
 	var root map[string]any
 	if json.Unmarshal(body, &root) != nil {

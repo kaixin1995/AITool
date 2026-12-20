@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/kaixin1995/AITool/go/internal/domain"
@@ -29,7 +30,8 @@ type UsageLogWriter struct {
 	logger   *slog.Logger
 	cancel   context.CancelFunc
 	wg       sync.WaitGroup
-	dropped  int64
+	sendWg   sync.WaitGroup
+	dropped  atomic.Int64
 	closed   bool
 	siteSeen func(siteID string, at time.Time) // SiteUsageTracker 钩子（可选）
 }
@@ -63,28 +65,19 @@ func (w *UsageLogWriter) Enqueue(entry *domain.ProxyUsageLog) bool {
 	w.mu.Lock()
 	if w.closed {
 		w.mu.Unlock()
-		w.dropped++
+		w.dropped.Add(1)
 		return false
 	}
+	w.sendWg.Add(1)
 	w.mu.Unlock()
-	defer func() { w.recoverEnqueue() }()
+	defer w.sendWg.Done()
 	w.ch <- entry
 	return true
 }
 
-func (w *UsageLogWriter) recoverEnqueue() {
-	if r := recover(); r != nil {
-		w.mu.Lock()
-		w.dropped++
-		w.mu.Unlock()
-	}
-}
-
 // Dropped 丢弃计数（观测）。
 func (w *UsageLogWriter) Dropped() int64 {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.dropped
+	return w.dropped.Load()
 }
 
 // loop 刷盘循环：批量 100 或 800ms；停机排空。
@@ -186,6 +179,7 @@ func (w *UsageLogWriter) Close() {
 	}
 	w.closed = true
 	w.mu.Unlock()
+	w.sendWg.Wait()
 	w.cancel()
 	w.wg.Wait()
 }

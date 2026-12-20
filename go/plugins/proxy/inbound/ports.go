@@ -85,8 +85,9 @@ func ParseUnknownItemPolicy(value string) UnknownItemPolicy {
 
 // UnknownItemFamily 脱敏后的未知条目家族标签（不含客户端值）。
 type UnknownItemFamily struct {
-	Type   string
-	Fields []string
+	Type      string
+	Fields    []string
+	KnownType bool
 }
 
 // ReferenceResolution 引用解析完整结果。
@@ -133,9 +134,10 @@ type GatewayDiagHook interface {
 	OnGatewayRejected(ctx context.Context, reqID, clientProto, source, reqPath, modelName string, headers http.Header, rawBody []byte, remoteAddr string, statusCode int, category, diagnostic string)
 }
 
-// OAuthLease 发送边界凭据租约（含 401 刷新、401 吊销、403 禁用回调）。
+// OAuthLease 发送边界凭据租约（含 401 刷新、401 吊销、403 禁用及设备锁释放回调）。
 type OAuthLease struct {
 	APIKey             string
+	Release            func()
 	InvalidateSnapshot func(ctx context.Context, sentToken string)
 	RefreshToken       func(ctx context.Context, staleToken string) (newToken string, refused bool, err error)
 	DisableAccount     func(ctx context.Context, reason, sentToken string)

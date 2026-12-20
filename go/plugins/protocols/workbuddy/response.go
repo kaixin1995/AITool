@@ -1,7 +1,6 @@
 package workbuddy
 
 import (
-	"encoding/json"
 	"strings"
 )
 
@@ -15,7 +14,7 @@ func CleanResponseJSON(body []byte, toolNameMap map[string]string) []byte {
 		return body
 	}
 	var root map[string]any
-	if json.Unmarshal(body, &root) != nil || root == nil {
+	if unmarshalJSON(body, &root) != nil || root == nil {
 		return body
 	}
 	if !cleanResponseObject(root, toolNameMap, false) {
@@ -50,7 +49,7 @@ func CleanSSEPayload(payload string, toolNameMap map[string]string) (string, boo
 		return payload, true
 	}
 	var root map[string]any
-	if json.Unmarshal([]byte(trimmed), &root) != nil || root == nil {
+	if unmarshalJSON([]byte(trimmed), &root) != nil || root == nil {
 		return payload, true
 	}
 	if !cleanResponseObject(root, toolNameMap, true) {

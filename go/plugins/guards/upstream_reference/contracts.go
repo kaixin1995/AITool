@@ -57,8 +57,9 @@ func ParseUnknownItemPolicy(value string) UnknownItemPolicy {
 
 // UnknownItemFamily 脱敏后的未知条目家族形状（只含消毒标识标签，绝不记录值）。
 type UnknownItemFamily struct {
-	Type   string   `json:"type"`
-	Fields []string `json:"fields"`
+	Type      string   `json:"type"`
+	Fields    []string `json:"fields"`
+	KnownType bool     `json:"knownType,omitempty"`
 }
 
 // ReferenceResolution 引用解析完整结果（归属约束 + 放行的未知家族列表）。

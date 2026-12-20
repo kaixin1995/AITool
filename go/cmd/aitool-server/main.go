@@ -195,6 +195,7 @@ func main() {
 	circuits := coreproxy.NewCircuitStore(0, 0)
 	limiter := coreproxy.NewConcurrencyLimiter()
 	forwarder := coreproxy.NewForwarder()
+	forwarder.Logger = logger
 	telemetry := coreproxy.NewUsageLogWriter(backend.Writer(), logger)
 	defer telemetry.Close()
 

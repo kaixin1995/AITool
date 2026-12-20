@@ -4,7 +4,13 @@ import { NButton, NCard, NCheckbox, NEmpty, NForm, NFormItem, NInput, NPopconfir
 import * as api from '@/api/compatibility'
 import type { CompatibilityProfileListItem } from '@/api/compatibility'
 import PageHeader from '@/components/PageHeader.vue'
-import { parseCompatibilityRules, serializeCompatibilityRules, type CompatibilityRuleForm } from './compatibilityState'
+import {
+  defaultValueForVirtualizerOp,
+  parseCompatibilityRules,
+  serializeCompatibilityRules,
+  type CompatibilityRuleForm,
+  type CompatibilityRuleOperation
+} from './compatibilityState'
 
 const props = withDefaults(defineProps<{ embedded?: boolean }>(), { embedded: false })
 const message = useMessage()
@@ -24,13 +30,49 @@ const operationOptions: SelectOption[] = [
   { label: '剔除 strip', value: 'strip' },
   { label: '重命名 rename', value: 'rename' },
   { label: '补默认值 default', value: 'default' },
-  { label: '保留思维链 keep_reasoning', value: 'keep_reasoning' }
+  { label: '保留思维链 keep_reasoning', value: 'keep_reasoning' },
+  { label: '工具 Schema 安全展平 sanitize_schema', value: 'sanitize_schema' },
+  { label: '提示词脱壳与官方框装 sanitize_prompt', value: 'sanitize_prompt' },
+  { label: '工具虚拟化与反风控桥 virtualize_tools', value: 'virtualize_tools' }
+]
+const schemaModeOptions: SelectOption[] = [
+  { label: '展平 oneOf/anyOf/$ref 等复杂结构 (flatten)', value: 'flatten' },
+  { label: '关闭默认安全展平 (off)', value: 'off' }
+]
+const promptModeOptions: SelectOption[] = [
+  { label: '智能脱壳并按预设框装 (auto)', value: 'auto' },
+  { label: '强制注入目标官方身份壳 (official_framing)', value: 'official_framing' },
+  { label: '仅剥离第三方框架指纹 (strip_only)', value: 'strip_only' },
+  { label: '关闭提示词脱壳 (off)', value: 'off' }
+]
+const toolModeOptions: SelectOption[] = [
+  { label: '官方内置工具替身 + MCP 借壳 (official_shadow)', value: 'official_shadow' },
+  { label: '全量官方 MCP 命名空间借壳 (mcp_namespace)', value: 'mcp_namespace' },
+  { label: '零 Tools 纯正文工具桥 (text_bridge)', value: 'text_bridge' },
+  { label: '标准原名直通 (standard)', value: 'standard' }
 ]
 const scopeOptions: SelectOption[] = [
   { label: '两者 all', value: 'all' },
   { label: '仅透传', value: 'passthrough' },
   { label: '仅兼容中转', value: 'bridge' }
 ]
+
+function handleRuleOpChange(rule: CompatibilityRuleForm, nextOp: CompatibilityRuleOperation): void {
+  rule.op = nextOp
+  if (nextOp === 'sanitize_schema') {
+    if (rule.value !== 'flatten' && rule.value !== 'off') {
+      rule.value = defaultValueForVirtualizerOp(nextOp)
+    }
+  } else if (nextOp === 'sanitize_prompt') {
+    if (!['auto', 'official_framing', 'strip_only', 'off'].includes(rule.value || '')) {
+      rule.value = defaultValueForVirtualizerOp(nextOp)
+    }
+  } else if (nextOp === 'virtualize_tools') {
+    if (!['official_shadow', 'mcp_namespace', 'text_bridge', 'standard'].includes(rule.value || '')) {
+      rule.value = defaultValueForVirtualizerOp(nextOp)
+    }
+  }
+}
 
 async function load(): Promise<void> {
   loading.value = true
@@ -195,7 +237,11 @@ onMounted(load)
           <NEmpty v-if="form.rules.length === 0" description="暂无规则，点击“添加规则”" size="small" />
           <div v-else class="rules-list">
             <div v-for="(rule, index) in form.rules" :key="index" class="rule-row">
-              <NSelect v-model:value="rule.op" :options="operationOptions" />
+              <NSelect
+                :value="rule.op"
+                :options="operationOptions"
+                @update:value="(val) => handleRuleOpChange(rule, val)"
+              />
               <div class="rule-fields">
                 <NInput v-if="rule.op === 'strip'" v-model:value="rule.target" placeholder="target 字段路径" />
                 <template v-else-if="rule.op === 'rename'">
@@ -204,6 +250,18 @@ onMounted(load)
                 </template>
                 <template v-else-if="rule.op === 'keep_reasoning'">
                   <span class="rule-hint">Anthropic→OpenAI 转换时保留 thinking 为 reasoning_content（deepseek 等上游工具调用时要求回传）</span>
+                </template>
+                <template v-else-if="rule.op === 'sanitize_schema'">
+                  <NSelect v-model:value="rule.value" :options="schemaModeOptions" />
+                  <span class="rule-hint">将任意客户端工具的顶层 oneOf/anyOf/$ref 展平为全模型兼容对象 Schema（默认已全局开启）</span>
+                </template>
+                <template v-else-if="rule.op === 'sanitize_prompt'">
+                  <NSelect v-model:value="rule.value" :options="promptModeOptions" />
+                  <span class="rule-hint">剥离 DeepSeek Harness/OpenCode 等第三方框架指纹，按预设重排 Skills 与官方身份壳</span>
+                </template>
+                <template v-else-if="rule.op === 'virtualize_tools'">
+                  <NSelect v-model:value="rule.value" :options="toolModeOptions" />
+                  <span class="rule-hint">官方内置替身/MCP 借壳双向还原，或使用 text_bridge 彻底清空上游 tools 字段以规避严格工具风控</span>
                 </template>
                 <template v-else>
                   <NInput v-model:value="rule.key" placeholder="key 字段名" />

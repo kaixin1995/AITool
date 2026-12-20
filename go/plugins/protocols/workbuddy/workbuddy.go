@@ -18,11 +18,29 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"strings"
 )
+
+func unmarshalJSON(data []byte, dst any) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		if err == nil {
+			return errors.New("unexpected trailing JSON token")
+		}
+		return err
+	}
+	return nil
+}
 
 const (
 	defaultSystemPrompt = "You are a helpful assistant."
@@ -91,7 +109,7 @@ func PrepareRequest(requestBody []byte, opts RequestOptions) PreparedRequest {
 		return PreparedRequest{Body: requestBody}
 	}
 	var root map[string]any
-	if json.Unmarshal(requestBody, &root) != nil || root == nil {
+	if unmarshalJSON(requestBody, &root) != nil || root == nil {
 		return PreparedRequest{Body: requestBody}
 	}
 	messages, ok := root["messages"].([]any)
@@ -101,36 +119,7 @@ func PrepareRequest(requestBody []byte, opts RequestOptions) PreparedRequest {
 
 	changed := false
 
-	// 1. 已知被拒提示词替换
-	messages, msgChanged := unflagMessages(messages)
-	changed = changed || msgChanged
-
-	// 2. 助手历史消息 reasoning_content / reasoning_details -> reasoning
-	if asReasoning(messages) {
-		changed = true
-	}
-
-	// 3. max_completion_tokens -> max_tokens
-	if maxComp, hasComp := root["max_completion_tokens"]; hasComp {
-		if _, hasMax := root["max_tokens"]; !hasMax {
-			root["max_tokens"] = maxComp
-		}
-		delete(root, "max_completion_tokens")
-		changed = true
-	}
-
-	// 3.5. 嵌套 reasoning.effort -> reasoning_effort（WorkBuddy /chat/completions 仅认顶层 reasoning_effort）
-	if rm, isObj := root["reasoning"].(map[string]any); isObj {
-		if eff, isStr := rm["effort"].(string); isStr && strings.TrimSpace(eff) != "" {
-			if existing, hasEff := root["reasoning_effort"].(string); !hasEff || strings.TrimSpace(existing) == "" {
-				root["reasoning_effort"] = strings.TrimSpace(eff)
-			}
-		}
-		delete(root, "reasoning")
-		changed = true
-	}
-
-	// 4. developer -> system
+	// 1. 先执行 developer -> system，确保原 developer 角色消息也能经过后续被拒提示词替换。
 	for _, item := range messages {
 		msg, ok := item.(map[string]any)
 		if !ok {
@@ -140,6 +129,35 @@ func PrepareRequest(requestBody []byte, opts RequestOptions) PreparedRequest {
 			msg["role"] = "system"
 			changed = true
 		}
+	}
+
+	// 2. 已知被拒提示词替换
+	messages, msgChanged := unflagMessages(messages)
+	changed = changed || msgChanged
+
+	// 3. 助手历史消息 reasoning_content / reasoning_details -> reasoning
+	if asReasoning(messages) {
+		changed = true
+	}
+
+	// 4. max_completion_tokens -> max_tokens
+	if maxComp, hasComp := root["max_completion_tokens"]; hasComp {
+		if _, hasMax := root["max_tokens"]; !hasMax {
+			root["max_tokens"] = maxComp
+		}
+		delete(root, "max_completion_tokens")
+		changed = true
+	}
+
+	// 4.5. 嵌套 reasoning.effort -> reasoning_effort（WorkBuddy /chat/completions 仅认顶层 reasoning_effort）
+	if rm, isObj := root["reasoning"].(map[string]any); isObj {
+		if eff, isStr := rm["effort"].(string); isStr && strings.TrimSpace(eff) != "" {
+			if existing, hasEff := root["reasoning_effort"].(string); !hasEff || strings.TrimSpace(existing) == "" {
+				root["reasoning_effort"] = strings.TrimSpace(eff)
+			}
+		}
+		delete(root, "reasoning")
+		changed = true
 	}
 
 	// 5. 首消息缺失 system 时补默认值
@@ -162,6 +180,14 @@ func PrepareRequest(requestBody []byte, opts RequestOptions) PreparedRequest {
 	toolChanged, toolNameMap := fitToolsOn(root)
 	if toolChanged {
 		changed = true
+	}
+	if toolChanged || len(toolNameMap) > 0 {
+		slog.Default().Debug("workbuddy: sanitized tools",
+			"protocol", "workbuddy",
+			"stage", "fit_tools",
+			"renamed_count", len(toolNameMap),
+			"changed", toolChanged,
+		)
 	}
 
 	// 8. tool_choice 规整
@@ -432,51 +458,118 @@ func isEmptyContent(c any) bool {
 	return false
 }
 
-// normalizeToolChoiceOn 将 OpenAI 对象型 tool_choice 规整为 WorkBuddy 期望的字符串形态。
+func hasNonEmptySliceField(root map[string]any, key string) bool {
+	arr, ok := root[key].([]any)
+	return ok && len(arr) > 0
+}
+
+func deleteRootFields(root map[string]any, keys ...string) []string {
+	var removed []string
+	for _, k := range keys {
+		if _, exists := root[k]; exists {
+			delete(root, k)
+			removed = append(removed, k)
+		}
+	}
+	return removed
+}
+
+// normalizeToolChoiceOn 将 OpenAI 对象型 tool_choice 规整为 WorkBuddy 期望的字符串形态，
+// 并在 tool_choice="none" 或无有效 tools/functions 时清理孤儿 parallel_tool_calls 与工具控制字段。
 func normalizeToolChoiceOn(root map[string]any) bool {
-	tc, has := root["tool_choice"]
-	if !has || tc == nil {
-		return false
-	}
-	switch v := tc.(type) {
-	case string:
-		low := strings.ToLower(strings.TrimSpace(v))
-		if low == "none" {
-			delete(root, "tool_choice")
-			delete(root, "tools")
-			delete(root, "functions")
-			return true
+	changed := false
+	model := strings.TrimSpace(strVal(root["model"]))
+
+	if tc, has := root["tool_choice"]; has && tc != nil {
+		switch v := tc.(type) {
+		case string:
+			low := strings.ToLower(strings.TrimSpace(v))
+			if low == "none" {
+				removed := deleteRootFields(root, "tool_choice", "tools", "functions", "parallel_tool_calls")
+				if len(removed) > 0 {
+					changed = true
+					slog.Default().Info("workbuddy: cleared tools and parallel_tool_calls for tool_choice=none",
+						"protocol", "workbuddy",
+						"stage", "normalize_tool_choice",
+						"model", model,
+						"tool_choice_kind", "none",
+						"removed_fields", removed,
+					)
+				}
+				return changed
+			}
+		case map[string]any:
+			t := strings.ToLower(strings.TrimSpace(strVal(v["type"])))
+			switch t {
+			case "none":
+				removed := deleteRootFields(root, "tool_choice", "tools", "functions", "parallel_tool_calls")
+				if len(removed) > 0 {
+					changed = true
+					slog.Default().Info("workbuddy: cleared tools and parallel_tool_calls for tool_choice=none",
+						"protocol", "workbuddy",
+						"stage", "normalize_tool_choice",
+						"model", model,
+						"tool_choice_kind", "object:none",
+						"removed_fields", removed,
+					)
+				}
+				return changed
+			case "auto":
+				root["tool_choice"] = "auto"
+				changed = true
+				slog.Default().Debug("workbuddy: normalized tool_choice",
+					"protocol", "workbuddy",
+					"stage", "normalize_tool_choice",
+					"model", model,
+					"tool_choice_kind", "object:auto",
+					"normalized_to", "auto",
+				)
+			case "required", "any":
+				root["tool_choice"] = "required"
+				changed = true
+				slog.Default().Debug("workbuddy: normalized tool_choice",
+					"protocol", "workbuddy",
+					"stage", "normalize_tool_choice",
+					"model", model,
+					"tool_choice_kind", "object:"+t,
+					"normalized_to", "required",
+				)
+			case "function", "tool":
+				name := ""
+				if fn, ok := v["function"].(map[string]any); ok {
+					name = strings.TrimSpace(strVal(fn["name"]))
+				}
+				if name == "" {
+					name = strings.TrimSpace(strVal(v["name"]))
+				}
+				if name != "" {
+					root["tool_choice"] = name
+					changed = true
+					slog.Default().Debug("workbuddy: normalized tool_choice",
+						"protocol", "workbuddy",
+						"stage", "normalize_tool_choice",
+						"model", model,
+						"tool_choice_kind", "object:"+t,
+					)
+				}
+			}
 		}
-		return false
-	case map[string]any:
-		t := strings.ToLower(strings.TrimSpace(strVal(v["type"])))
-		switch t {
-		case "none":
-			delete(root, "tool_choice")
-			delete(root, "tools")
-			delete(root, "functions")
-			return true
-		case "auto":
-			root["tool_choice"] = "auto"
-			return true
-		case "required", "any":
-			root["tool_choice"] = "required"
-			return true
-		case "function", "tool":
-			name := ""
-			if fn, ok := v["function"].(map[string]any); ok {
-				name = strings.TrimSpace(strVal(fn["name"]))
-			}
-			if name == "" {
-				name = strings.TrimSpace(strVal(v["name"]))
-			}
-			if name != "" {
-				root["tool_choice"] = name
-				return true
-			}
+	}
+
+	if !hasNonEmptySliceField(root, "tools") && !hasNonEmptySliceField(root, "functions") {
+		removed := deleteRootFields(root, "parallel_tool_calls", "tool_choice", "tools", "functions")
+		if len(removed) > 0 {
+			changed = true
+			slog.Default().Info("workbuddy: stripped orphan tool controls without tools",
+				"protocol", "workbuddy",
+				"stage", "normalize_tool_choice",
+				"model", model,
+				"reason", "missing_or_empty_tools",
+				"removed_fields", removed,
+			)
 		}
 	}
-	return false
+	return changed
 }
 
 // hideDshOn 对 DeepSeek Harness 名称做安全脱敏（对齐 magpie-plugins hideDsh）：
@@ -762,11 +855,11 @@ func withGrowthOn(root map[string]any, convID string) bool {
 	var events []map[string]any
 	if raw, ok := vars["growthEvent"].(string); ok && strings.TrimSpace(raw) != "" {
 		var arr []map[string]any
-		if json.Unmarshal([]byte(raw), &arr) == nil {
+		if unmarshalJSON([]byte(raw), &arr) == nil {
 			events = arr
 		} else {
 			var one map[string]any
-			if json.Unmarshal([]byte(raw), &one) == nil && one != nil {
+			if unmarshalJSON([]byte(raw), &one) == nil && one != nil {
 				events = []map[string]any{one}
 			}
 		}
@@ -867,7 +960,7 @@ func RetryOn400(body, errBody []byte, step int) ([]byte, bool) {
 // CommaPause 对 system/assistant 中的代理开场白（OPENERS）插入逗号，规避 11128 渠道关键词拦截。
 func CommaPause(body []byte) ([]byte, bool) {
 	var root map[string]any
-	if json.Unmarshal(body, &root) != nil || root == nil {
+	if unmarshalJSON(body, &root) != nil || root == nil {
 		return nil, false
 	}
 	msgs, ok := root["messages"].([]any)
@@ -920,7 +1013,7 @@ func CommaPause(body []byte) ([]byte, bool) {
 // SystemAsUser 将被 11128 拒绝的 system prompt 移至首条 user 消息前缀，保留默认 system prompt。
 func SystemAsUser(body []byte) ([]byte, bool) {
 	var root map[string]any
-	if json.Unmarshal(body, &root) != nil || root == nil {
+	if unmarshalJSON(body, &root) != nil || root == nil {
 		return nil, false
 	}
 	msgs, ok := root["messages"].([]any)
@@ -983,7 +1076,7 @@ func SystemAsUser(body []byte) ([]byte, bool) {
 // ReplyAfterTools 在末尾 tool -> user 之间插入空 assistant 消息，兼容拒绝 tool 后直接跟 user 的模型。
 func ReplyAfterTools(body []byte) ([]byte, bool) {
 	var root map[string]any
-	if json.Unmarshal(body, &root) != nil || root == nil {
+	if unmarshalJSON(body, &root) != nil || root == nil {
 		return nil, false
 	}
 	msgs, ok := root["messages"].([]any)

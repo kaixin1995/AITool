@@ -10,10 +10,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -42,6 +44,8 @@ type Deps struct {
 	Bus    busIface
 	// OnOAuthFeatureToggle OAuth 总开关变化回调（开关↔插件状态双向同步，G2.4）。
 	OnOAuthFeatureToggle func(enabled bool)
+	// UpdateCircuitOptions 运行时熔断阈值与冷却时长热更新回调。
+	UpdateCircuitOptions func(blockDuration time.Duration, failThreshold int)
 	// Pricing 模型价格服务（nil = 以工作目录 + 内嵌模板懒创建）。
 	Pricing *pricing.Service
 	// PriceSource 公开模型价格源服务（nil = 默认懒创建）。
@@ -60,6 +64,8 @@ type Deps struct {
 	ExtraVendorResolver func(modelName string) (vendorcatalog.Definition, bool)
 	// TLS 原生 HTTPS 证书与域名绑定管理器（可空）。
 	TLS *tlsconfig.Manager
+	// Logger 结构化日志器（nil 时回退 slog.Default()）。
+	Logger *slog.Logger
 }
 
 type busIface interface {
@@ -80,6 +86,13 @@ type Plugin struct {
 }
 
 func New(d Deps) *Plugin { return &Plugin{d: d} }
+
+func (p *Plugin) logger() *slog.Logger {
+	if p != nil && p.d.Logger != nil {
+		return p.d.Logger
+	}
+	return slog.Default()
+}
 
 func (p *Plugin) Manifest() pluginsdk.PluginManifest {
 	return pluginsdk.PluginManifest{
@@ -213,13 +226,10 @@ func normalizeSitePayload(in *sitePayload) domain.Site {
 		SupportsOpenAi:    in.SupportsOpenAi,
 		SupportsAnthropic: in.SupportsAnthropic,
 		SupportsResponses: suppResp,
-		ClientEmulation:   domain.NormalizeEmulation(in.ClientEmulation),
+		ClientEmulation:   metadata.NormalizeEmulationPreservingCustom(in.ClientEmulation),
 	}
 	if s.EndpointPathMode == "" {
 		s.EndpointPathMode = "standard-root"
-	}
-	if s.ClientEmulation == domain.EmulationNone && in.ClientEmulation != "" {
-		s.ClientEmulation = in.ClientEmulation
 	}
 	if in.ExtraHeadersJson != "" {
 		s.ExtraHeadersJson = &in.ExtraHeadersJson
@@ -1205,6 +1215,9 @@ func (p *Plugin) putSettings(w http.ResponseWriter, r *http.Request) {
 	if err := storage.Update(r.Context(), p.d.Writer, &in, `Id = 1`); err != nil {
 		fail(w, 500, err.Error(), domain.ErrInternal)
 		return
+	}
+	if p.d.UpdateCircuitOptions != nil {
+		p.d.UpdateCircuitOptions(time.Duration(in.CircuitBreakerRecoveryMinutes)*time.Minute, in.CircuitBreakerFailureThreshold)
 	}
 	// OAuth 总开关 ↔ 插件组同步（G2.4 双向契约；回调由宿主装配）
 	oauthChanged := cur.CodexFeaturesEnabled != in.CodexFeaturesEnabled

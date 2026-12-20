@@ -47,20 +47,27 @@ func (m multiHandler) WithGroup(name string) slog.Handler {
 
 // New 构建日志：控制台 Text（人类可读）+ 文件 JSON（按日轮转 14 天保留）。
 func New(dir, level string) *slog.Logger {
+	logger, _ := NewWithCloser(dir, level)
+	return logger
+}
+
+// NewWithCloser 构建日志并返回关闭底层滚动文件句柄的清理函数。
+func NewWithCloser(dir, level string) (*slog.Logger, func() error) {
 	lv := parseLevel(level)
 	console := slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: lv})
 
 	if err := os.MkdirAll(dir, 0o755); err == nil {
-		file := slog.NewJSONHandler(&lumberjack.Logger{
+		lj := &lumberjack.Logger{
 			Filename:   filepath.Join(dir, "aitool.log"),
 			MaxBackups: 14,
 			MaxAge:     14,
 			Compress:   true,
 			LocalTime:  true,
-		}, &slog.HandlerOptions{Level: slog.LevelDebug})
-		return slog.New(multiHandler{console, file})
+		}
+		file := slog.NewJSONHandler(lj, &slog.HandlerOptions{Level: slog.LevelDebug})
+		return slog.New(multiHandler{console, file}), lj.Close
 	}
-	return slog.New(console)
+	return slog.New(console), func() error { return nil }
 }
 
 func parseLevel(s string) slog.Level {

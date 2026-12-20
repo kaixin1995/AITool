@@ -4,14 +4,52 @@ package openaianthropic
 // 请求双向 + 非流式响应双向。语义严格以黄金夹具 dotnet-proto-oa.json 为准。
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/kaixin1995/AITool/go/plugins/protocols/core"
 )
+
+func unmarshalJSON(data []byte, dst any) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		if err == nil {
+			return errors.New("unexpected trailing JSON token")
+		}
+		return err
+	}
+	return nil
+}
+
+func intVal(v any) (int, bool) {
+	switch t := v.(type) {
+	case json.Number:
+		if i, err := t.Int64(); err == nil {
+			return int(i), true
+		}
+		if f, err := t.Float64(); err == nil {
+			return int(f), true
+		}
+	case float64:
+		return int(t), true
+	case int:
+		return t, true
+	case int64:
+		return int(t), true
+	}
+	return 0, false
+}
 
 // Registry 返回桥接器注册表（供 PrepareRequestBody Converters 注入）。
 func Registry() *core.ConverterRegistry {
@@ -46,6 +84,9 @@ func arr(v any) []any          { a, _ := v.([]any); return a }
 func str(v any) string         { s, _ := v.(string); return s }
 func num(v any) float64 {
 	switch t := v.(type) {
+	case json.Number:
+		f, _ := t.Float64()
+		return f
 	case float64:
 		return t
 	case int:
@@ -143,7 +184,7 @@ func closeAccumulator(lastRole *string, lastBlocks **[]any) {
 // OpenAIToAnthropic 对齐 .NET BuildAnthropicRequestFromOpenAi。
 func OpenAIToAnthropic(body []byte, model string, streaming bool, keepReasoning bool) ([]byte, error) {
 	var root map[string]any
-	if json.Unmarshal(body, &root) != nil {
+	if unmarshalJSON(body, &root) != nil {
 		return body, nil
 	}
 	if rf, ok := root["response_format"].(map[string]any); ok {
@@ -222,7 +263,7 @@ func OpenAIToAnthropic(body []byte, model string, streaming bool, keepReasoning 
 					argsStr = "{}"
 				}
 				var tcInput map[string]any
-				if json.Unmarshal([]byte(argsStr), &tcInput) != nil || tcInput == nil {
+				if unmarshalJSON([]byte(argsStr), &tcInput) != nil || tcInput == nil {
 					tcInput = map[string]any{}
 				}
 				blocks = append(blocks, map[string]any{
@@ -286,6 +327,7 @@ func OpenAIToAnthropic(body []byte, model string, streaming bool, keepReasoning 
 	copyIfPresent(root, payload, "top_p")
 	copyIfPresent(root, payload, "metadata")
 	convertOpenAIToolsToAnthropic(root, payload)
+	convertOpenAIWebSearchToAnthropic(root, payload)
 	convertOpenAIToolChoiceToAnthropic(root, payload)
 	if stop, has := root["stop"]; has {
 		switch st := stop.(type) {
@@ -314,7 +356,7 @@ func OpenAIToAnthropic(body []byte, model string, streaming bool, keepReasoning 
 				budget = 2048
 			case "xhigh":
 				budget = 8192
-			case "max":
+			case "max", "ultra":
 				budget = 16384
 			}
 			limit := num(payload["max_tokens"])
@@ -330,7 +372,6 @@ func OpenAIToAnthropic(body []byte, model string, streaming bool, keepReasoning 
 			delete(payload, "top_p")
 		}
 	}
-	convertOpenAIWebSearchToAnthropic(root, payload)
 	return toJsonNET(payload, body), nil
 }
 
@@ -374,8 +415,18 @@ func convertOpenAIToolsToAnthropic(root, payload map[string]any) {
 func convertOpenAIToolChoiceToAnthropic(root, payload map[string]any) {
 	tc, hasTC := root["tool_choice"]
 	ptc, hasPTC := root["parallel_tool_calls"].(bool)
-	if !hasTC {
-		if hasPTC && !ptc && len(arr(payload["tools"])) > 0 {
+	if len(arr(payload["tools"])) == 0 {
+		if (hasTC && tc != nil) || hasPTC {
+			slog.Default().Debug("openaianthropic suppressed tool_choice without tools",
+				"direction", "openai_to_anthropic",
+				"had_tool_choice", hasTC && tc != nil,
+				"had_parallel_tool_calls", hasPTC,
+			)
+		}
+		return
+	}
+	if !hasTC || tc == nil {
+		if hasPTC && !ptc {
 			payload["tool_choice"] = map[string]any{
 				"type":                      "auto",
 				"disable_parallel_tool_use": true,
@@ -389,17 +440,25 @@ func convertOpenAIToolChoiceToAnthropic(root, payload map[string]any) {
 		out = map[string]any{"type": choiceO2A(v)}
 	case map[string]any:
 		t, _ := v["type"].(string)
-		if t == "function" {
+		if strings.EqualFold(strings.TrimSpace(t), "function") {
+			var choiceName string
 			if fn := obj(v["function"]); fn != nil {
-				if name, has := fn["name"]; has {
-					out = map[string]any{"type": "tool", "name": name}
-				}
+				choiceName = str(fn["name"])
+			}
+			if strings.TrimSpace(choiceName) != "" {
+				out = map[string]any{"type": "tool", "name": choiceName}
+			} else {
+				out = map[string]any{"type": "auto"}
+				slog.Default().Debug("openaianthropic downgraded tool_choice with empty name",
+					"direction", "openai_to_anthropic",
+					"fallback_tool_choice", "auto",
+				)
 			}
 		}
 		if out == nil {
 			out = map[string]any{"type": choiceO2A(t)}
 		}
-		if dptu, has := v["disable_parallel_tool_use"].(bool); has {
+		if dptu, has := v["disable_parallel_tool_use"].(bool); has && out["type"] != "none" {
 			out["disable_parallel_tool_use"] = dptu
 		}
 	}
@@ -429,7 +488,7 @@ func choiceO2A(s string) string {
 
 func convertOpenAIWebSearchToAnthropic(root, payload map[string]any) {
 	wsRaw, has := root["web_search_options"]
-	if !has {
+	if !has || wsRaw == nil {
 		return
 	}
 	tool := map[string]any{
@@ -464,12 +523,16 @@ func convertOpenAIWebSearchToAnthropic(root, payload map[string]any) {
 		}
 	}
 	payload["tools"] = append(arr(payload["tools"]), tool)
+	slog.Default().Debug("openaianthropic mapped web_search_options to anthropic tool",
+		"direction", "openai_to_anthropic",
+		"target_type", "web_search_20250305",
+	)
 }
 
 // AnthropicToOpenAI 对齐 .NET BuildOpenAiRequestFromAnthropic。
 func AnthropicToOpenAI(body []byte, model string, streaming bool, keepReasoning bool) ([]byte, error) {
 	var root map[string]any
-	if json.Unmarshal(body, &root) != nil {
+	if unmarshalJSON(body, &root) != nil {
 		return body, nil
 	}
 	messages := []any{}
@@ -572,8 +635,10 @@ func AnthropicToOpenAI(body []byte, model string, streaming bool, keepReasoning 
 	}
 	copyIfPresent(root, payload, "temperature")
 	copyIfPresent(root, payload, "top_p")
-	convertAnthropicToolsToOpenAI(root, payload)
-	convertAnthropicToolChoiceToOpenAI(root, payload)
+	toolRes := convertAnthropicToolsToOpenAI(root, payload)
+	if err := convertAnthropicToolChoiceToOpenAI(root, payload, toolRes); err != nil {
+		return nil, err
+	}
 	if ss, has := root["stop_sequences"]; has {
 		payload["stop"] = ss
 	}
@@ -583,10 +648,27 @@ func AnthropicToOpenAI(body []byte, model string, streaming bool, keepReasoning 
 	return toJsonNET(payload, body), nil
 }
 
-func convertAnthropicToolsToOpenAI(root, payload map[string]any) {
+type anthropicToOpenAIToolResult struct {
+	hasSourceTools bool
+	keptNames      map[string]bool
+	filteredNames  map[string]bool
+}
+
+func isAnthropicCustomFunctionToolType(typ string) bool {
+	lt := strings.ToLower(strings.TrimSpace(typ))
+	return lt == "" || lt == "custom" || lt == "function"
+}
+
+func convertAnthropicToolsToOpenAI(root, payload map[string]any) anthropicToOpenAIToolResult {
+	_, hasSourceTools := root["tools"]
+	res := anthropicToOpenAIToolResult{
+		hasSourceTools: hasSourceTools,
+		keptNames:      map[string]bool{},
+		filteredNames:  map[string]bool{},
+	}
 	tools := arr(root["tools"])
 	if tools == nil {
-		return
+		return res
 	}
 	openAITools := []any{}
 	for _, tool := range tools {
@@ -594,7 +676,25 @@ func convertAnthropicToolsToOpenAI(root, payload map[string]any) {
 		if toolObj == nil {
 			continue
 		}
+		typ := str(toolObj["type"])
 		name := str(toolObj["name"])
+		if !isAnthropicCustomFunctionToolType(typ) {
+			if strings.TrimSpace(name) != "" {
+				res.filteredNames[name] = true
+			} else {
+				lt := strings.ToLower(strings.TrimSpace(typ))
+				if lt == "web_search" || strings.HasPrefix(lt, "web_search") {
+					res.filteredNames["web_search"] = true
+				}
+			}
+			slog.Default().Debug("openaianthropic filtered unsupported anthropic builtin tool",
+				"direction", "anthropic_to_openai",
+				"tool_type", typ,
+				"tool_name", name,
+				"reason", "unsupported_server_tool",
+			)
+			continue
+		}
 		if strings.TrimSpace(name) == "" {
 			continue
 		}
@@ -607,43 +707,82 @@ func convertAnthropicToolsToOpenAI(root, payload map[string]any) {
 		} else {
 			fn["parameters"] = map[string]any{"type": "object"}
 		}
+		res.keptNames[name] = true
 		openAITools = append(openAITools, map[string]any{"type": "function", "function": fn})
 	}
 	if len(openAITools) > 0 {
 		payload["tools"] = openAITools
 	}
+	return res
 }
 
-func convertAnthropicToolChoiceToOpenAI(root, payload map[string]any) {
+func convertAnthropicToolChoiceToOpenAI(root, payload map[string]any, toolRes anthropicToOpenAIToolResult) error {
 	tc, ok := root["tool_choice"]
-	if !ok {
-		return
-	}
-	if s, isStr := tc.(string); isStr {
-		payload["tool_choice"] = choiceA2O(s)
-		return
+	if !ok || tc == nil {
+		return nil
 	}
 	if tcObj, isObj := tc.(map[string]any); isObj {
 		t, _ := tcObj["type"].(string)
-		if t == "tool" {
-			if name, has := tcObj["name"]; has {
-				payload["tool_choice"] = map[string]any{
-					"type": "function", "function": map[string]any{"name": name},
+		if strings.EqualFold(strings.TrimSpace(t), "tool") {
+			nameStr := str(tcObj["name"])
+			trimmedName := strings.TrimSpace(nameStr)
+			if trimmedName != "" && (toolRes.filteredNames[nameStr] || toolRes.filteredNames[trimmedName]) && !toolRes.keptNames[nameStr] && !toolRes.keptNames[trimmedName] {
+				slog.Default().Debug("openaianthropic rejected tool_choice forcing filtered builtin tool",
+					"direction", "anthropic_to_openai",
+					"tool_name", nameStr,
+				)
+				return fmt.Errorf("tool_choice forces unsupported Anthropic builtin tool %q", nameStr)
+			}
+		}
+	}
+	if toolRes.hasSourceTools && len(arr(payload["tools"])) == 0 {
+		slog.Default().Debug("openaianthropic omitted tool_choice after tool filtering",
+			"direction", "anthropic_to_openai",
+			"reason", "no_remaining_tools",
+			"filtered_count", len(toolRes.filteredNames),
+		)
+		return nil
+	}
+	if s, isStr := tc.(string); isStr {
+		payload["tool_choice"] = choiceA2O(s)
+		return nil
+	}
+	if tcObj, isObj := tc.(map[string]any); isObj {
+		t, _ := tcObj["type"].(string)
+		if strings.EqualFold(strings.TrimSpace(t), "tool") {
+			nameStr := str(tcObj["name"])
+			trimmedName := strings.TrimSpace(nameStr)
+			if trimmedName == "" {
+				if len(arr(payload["tools"])) > 0 {
+					payload["tool_choice"] = "auto"
+					slog.Default().Debug("openaianthropic downgraded tool_choice with empty name",
+						"direction", "anthropic_to_openai",
+						"fallback_tool_choice", "auto",
+					)
+				} else {
+					slog.Default().Debug("openaianthropic omitted tool_choice with empty name",
+						"direction", "anthropic_to_openai",
+						"reason", "empty_tool_name_without_tools",
+					)
+					return nil
 				}
 			} else {
-				payload["tool_choice"] = choiceA2O(t)
+				payload["tool_choice"] = map[string]any{
+					"type": "function", "function": map[string]any{"name": nameStr},
+				}
 			}
 		} else {
 			payload["tool_choice"] = choiceA2O(t)
 		}
-		if dptu, has := tcObj["disable_parallel_tool_use"].(bool); has {
+		if dptu, has := tcObj["disable_parallel_tool_use"].(bool); has && payload["tool_choice"] != "none" {
 			payload["parallel_tool_calls"] = !dptu
 		}
 	}
+	return nil
 }
 
 func choiceA2O(s string) string {
-	switch s {
+	switch strings.ToLower(strings.TrimSpace(s)) {
 	case "auto":
 		return "auto"
 	case "any":

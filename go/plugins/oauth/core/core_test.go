@@ -399,6 +399,9 @@ func TestResolverDeviceOAuthPath(t *testing.T) {
 	if lease.Snapshot == nil || lease.Snapshot.Provider != "device-oauth" || lease.Snapshot.AccessToken != "dev-tok-a" {
 		t.Fatalf("device 快照错误: %+v", lease.Snapshot)
 	}
+	if lease.Release != nil {
+		lease.Release()
+	}
 	// provider 与 ManagedSource 不符（codex 账号打 device 站点）→ 拒绝。
 	if _, err := resolver.Resolve(ctx, ForwardRequestInput{
 		SiteID: oauthSiteID, TargetBaseURL: "https://device.test/v1", ManagedSource: "device_oauth",

@@ -4,7 +4,6 @@ package a2r
 // ChatToResponsesStreamState + BuildResponsesStreamFromAnthropic）。
 
 import (
-	"encoding/json"
 	"sort"
 	"strings"
 )
@@ -55,6 +54,7 @@ type chatToResponsesStreamState struct {
 	ReservedOutputIndexes     int
 	ReasoningItemID           string
 	ReasoningItemOutputIndex  int
+	ReasoningBlockIndex       int
 	ReasoningItemAdded        bool
 	ReasoningItemClosed       bool
 	ReasoningText             strings.Builder
@@ -73,6 +73,7 @@ func newChatToResponsesStreamState() *chatToResponsesStreamState {
 		ChatToolCallOutputIndices: map[int]int{},
 		ChatToolCallIDs:           map[int]string{},
 		ReasoningItemOutputIndex:  -1,
+		ReasoningBlockIndex:       -1,
 	}
 }
 
@@ -259,16 +260,21 @@ func ConvertAnthropicStreamChunkToResponses(eventName, payloadJSON string, state
 
 	process := func() {
 		var root map[string]any
-		if json.Unmarshal([]byte(payloadJSON), &root) != nil || root == nil {
+		if unmarshalJSON([]byte(payloadJSON), &root) != nil || root == nil {
+			state.ConversionFailed = true
+			return
+		}
+		if strings.EqualFold(strings.TrimSpace(eventName), "error") || strings.EqualFold(str(root["type"]), "error") {
 			state.ConversionFailed = true
 			return
 		}
 		isMessageStart := strings.EqualFold(eventName, "message_start")
 		isContentBlockStart := strings.EqualFold(eventName, "content_block_start")
 		isContentBlockDelta := strings.EqualFold(eventName, "content_block_delta")
+		isContentBlockStop := strings.EqualFold(eventName, "content_block_stop")
 		isMessageDelta := strings.EqualFold(eventName, "message_delta")
 		isMessageStop := strings.EqualFold(eventName, "message_stop")
-		if !isMessageStart && !isContentBlockStart && !isContentBlockDelta && !isMessageDelta && !isMessageStop {
+		if !isMessageStart && !isContentBlockStart && !isContentBlockDelta && !isContentBlockStop && !isMessageDelta && !isMessageStop {
 			return // 只有已知事件才参与转换，未知事件不能制造空 Responses 流
 		}
 
@@ -330,14 +336,23 @@ func ConvertAnthropicStreamChunkToResponses(eventName, payloadJSON string, state
 					sb.WriteString(buildResponsesEventObj("response.output_item.done", item, index, -1, ""))
 				}
 				if blockType == "thinking" {
-					// 分段思考（上一项已关闭）时开新项。
+					// 分段思考（上一项尚未关闭或已关闭）均先收口再开新项，避免多段 thinking 文本与签名混拼。
+					if state.ReasoningItemAdded && !state.ReasoningItemClosed {
+						closeReasoningItemIfNeeded(state, &sb)
+					}
 					if state.ReasoningItemAdded && state.ReasoningItemClosed {
 						state.ReasoningItemAdded = false
 						state.ReasoningItemClosed = false
 						state.ReasoningItemID = ""
 						state.ReasoningItemOutputIndex = -1
+						state.ReasoningBlockIndex = -1
 						state.ReasoningText.Reset()
 						state.ReasoningSignature = ""
+					}
+					if bi, hasBi := intOf(root["index"]); hasBi {
+						state.ReasoningBlockIndex = bi
+					} else {
+						state.ReasoningBlockIndex = -1
 					}
 					ensureReasoningItemStarted(state, &sb)
 				}
@@ -378,6 +393,26 @@ func ConvertAnthropicStreamChunkToResponses(eventName, payloadJSON string, state
 					added := responsesCall(itemID, callID, name, "", state.ToolDefinitions)
 					added["status"] = "in_progress"
 					sb.WriteString(buildResponsesEventObj("response.output_item.added", added, outputIndex, -1, ""))
+					if inp, ok := block["input"].(map[string]any); ok && len(inp) > 0 {
+						initialArgs := string(marshal(inp, nil))
+						if initialArgs != "" && initialArgs != "{}" {
+							state.OutputTools[blockIndex].Arguments.WriteString(initialArgs)
+							def, hasDef := state.ToolDefinitions[name]
+							if !(hasDef && (def.Custom || def.Search)) {
+								sb.WriteString(buildResponsesEventDelta("response.function_call_arguments.delta", initialArgs,
+									outputIndex, -1, itemID))
+							}
+						}
+					}
+				}
+			}
+		}
+
+		if isContentBlockStop {
+			if state.ReasoningItemAdded && !state.ReasoningItemClosed {
+				idx, hasIdx := intOf(root["index"])
+				if !hasIdx || state.ReasoningBlockIndex < 0 || idx == state.ReasoningBlockIndex {
+					closeReasoningItemIfNeeded(state, &sb)
 				}
 			}
 		}
@@ -512,7 +547,7 @@ func ConvertAnthropicStreamChunkToResponses(eventName, payloadJSON string, state
 				}
 				tool := state.OutputTools[e.blockIndex]
 				args := tool.Arguments.String()
-				if args == "" {
+				if strings.TrimSpace(args) == "" {
 					args = "{}"
 				}
 				item := responsesCall(state.ToolCallOutputIDs[e.blockIndex], callID, tool.Name, args, state.ToolDefinitions)

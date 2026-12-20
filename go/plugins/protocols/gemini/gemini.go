@@ -3,13 +3,31 @@ package gemini
 // G4.5 桥接器注册表（供 PrepareRequestBody Converters 注入）+ 响应分发。
 
 import (
+	"bytes"
 	crand "crypto/rand"
 	"encoding/json"
+	"errors"
+	"io"
 	"strings"
 
 	"github.com/kaixin1995/AITool/go/plugins/protocols/a2r"
 	"github.com/kaixin1995/AITool/go/plugins/protocols/core"
 )
+
+func unmarshalJSON(data []byte, dst any) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		if err == nil {
+			return errors.New("unexpected trailing JSON token")
+		}
+		return err
+	}
+	return nil
+}
 
 // Registry 返回 Gemini 桥接器注册表。
 func Registry() *core.ConverterRegistry {
@@ -28,7 +46,7 @@ func Registry() *core.ConverterRegistry {
 // Responses 结构化输出（text.format）单独立在 generationConfig 上应用。
 func GeminiInnerFromResponses(body []byte, targetModelName string) ([]byte, error) {
 	var root map[string]any
-	if json.Unmarshal(body, &root) != nil || root == nil {
+	if unmarshalJSON(body, &root) != nil || root == nil {
 		return body, nil
 	}
 	var textFormat map[string]any
@@ -125,7 +143,7 @@ func newRandHex(n int) string {
 
 func parseObj(data []byte) map[string]any {
 	var m map[string]any
-	if json.Unmarshal(data, &m) != nil || m == nil {
+	if unmarshalJSON(data, &m) != nil || m == nil {
 		return map[string]any{}
 	}
 	return m

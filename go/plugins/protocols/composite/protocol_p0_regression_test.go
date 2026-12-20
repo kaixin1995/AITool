@@ -159,6 +159,31 @@ func TestP0ReasoningEffortNoneAndAnthropicConstraints(t *testing.T) {
 	if !strings.Contains(string(outGem), `"includeThoughts":false`) {
 		t.Fatalf("Gemini effort=none must set includeThoughts=false: %s", string(outGem))
 	}
+
+	// 4. ultra 思考等级：Anthropic 映射为 max / 16384，Gemini 映射为最高预算（pro=32768, flash=24576）
+	outUltraAnth, err := core.ApplyReasoningEffortE([]byte(`{"model":"claude","max_tokens":32768,"temperature":0.7}`), "ultra", "Anthropic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(outUltraAnth), `"effort":"max"`) || !strings.Contains(string(outUltraAnth), `"budget_tokens":16384`) {
+		t.Fatalf("Anthropic ultra must map to effort=max and budget_tokens=16384: %s", string(outUltraAnth))
+	}
+
+	outUltraGemPro, err := gemini.ApplyGeminiThinkingEffort([]byte(`{"contents":[]}`), "ultra", "gemini-2.5-pro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(outUltraGemPro), `"thinkingBudget":32768`) {
+		t.Fatalf("Gemini 2.5 Pro ultra must map to thinkingBudget=32768: %s", string(outUltraGemPro))
+	}
+
+	outUltraGemFlash, err := gemini.ApplyGeminiThinkingEffort([]byte(`{"contents":[]}`), "ultra", "gemini-2.5-flash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(outUltraGemFlash), `"thinkingBudget":24576`) {
+		t.Fatalf("Gemini 2.5 Flash ultra must map to thinkingBudget=24576: %s", string(outUltraGemFlash))
+	}
 }
 
 func TestP0GeminiSSEAnthropicMergesConsecutiveBlocks(t *testing.T) {

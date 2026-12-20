@@ -289,7 +289,7 @@ func convertResponsesStreamingToChat(sseBody string, state *responsesToChatStrea
 			return ""
 		}
 		var root map[string]any
-		if json.Unmarshal([]byte(payload), &root) != nil || root == nil {
+		if unmarshalJSON([]byte(payload), &root) != nil || root == nil {
 			state.ConversionFailed = true
 			return ""
 		}
@@ -937,6 +937,13 @@ func (state *responsesToChatStreamState) handleCompleted(
 // intOf 数值提取（仅接受数值类型）。
 func intOf(v any) (int, bool) {
 	switch t := v.(type) {
+	case json.Number:
+		if i, err := t.Int64(); err == nil {
+			return int(i), true
+		}
+		if f, err := t.Float64(); err == nil {
+			return int(f), true
+		}
 	case float64:
 		return int(t), true
 	case int:

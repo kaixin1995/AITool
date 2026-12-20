@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	protocore "github.com/kaixin1995/AITool/go/plugins/protocols/core"
+	"github.com/kaixin1995/AITool/go/plugins/protocols/virtualizer"
 )
 
 const (
@@ -177,10 +178,25 @@ func RunProtocolDiagnostics(req ProtocolDiagnosticsRequest, reg *protocore.Conve
 
 	if !req.Streaming {
 		if dir == "request" {
+			var rules []protocore.CompatibilityRule
+			if len(req.Rules) > 0 {
+				rules = make([]protocore.CompatibilityRule, 0, len(req.Rules))
+				for _, tr := range req.Rules {
+					rules = append(rules, protocore.CompatibilityRule{
+						Op: tr.Op, Target: tr.Target, From: tr.From, To: tr.To, Key: tr.Key, Value: tr.Value, Scope: tr.Scope,
+					})
+				}
+			}
+			inputBody := []byte(req.Payload)
+			if virtualizer.HasVirtualizerRules(rules) {
+				vOpts := virtualizer.ResolveOptions(src, dst, "", "", isPassthrough, rules, nil, nil)
+				inputBody, _ = virtualizer.PrepareRequest(inputBody, vOpts)
+				res.RulesApplied = true
+			}
 			out := protocore.PrepareRequestBody(&protocore.TransformRequestInput{
 				ClientProtocol:          src,
 				TargetProtocol:          dst,
-				RequestBody:             []byte(req.Payload),
+				RequestBody:             inputBody,
 				TargetModelName:         modelName,
 				EnableStreaming:         false,
 				OverrideReasoningEffort: req.OverrideReasoningEffort,
@@ -193,13 +209,7 @@ func RunProtocolDiagnostics(req ProtocolDiagnosticsRequest, reg *protocore.Conve
 				res.FailureReason = &msg
 				return res
 			}
-			if len(req.Rules) > 0 {
-				rules := make([]protocore.CompatibilityRule, 0, len(req.Rules))
-				for _, tr := range req.Rules {
-					rules = append(rules, protocore.CompatibilityRule{
-						Op: tr.Op, Target: tr.Target, From: tr.From, To: tr.To, Key: tr.Key, Value: tr.Value, Scope: tr.Scope,
-					})
-				}
+			if len(rules) > 0 {
 				out = protocore.ApplyCompatibilityProfile(out, rules, isPassthrough)
 				res.RulesApplied = true
 			}

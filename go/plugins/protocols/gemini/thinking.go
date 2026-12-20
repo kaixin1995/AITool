@@ -3,7 +3,10 @@ package gemini
 // Gemini thinkingConfig 归一与思考等级覆盖（对齐 .NET NormalizeGeminiThinking /
 // ApplyGeminiThinkingEffort / GeminiUsesThinkingLevel）。
 
-import "strings"
+import (
+	"encoding/json"
+	"strings"
+)
 
 // geminiUsesThinkingLevel gemini-3/4 系列用 thinkingLevel 表达（2.5 用 thinkingBudget）。
 func geminiUsesThinkingLevel(model string) bool {
@@ -73,7 +76,7 @@ func applyGeminiThinkingEffortNode(inner map[string]any, normalized, model strin
 		budget = 8192
 	case "high":
 		budget = 16000
-	case "xhigh", "max":
+	case "xhigh", "max", "ultra":
 		if strings.Contains(strings.ToLower(baseModel), "flash") {
 			budget = 24576
 		} else {
@@ -148,9 +151,16 @@ func normalizeGeminiThinking(inner map[string]any, model string) {
 	}
 }
 
-// toInt 数值提取（int/float64/int64）。
+// toInt 数值提取（json.Number/int/float64/int64）。
 func toInt(v any) (int, bool) {
 	switch t := v.(type) {
+	case json.Number:
+		if i, err := t.Int64(); err == nil {
+			return int(i), true
+		}
+		if f, err := t.Float64(); err == nil {
+			return int(f), true
+		}
 	case float64:
 		return int(t), true
 	case int:

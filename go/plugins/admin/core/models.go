@@ -15,6 +15,7 @@ import (
 
 	"github.com/kaixin1995/AITool/go/internal/clientemulation"
 	"github.com/kaixin1995/AITool/go/internal/domain"
+	"github.com/kaixin1995/AITool/go/internal/metadata"
 	"github.com/kaixin1995/AITool/go/internal/storage"
 )
 
@@ -92,7 +93,7 @@ func (p *Plugin) createModel(w http.ResponseWriter, r *http.Request) {
 		Id: newGUID(), ModelName: modelName,
 		DisplayName: displayName,
 		ModelType:   "chat", OverrideReasoningEffort: strings.TrimSpace(in.OverrideReasoningEffort),
-		ClientEmulation: domain.NormalizeEmulation(orDefault(in.ClientEmulation, domain.EmulationNone)),
+		ClientEmulation: metadata.NormalizeEmulationPreservingCustom(orDefault(in.ClientEmulation, domain.EmulationNone)),
 		IsEnabled:       in.IsEnabled == nil || *in.IsEnabled,
 		CreatedAt:       domain.NowDbTime(),
 	}
@@ -159,7 +160,7 @@ func (p *Plugin) updateModel(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if in.ClientEmulation != "" {
-		m.ClientEmulation = domain.NormalizeEmulation(in.ClientEmulation)
+		m.ClientEmulation = metadata.NormalizeEmulationPreservingCustom(in.ClientEmulation)
 	}
 	if in.ExtraHeadersJson != nil {
 		if trimmed := strings.TrimSpace(*in.ExtraHeadersJson); trimmed == "" {
@@ -373,7 +374,7 @@ func (p *Plugin) getModelDetail(w http.ResponseWriter, r *http.Request) {
 		items = append(items, map[string]any{
 			"mappingId": mp.Id, "siteId": mp.SiteId, "siteName": row.siteName,
 			"remoteModelName": mp.RemoteModelName, "isEnabled": mp.IsEnabled,
-			"maxConcurrency": mp.MaxConcurrency, "clientEmulation": mp.ClientEmulation,
+			"maxConcurrency": mp.MaxConcurrency, "clientEmulation": metadata.NormalizeEmulationPreservingCustom(mp.ClientEmulation),
 			"extraHeadersJson": deref(mp.ExtraHeadersJson), "egressProxyUrl": deref(mp.EgressProxyUrl),
 			"overrideReasoningEffort": deref(mp.OverrideReasoningEffort),
 		})
@@ -393,7 +394,7 @@ func (p *Plugin) getModelDetail(w http.ResponseWriter, r *http.Request) {
 		"id": m.Id, "modelName": m.ModelName, "displayName": m.DisplayName,
 		"isEnabled": m.IsEnabled, "overrideReasoningEffort": m.OverrideReasoningEffort,
 		"compatibilityProfileId": m.CompatibilityProfileId,
-		"clientEmulation":        m.ClientEmulation, "extraHeadersJson": deref(m.ExtraHeadersJson),
+		"clientEmulation":        metadata.NormalizeEmulationPreservingCustom(m.ClientEmulation), "extraHeadersJson": deref(m.ExtraHeadersJson),
 		"siteMappings": items, "availableSites": available,
 	}, "")
 }
@@ -451,7 +452,7 @@ func (p *Plugin) addModelMapping(w http.ResponseWriter, r *http.Request) {
 	}
 	remoteName := strings.TrimSpace(in.RemoteModelName)
 	isEnabled := in.IsEnabled == nil || *in.IsEnabled
-	emulation := domain.NormalizeEmulation(orDefault(in.ClientEmulation, domain.EmulationNone))
+	emulation := metadata.NormalizeEmulationPreservingCustom(orDefault(in.ClientEmulation, domain.EmulationNone))
 	extraHeaders := normalizeOptionalTrimmed(in.ExtraHeadersJson, false)
 	egressProxy := normalizeOptionalTrimmed(in.EgressProxyUrl, false)
 	overrideEffort := normalizeOptionalTrimmed(in.OverrideReasoningEffort, true)
@@ -563,7 +564,7 @@ func (p *Plugin) updateModelMapping(w http.ResponseWriter, r *http.Request) {
 		mp.MaxConcurrency = v
 	}
 	if in.ClientEmulation != "" {
-		mp.ClientEmulation = domain.NormalizeEmulation(in.ClientEmulation)
+		mp.ClientEmulation = metadata.NormalizeEmulationPreservingCustom(in.ClientEmulation)
 	}
 	mp.ExtraHeadersJson = normalizeOptionalTrimmed(in.ExtraHeadersJson, false)
 	mp.EgressProxyUrl = normalizeOptionalTrimmed(in.EgressProxyUrl, false)

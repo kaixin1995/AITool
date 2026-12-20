@@ -2,16 +2,21 @@ package inbound
 
 import (
 	"encoding/json"
+	"log/slog"
 	"net/http"
+	"sort"
 	"strings"
 
 	"github.com/kaixin1995/AITool/go/internal/clientemulation"
+	"github.com/kaixin1995/AITool/go/internal/domain"
+	"github.com/kaixin1995/AITool/go/internal/logging"
 	"github.com/kaixin1995/AITool/go/internal/metadata"
 	protocore "github.com/kaixin1995/AITool/go/plugins/protocols/core"
+	"github.com/kaixin1995/AITool/go/plugins/protocols/virtualizer"
 	proxycore "github.com/kaixin1995/AITool/go/plugins/proxy/core"
 )
 
-// prepareCandidateRequest 构造目标上游协议的请求体与端点路径。
+// prepareCandidateRequest 构造目标上游协议的请求体与端点路径（含对称洋葱外层 Payload 虚拟化）。
 func prepareCandidateRequest(
 	clientProtocol string,
 	actualProtocol string,
@@ -24,9 +29,12 @@ func prepareCandidateRequest(
 	isCompact bool,
 	summarizeCompact bool,
 	plainSummary bool,
+	incomingHeaders http.Header,
+	requestSource string,
+	profiles HeaderProfileSource,
 	converters *protocore.ConverterRegistry,
 	extraCompat ...protocore.CompatibilityRule,
-) (preparedBody []byte, targetPath string, upstreamStreaming bool, bridgeMode bool, convErr error) {
+) (preparedBody []byte, virtBody []byte, virtSession *virtualizer.Session, targetPath string, upstreamStreaming bool, bridgeMode bool, convErr error) {
 	isPassthrough := strings.EqualFold(clientProtocol, actualProtocol)
 	bodyForBridge := rawBody
 
@@ -37,15 +45,16 @@ func prepareCandidateRequest(
 			RequestBody:        rawBody,
 			TargetModelName:    cand.SiteModelName,
 			TargetBaseURL:      cand.BaseUrl,
+			ManagedSource:      cand.ManagedSource,
 			CompatibilityRules: append(protocore.RulesFromJSON(cand.CompatibilityRulesJson), extraCompat...),
 			IsPassthrough:      true,
 			Converters:         converters,
 		}
 		prepared, err := protocore.PrepareRequestBodyE(in)
 		if err != nil {
-			return nil, "embeddings", false, false, err
+			return nil, rawBody, nil, "embeddings", false, false, err
 		}
-		return prepared, "embeddings", false, false, nil
+		return prepared, rawBody, nil, "embeddings", false, false, nil
 	}
 
 	// Legacy /v1/completions 先规整为 Chat 请求再参与路由协议矩阵转换。
@@ -61,6 +70,30 @@ func prepareCandidateRequest(
 			bodyForBridge = expanded
 		}
 	}
+
+	allCompatRules := append(protocore.RulesFromJSON(cand.CompatibilityRulesJson), extraCompat...)
+
+	// 对称洋葱外层：提示词脱壳/官方框装 -> 工具 Schema 安全展平 -> 工具虚拟化（官方替身/MCP 借壳或零 tools 纯正文桥）。
+	if !summarizeCompact && !(isCompact && isPassthrough) {
+		effectivePreset := proxycore.ResolveEffectivePreset(cand.ClientEmulation, actualProtocol, cand.ManagedSource)
+		mergedExtra := map[string]string{}
+		if effectivePreset != "" && profiles != nil {
+			if tpl, ok := profiles.GetActiveHeaders(effectivePreset); ok {
+				for k, v := range tpl {
+					mergedExtra[k] = v
+				}
+			}
+		}
+		for k, v := range parseExtraHeadersJSON(cand.ExtraHeadersJson) {
+			mergedExtra[k] = v
+		}
+		vOpts := virtualizer.ResolveOptions(
+			clientProtocol, actualProtocol, effectivePreset, requestSource,
+			isPassthrough, allCompatRules, mergedExtra, incomingHeaders,
+		)
+		bodyForBridge, virtSession = virtualizer.PrepareRequest(bodyForBridge, vOpts)
+	}
+	virtBody = bodyForBridge
 
 	upstreamStreaming = enableStreaming
 	if summarizeCompact && converters != nil && converters.Compact != nil {
@@ -87,15 +120,17 @@ func prepareCandidateRequest(
 		EnableStreaming:         upstreamStreaming,
 		OverrideReasoningEffort: strings.TrimSpace(cand.OverrideReasoningEffort),
 		TargetBaseURL:           cand.BaseUrl,
-		CompatibilityRules:      append(protocore.RulesFromJSON(cand.CompatibilityRulesJson), extraCompat...),
+		ManagedSource:           cand.ManagedSource,
+		CompatibilityRules:      allCompatRules,
 		IsPassthrough:           isPassthrough,
 		IsCompact:               isCompact && isPassthrough && !summarizeCompact,
+		CodexResponsesLite:      hasCodexResponsesLiteHeader(incomingHeaders),
 		GeminiProjectID:         cand.GoogleProjectId,
 		Converters:              converters,
 	}
 	preparedBody, convErr = protocore.PrepareRequestBodyE(in)
 	if convErr != nil {
-		return nil, "", false, !isPassthrough || isCompletions || summarizeCompact, convErr
+		return nil, virtBody, virtSession, "", false, !isPassthrough || isCompletions || summarizeCompact || (virtSession != nil && virtSession.Active()), convErr
 	}
 
 	// OpenAI Codex 目标（chatgpt.com / backend-api/codex）Responses 强制流式上游聚合。
@@ -104,8 +139,8 @@ func prepareCandidateRequest(
 	}
 
 	targetPath = resolveTargetPath(actualProtocol, isEmbeddings, isCompact && isPassthrough && !summarizeCompact)
-	bridgeMode = !isPassthrough || isCompletions || summarizeCompact
-	return preparedBody, targetPath, upstreamStreaming, bridgeMode, nil
+	bridgeMode = !isPassthrough || isCompletions || summarizeCompact || (virtSession != nil && virtSession.Active())
+	return preparedBody, virtBody, virtSession, targetPath, upstreamStreaming, bridgeMode, nil
 }
 
 func resolveTargetPath(actualProtocol string, isEmbeddings, isRemoteCompact bool) string {
@@ -139,6 +174,13 @@ var codexResponsesForwardHeaders = []string{
 	"X-Openai-Internal-Codex-Responses-Lite",
 }
 
+func hasCodexResponsesLiteHeader(h http.Header) bool {
+	if h == nil {
+		return false
+	}
+	return strings.TrimSpace(headerGetCI(h, "X-OpenAI-Internal-Codex-Responses-Lite")) != ""
+}
+
 // resolveCandidateHeaders 构建目标上游请求头（模板目录 -> 内置预设 -> Codex 会话头 -> 候选 ExtraHeaders）。
 func resolveCandidateHeaders(
 	cand *metadata.RouteTarget,
@@ -148,12 +190,29 @@ func resolveCandidateHeaders(
 	profiles HeaderProfileSource,
 	preparedBody []byte,
 ) (http.Header, error) {
+	return resolveCandidateHeadersWithLogger(
+		cand, actualProtocol, isAntigravity, incomingHeaders, profiles, preparedBody, slog.Default(),
+	)
+}
+
+func resolveCandidateHeadersWithLogger(
+	cand *metadata.RouteTarget,
+	actualProtocol string,
+	isAntigravity bool,
+	incomingHeaders http.Header,
+	profiles HeaderProfileSource,
+	preparedBody []byte,
+	logger *slog.Logger,
+) (http.Header, error) {
+	log := logOrDefault(logger)
 	preset := proxycore.ResolveEffectivePreset(cand.ClientEmulation, actualProtocol, cand.ManagedSource)
 	extraMap := parseExtraHeadersJSON(cand.ExtraHeadersJson)
 
 	var base http.Header
+	tplSource := "builtin_fallback"
 	if preset != "" && profiles != nil {
 		if tpl, ok := profiles.GetActiveHeaders(preset); ok {
+			tplSource = "profile_catalog"
 			base = make(http.Header, len(tpl))
 			for k, v := range tpl {
 				evaluated := proxycore.EvaluatePlaceholders(v, cand.SiteModelName, cand.GoogleProjectId)
@@ -174,14 +233,34 @@ func resolveCandidateHeaders(
 		}
 	}
 
-	// Anthropic 客户端透传关键头（如 anthropic-version / anthropic-beta），且不覆盖显式配置。
+	// Anthropic 客户端透传关键头：anthropic-version 仅空值回填；anthropic-beta 与预设去重合并。
 	if strings.EqualFold(actualProtocol, "Anthropic") && incomingHeaders != nil {
-		for _, h := range []string{"anthropic-version", "anthropic-beta"} {
-			if val := strings.TrimSpace(incomingHeaders.Get(h)); val != "" && base.Get(h) == "" {
-				if err := clientemulation.ValidateHeaderPair(h, val); err != nil {
+		if ver := strings.TrimSpace(headerGetCI(incomingHeaders, "anthropic-version")); ver != "" && strings.TrimSpace(headerGetCI(base, "anthropic-version")) == "" {
+			if err := clientemulation.ValidateHeaderPair("anthropic-version", ver); err != nil {
+				return nil, err
+			}
+			setHeaderCI(base, "anthropic-version", ver)
+		}
+		incomingBetas := headerValuesCI(incomingHeaders, "anthropic-beta")
+		for _, raw := range incomingBetas {
+			if raw != "" {
+				if err := clientemulation.ValidateHeaderPair("anthropic-beta", raw); err != nil {
 					return nil, err
 				}
-				base.Set(h, val)
+			}
+		}
+		if len(incomingBetas) > 0 {
+			if merged := mergeAnthropicBeta(headerValuesCI(base, "anthropic-beta"), incomingBetas...); merged != "" {
+				if err := clientemulation.ValidateHeaderPair("anthropic-beta", merged); err != nil {
+					return nil, err
+				}
+				setHeaderCI(base, "Anthropic-Beta", merged)
+				log.Debug("proxy.headers: 合并入站 anthropic-beta",
+					"siteId", cand.SiteId,
+					"model", cand.SiteModelName,
+					"preset", preset,
+					"mergedBeta", merged,
+				)
 			}
 		}
 	}
@@ -206,19 +285,154 @@ func resolveCandidateHeaders(
 		}
 	}
 
-	for k, v := range extraMap {
-		if strings.TrimSpace(k) != "" && v != "" {
+	if len(extraMap) > 0 {
+		for _, k := range sortedMapKeys(extraMap) {
+			v := extraMap[k]
+			if strings.TrimSpace(k) == "" || v == "" {
+				continue
+			}
 			val := proxycore.EvaluatePlaceholders(v, cand.SiteModelName, cand.GoogleProjectId)
 			if err := clientemulation.ValidateHeaderPair(k, val); err != nil {
 				return nil, err
 			}
+			if strings.EqualFold(strings.TrimSpace(k), "anthropic-beta") {
+				if merged := mergeAnthropicBeta(headerValuesCI(base, "anthropic-beta"), val); merged != "" {
+					if err := clientemulation.ValidateHeaderPair("anthropic-beta", merged); err != nil {
+						return nil, err
+					}
+					setHeaderCI(base, "Anthropic-Beta", merged)
+					log.Debug("proxy.headers: 合并 ExtraHeaders anthropic-beta",
+						"siteId", cand.SiteId,
+						"model", cand.SiteModelName,
+						"mergedBeta", merged,
+					)
+				}
+				continue
+			}
 			base.Set(k, val)
 		}
 	}
+
+	// WorkBuddy 渠道防呆补全：显式标记缺失时按预设/目标地址/特征头补齐 X-AITool-Rewrite-Channel（不强设 Force-Stream）。
+	if existingCh := strings.TrimSpace(headerGetCI(base, proxycore.RewriteChannelHeader)); existingCh != "" {
+		log.Debug("proxy.headers: 命中重写渠道标记",
+			"siteId", cand.SiteId,
+			"channel", existingCh,
+			"preset", preset,
+		)
+	} else {
+		wbCh := ""
+		switch metadata.NormalizeEmulationPreservingCustom(cand.ClientEmulation) {
+		case domain.EmulationWorkBuddyGlobal:
+			wbCh = "workbuddy-ai"
+		case domain.EmulationWorkBuddy:
+			wbCh = "workbuddy"
+		default:
+			wbCh = proxycore.DetectWorkBuddyFallbackChannel(cand.BaseUrl, base)
+		}
+		if wbCh != "" {
+			base.Set(proxycore.RewriteChannelHeader, wbCh)
+			log.Info("proxy.headers: WorkBuddy 渠道标记缺失，启用特征兜底",
+				"siteId", cand.SiteId,
+				"detectedChannel", wbCh,
+				"emulation", cand.ClientEmulation,
+				"targetHost", logging.SafeHost(cand.BaseUrl),
+			)
+		}
+	}
+
+	log.Debug("proxy.headers: 预设与模板解析",
+		"siteId", cand.SiteId,
+		"model", cand.SiteModelName,
+		"protocol", actualProtocol,
+		"clientEmulation", cand.ClientEmulation,
+		"effectivePreset", preset,
+		"templateSource", tplSource,
+		"extraHeaderKeys", sortedMapKeys(extraMap),
+		"headerNames", logging.HeaderNames(base),
+	)
 	return base, nil
 }
 
-// adaptNonStreamResponse 非流式协议响应转换与 Compact 组装。
+func headerValuesCI(h http.Header, key string) []string {
+	if h == nil {
+		return nil
+	}
+	var out []string
+	for k, vs := range h {
+		if strings.EqualFold(k, key) {
+			out = append(out, vs...)
+		}
+	}
+	return out
+}
+
+func headerGetCI(h http.Header, key string) string {
+	if h == nil {
+		return ""
+	}
+	if v := h.Get(key); v != "" {
+		return v
+	}
+	for k, vs := range h {
+		if strings.EqualFold(k, key) && len(vs) > 0 {
+			return vs[0]
+		}
+	}
+	return ""
+}
+
+func setHeaderCI(h http.Header, canonicalKey, value string) {
+	if h == nil {
+		return
+	}
+	for k := range h {
+		if strings.EqualFold(k, canonicalKey) {
+			delete(h, k)
+		}
+	}
+	h.Set(canonicalKey, value)
+}
+
+func mergeAnthropicBeta(baseValues []string, additions ...string) string {
+	var tokens []string
+	seen := make(map[string]struct{})
+	appendRaw := func(raw string) {
+		for _, part := range strings.Split(raw, ",") {
+			tok := strings.TrimSpace(part)
+			if tok == "" {
+				continue
+			}
+			key := strings.ToLower(tok)
+			if _, exists := seen[key]; exists {
+				continue
+			}
+			seen[key] = struct{}{}
+			tokens = append(tokens, tok)
+		}
+	}
+	for _, v := range baseValues {
+		appendRaw(v)
+	}
+	for _, v := range additions {
+		appendRaw(v)
+	}
+	return strings.Join(tokens, ",")
+}
+
+func sortedMapKeys(m map[string]string) []string {
+	if len(m) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// adaptNonStreamResponse 非流式协议响应转换、Compact 组装与虚拟化会话逆向还原。
 func adaptNonStreamResponse(
 	clientProtocol string,
 	actualProtocol string,
@@ -228,6 +442,7 @@ func adaptNonStreamResponse(
 	isCompletions bool,
 	summarizeCompact bool,
 	converters *protocore.ConverterRegistry,
+	virtSession *virtualizer.Session,
 ) ([]byte, bool, string) {
 	if res == nil || !res.Success {
 		if res == nil {
@@ -264,6 +479,10 @@ func adaptNonStreamResponse(
 			}
 			out = compacted
 		}
+	}
+
+	if !summarizeCompact && virtSession != nil && virtSession.Active() && len(out) > 0 {
+		out = virtSession.RewriteResponseJSON(out)
 	}
 
 	if isCompletions && converters != nil && converters.ChatResponseToComp != nil {
@@ -342,11 +561,20 @@ func parseExtraHeadersJSON(raw string) map[string]string {
 	if strings.TrimSpace(raw) == "" {
 		return nil
 	}
-	var m map[string]string
-	if json.Unmarshal([]byte(raw), &m) == nil {
-		return m
+	var obj map[string]any
+	if json.Unmarshal([]byte(raw), &obj) != nil || len(obj) == 0 {
+		return nil
 	}
-	return nil
+	out := make(map[string]string, len(obj))
+	for k, v := range obj {
+		if s, ok := v.(string); ok {
+			out[k] = s
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func isCompactShapeFailure(res *proxycore.ForwardResult) bool {

@@ -98,7 +98,7 @@ type CompatibilityProfile struct {
 
 func (CompatibilityProfile) TableName() string { return "CompatibilityProfiles" }
 
-// CompatibilityRule 规则 DTO（存于 RulesJson；op: strip/rename/default/keep_reasoning）。
+// CompatibilityRule 规则 DTO（存于 RulesJson；op: strip/rename/default/keep_reasoning/sanitize_schema/sanitize_prompt/virtualize_tools）。
 type CompatibilityRule struct {
 	Op     string `json:"op,omitempty"`
 	Target string `json:"target,omitempty"`

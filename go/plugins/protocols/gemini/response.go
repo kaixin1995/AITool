@@ -21,7 +21,7 @@ func BuildAnthropicResponseFromGemini(body []byte, modelName string) ([]byte, er
 		return BuildAnthropicResponseFromGeminiSSE(string(body), modelName)
 	}
 	var root map[string]any
-	if json.Unmarshal(body, &root) != nil || root == nil {
+	if unmarshalJSON(body, &root) != nil || root == nil {
 		return nil, errConvFailedG
 	}
 	response := unwrapGeminiResponse(root)
@@ -29,7 +29,7 @@ func BuildAnthropicResponseFromGemini(body []byte, modelName string) ([]byte, er
 		return nil, errConvFailedG
 	}
 	candidate := firstCandidate(response)
-	if isGeminiFailedFinish(candidate) {
+	if len(candidate) == 0 || isGeminiFailedFinish(candidate) {
 		return nil, errConvFailedG
 	}
 	parts := candidateParts(candidate)
@@ -72,7 +72,7 @@ func buildAnthropicContentFromParts(parts []any) ([]any, bool, error) {
 				continue
 			}
 			thinkingBlock := map[string]any{
-				"type": "thinking", "thinking": orDef(str(part["text"]), ""),
+				"type": "thinking", "thinking": str(part["text"]),
 			}
 			if signature := str(part["thoughtSignature"]); signature != "" &&
 				signature != SkipThoughtSignatureValidator {
@@ -84,7 +84,7 @@ func buildAnthropicContentFromParts(parts []any) ([]any, bool, error) {
 				continue
 			}
 			content = append(content, map[string]any{
-				"type": "text", "text": orDef(str(part["text"]), ""),
+				"type": "text", "text": str(part["text"]),
 			})
 		} else if functionCall, isFC := part["functionCall"].(map[string]any); isFC {
 			hasToolUse = true
@@ -117,7 +117,7 @@ func BuildOpenAIResponseFromGemini(body []byte, modelName string) ([]byte, error
 		return BuildOpenAIResponseFromGeminiSSE(string(body), modelName)
 	}
 	var root map[string]any
-	if json.Unmarshal(body, &root) != nil || root == nil {
+	if unmarshalJSON(body, &root) != nil || root == nil {
 		return nil, errConvFailedG
 	}
 	response := unwrapGeminiResponse(root)
@@ -125,7 +125,7 @@ func BuildOpenAIResponseFromGemini(body []byte, modelName string) ([]byte, error
 		return nil, errConvFailedG
 	}
 	candidate := firstCandidate(response)
-	if isGeminiFailedFinish(candidate) {
+	if len(candidate) == 0 || isGeminiFailedFinish(candidate) {
 		return nil, errConvFailedG
 	}
 	parts := candidateParts(candidate)
@@ -146,12 +146,12 @@ func BuildOpenAIResponseFromGemini(body []byte, modelName string) ([]byte, error
 			if reasoningBuilder.Len() > 0 {
 				reasoningBuilder.WriteString("\n\n")
 			}
-			reasoningBuilder.WriteString(orDef(str(part["text"]), ""))
+			reasoningBuilder.WriteString(str(part["text"]))
 		} else if _, hasText := part["text"]; hasText {
 			if isGeminiThoughtSignaturePlaceholder(part) {
 				continue
 			}
-			textBuilder.WriteString(orDef(str(part["text"]), ""))
+			textBuilder.WriteString(str(part["text"]))
 		} else if functionCall, isFC := part["functionCall"].(map[string]any); isFC {
 			hasToolUse = true
 			id := str(functionCall["id"])
@@ -232,13 +232,25 @@ func BuildAnthropicResponseFromGeminiSSE(sseText, modelName string) ([]byte, err
 			return nil, errConvFailedG
 		}
 		if usageMetadata := mapOf(response["usageMetadata"]); usageMetadata != nil {
+			if prompt, ok := readGeminiUsageInteger(usageMetadata, "promptTokenCount", "prompt_token_count"); ok {
+				p := prompt
+				state.PromptTokens = &p
+			}
 			input, cached, candidates, thoughts := updateGeminiUsage(usageMetadata,
 				state.InputTokens, state.CachedTokens, state.CandidatesTokens, state.ThoughtsTokens)
-			state.InputTokens, state.CachedTokens = input, cached
+			if state.PromptTokens != nil {
+				state.InputTokens = maxInt(0, *state.PromptTokens-cached)
+			} else {
+				state.InputTokens = input
+			}
+			state.CachedTokens = cached
 			state.CandidatesTokens, state.ThoughtsTokens = candidates, thoughts
 			state.OutputTokens = candidates + thoughts
 		}
 		candidate := firstCandidate(response)
+		if isGeminiFailedFinish(candidate) {
+			return nil, errConvFailedG
+		}
 		parts := candidateParts(candidate)
 		blocks, toolFlag, err := buildAnthropicContentFromParts(parts)
 		if err != nil {
@@ -291,13 +303,25 @@ func BuildOpenAIResponseFromGeminiSSE(sseText, modelName string) ([]byte, error)
 			return nil, errConvFailedG
 		}
 		if usageMetadata := mapOf(response["usageMetadata"]); usageMetadata != nil {
+			if prompt, ok := readGeminiUsageInteger(usageMetadata, "promptTokenCount", "prompt_token_count"); ok {
+				p := prompt
+				state.PromptTokens = &p
+			}
 			input, cached, candidates, thoughts := updateGeminiUsage(usageMetadata,
 				state.InputTokens, state.CachedTokens, state.CandidatesTokens, state.ThoughtsTokens)
-			state.InputTokens, state.CachedTokens = input, cached
+			if state.PromptTokens != nil {
+				state.InputTokens = maxInt(0, *state.PromptTokens-cached)
+			} else {
+				state.InputTokens = input
+			}
+			state.CachedTokens = cached
 			state.CandidatesTokens, state.ThoughtsTokens = candidates, thoughts
 			state.OutputTokens = candidates + thoughts
 		}
 		candidate := firstCandidate(response)
+		if isGeminiFailedFinish(candidate) {
+			return nil, errConvFailedG
+		}
 		for _, partNode := range candidateParts(candidate) {
 			part, isObj := partNode.(map[string]any)
 			if !isObj {
@@ -307,12 +331,12 @@ func BuildOpenAIResponseFromGeminiSSE(sseText, modelName string) ([]byte, error)
 				if isGeminiThoughtSignaturePlaceholder(part) {
 					continue
 				}
-				reasoningBuilder.WriteString(orDef(str(part["text"]), ""))
+				reasoningBuilder.WriteString(str(part["text"]))
 			} else if _, hasText := part["text"]; hasText {
 				if isGeminiThoughtSignaturePlaceholder(part) {
 					continue
 				}
-				textBuilder.WriteString(orDef(str(part["text"]), ""))
+				textBuilder.WriteString(str(part["text"]))
 			} else if functionCall, isFC := part["functionCall"].(map[string]any); isFC {
 				hasToolUse = true
 				id := str(functionCall["id"])
@@ -653,7 +677,7 @@ func resolveOpenAIFinishReason(geminiFinishReason string, hasToolUse bool) strin
 
 func parseJSONObj(payload string) map[string]any {
 	var m map[string]any
-	if json.Unmarshal([]byte(payload), &m) != nil {
+	if unmarshalJSON([]byte(payload), &m) != nil {
 		return nil
 	}
 	return m

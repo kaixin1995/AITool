@@ -198,8 +198,9 @@ func (a *ReferenceAdapter) ResolveRequestDetailed(ctx context.Context, clientSco
 		out.UnknownFamilies = make([]inbound.UnknownItemFamily, 0, len(res.UnknownFamilies))
 		for _, f := range res.UnknownFamilies {
 			out.UnknownFamilies = append(out.UnknownFamilies, inbound.UnknownItemFamily{
-				Type:   f.Type,
-				Fields: append([]string(nil), f.Fields...),
+				Type:      f.Type,
+				Fields:    append([]string(nil), f.Fields...),
+				KnownType: f.KnownType,
 			})
 		}
 	}
@@ -283,7 +284,8 @@ func (a *OAuthAdapter) ResolveCredential(ctx context.Context, cand *metadata.Rou
 		return nil, err
 	}
 	out := &inbound.OAuthLease{
-		APIKey: lease.APIKey,
+		APIKey:  lease.APIKey,
+		Release: lease.Release,
 	}
 	snap := lease.Snapshot
 	if snap != nil {

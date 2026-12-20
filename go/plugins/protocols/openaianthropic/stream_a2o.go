@@ -23,6 +23,7 @@ type AnthropicToOpenAiState struct {
 	Model               string
 	RoleChunkSent       bool
 	ReceivedMessageStop bool
+	ConversionFailed    bool
 	InputTokens         int64
 	CachedTokens        int64
 	CacheCreationTokens int64
@@ -47,7 +48,13 @@ func (s *AnthropicToOpenAiState) ConvertEvent(eventName, payloadJSON string) str
 		return ""
 	}
 	var root map[string]any
-	if json.Unmarshal([]byte(payloadJSON), &root) != nil {
+	if unmarshalJSON([]byte(payloadJSON), &root) != nil || root == nil {
+		s.ConversionFailed = true
+		return ""
+	}
+	evLower := strings.ToLower(strings.TrimSpace(eventName))
+	if evLower == "error" || strings.EqualFold(str(root["type"]), "error") {
+		s.ConversionFailed = true
 		return ""
 	}
 	if s.StreamID == "" {
@@ -65,7 +72,7 @@ func (s *AnthropicToOpenAiState) ConvertEvent(eventName, payloadJSON string) str
 		}, ""))
 	}
 
-	switch strings.ToLower(strings.TrimSpace(eventName)) {
+	switch evLower {
 	case "message_start":
 		if msg, ok := root["message"].(map[string]any); ok {
 			if usage, ok := msg["usage"].(map[string]any); ok {
@@ -81,8 +88,8 @@ func (s *AnthropicToOpenAiState) ConvertEvent(eventName, payloadJSON string) str
 		blockType, _ := cb["type"].(string)
 		if strings.EqualFold(blockType, "tool_use") {
 			blockIdx := len(s.ToolCalls)
-			if v, ok := root["index"].(float64); ok {
-				blockIdx = int(v)
+			if v, ok := intVal(root["index"]); ok {
+				blockIdx = v
 			}
 			ts, ok := s.ToolCalls[blockIdx]
 			if !ok {
@@ -134,8 +141,8 @@ func (s *AnthropicToOpenAiState) ConvertEvent(eventName, payloadJSON string) str
 			}
 		case "input_json_delta":
 			blockIdx := -1
-			if v, ok := root["index"].(float64); ok {
-				blockIdx = int(v)
+			if v, ok := intVal(root["index"]); ok {
+				blockIdx = v
 			}
 			partial, _ := delta["partial_json"].(string)
 			if blockIdx >= 0 && partial != "" {
@@ -154,8 +161,8 @@ func (s *AnthropicToOpenAiState) ConvertEvent(eventName, payloadJSON string) str
 			}
 		}
 	case "content_block_stop":
-		if v, ok := root["index"].(float64); ok {
-			if ts, exists := s.ToolCalls[int(v)]; exists && !ts.HasArgs {
+		if v, ok := intVal(root["index"]); ok {
+			if ts, exists := s.ToolCalls[v]; exists && !ts.HasArgs {
 				ts.HasArgs = true
 				ensureRole()
 				out.WriteString(buildOpenAIDeltaChunk(s.StreamID, s.Model, map[string]any{
@@ -196,17 +203,17 @@ func (s *AnthropicToOpenAiState) ConvertEvent(eventName, payloadJSON string) str
 }
 
 func (s *AnthropicToOpenAiState) observeUsage(u map[string]any) {
-	if v, ok := u["input_tokens"].(float64); ok && v > 0 {
-		s.InputTokens = int64(v)
+	if v := int64(num(u["input_tokens"])); v > 0 {
+		s.InputTokens = v
 	}
-	if v, ok := u["cache_read_input_tokens"].(float64); ok && v > 0 {
-		s.CachedTokens = int64(v)
+	if v := int64(num(u["cache_read_input_tokens"])); v > 0 {
+		s.CachedTokens = v
 	}
-	if v, ok := u["cache_creation_input_tokens"].(float64); ok && v > 0 {
-		s.CacheCreationTokens = int64(v)
+	if v := int64(num(u["cache_creation_input_tokens"])); v > 0 {
+		s.CacheCreationTokens = v
 	}
-	if v, ok := u["output_tokens"].(float64); ok && v > 0 {
-		s.OutputTokens = int64(v)
+	if v := int64(num(u["output_tokens"])); v > 0 {
+		s.OutputTokens = v
 	}
 }
 
@@ -288,7 +295,7 @@ func ConvertChatCompletionSSEBlockToCompletions(block string) string {
 		return "data: [DONE]\n\n"
 	}
 	var root map[string]any
-	if json.Unmarshal([]byte(payload), &root) != nil {
+	if unmarshalJSON([]byte(payload), &root) != nil {
 		return block
 	}
 	id, _ := root["id"].(string)
@@ -298,8 +305,8 @@ func ConvertChatCompletionSSEBlockToCompletions(block string) string {
 		id = "cmpl-" + randHex12()
 	}
 	created := time.Now().Unix()
-	if c, ok := root["created"].(float64); ok {
-		created = int64(c)
+	if c := int64(num(root["created"])); c > 0 {
+		created = c
 	}
 	model, _ := root["model"].(string)
 	outChoices := make([]any, 0)
@@ -310,8 +317,8 @@ func ConvertChatCompletionSSEBlockToCompletions(block string) string {
 				continue
 			}
 			choiceIndex := idx
-			if iv, ok := c["index"].(float64); ok {
-				choiceIndex = int(iv)
+			if iv, ok := intVal(c["index"]); ok {
+				choiceIndex = iv
 			}
 			var fr any
 			if v, exists := c["finish_reason"]; exists {

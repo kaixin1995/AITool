@@ -291,10 +291,35 @@ func TestListModelsGrouping(t *testing.T) {
 	// 组内条目键序与字段集。
 	item := res.body[strings.Index(res.body, `{"id":`):]
 	item = item[:strings.Index(item, "}")+1]
-	if got := topKeys(t, item); strings.Join(got, ",") != "id,modelName,displayName,isEnabled,overrideReasoningEffort,compatibilityProfileId,siteCount" {
+	if got := topKeys(t, item); strings.Join(got, ",") != "id,modelName,displayName,isEnabled,overrideReasoningEffort,compatibilityProfileId,siteCount,clientEmulation,extraHeadersJson" {
 		t.Fatalf("条目键: %v", got)
 	}
 	if !strings.Contains(item, `"compatibilityProfileId":null`) {
 		t.Fatalf("可空字段应显式 null: %s", item)
+	}
+	if groups[0].Models[0].ClientEmulation != domain.EmulationNone || groups[0].Models[0].ExtraHeadersJson != "" {
+		t.Fatalf("默认模拟与扩展头字段异常: %+v", groups[0].Models[0])
+	}
+
+	// 验证自定义 ClientEmulation 与 ExtraHeadersJson 原样返回。
+	if _, err := w.ExecContext(ctx, `UPDATE ModelLibraryItems SET ClientEmulation = ?, ExtraHeadersJson = ? WHERE Id = ?`,
+		"MyCustomProfile", `{"X-Test":"1"}`, "claude-3-id"); err != nil {
+		t.Fatal(err)
+	}
+	resCustom := call(t, p.listModels, http.MethodGet, "")
+	if resCustom.status != 200 {
+		t.Fatalf("list custom: %d %s", resCustom.status, resCustom.body)
+	}
+	var envCustom struct {
+		Data struct {
+			VendorGroups []vendorGroup `json:"vendorGroups"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(resCustom.body), &envCustom); err != nil {
+		t.Fatal(err)
+	}
+	claudeItem := envCustom.Data.VendorGroups[1].Models[0]
+	if claudeItem.ClientEmulation != "MyCustomProfile" || claudeItem.ExtraHeadersJson != `{"X-Test":"1"}` {
+		t.Fatalf("自定义模拟与扩展头未返回: %+v", claudeItem)
 	}
 }

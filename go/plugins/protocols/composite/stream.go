@@ -1,9 +1,12 @@
 package composite
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"io"
 	"strings"
 
 	"github.com/kaixin1995/AITool/go/plugins/protocols/a2r"
@@ -12,6 +15,21 @@ import (
 	"github.com/kaixin1995/AITool/go/plugins/protocols/openaianthropic"
 	"github.com/kaixin1995/AITool/go/plugins/protocols/responses"
 )
+
+func unmarshalJSON(data []byte, dst any) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		if err == nil {
+			return errors.New("unexpected trailing JSON token")
+		}
+		return err
+	}
+	return nil
+}
 
 func newStreamSession(clientProto, upstreamProto, model string, originalRequest []byte) core.StreamSession {
 	switch {
@@ -87,7 +105,7 @@ func (s *anthToOpenAISession) Complete() string { return "" }
 func (s *anthToOpenAISession) Usage() (int64, int64, int64) {
 	return s.state.InputTokens, s.state.CachedTokens + s.state.CacheCreationTokens, s.state.OutputTokens
 }
-func (s *anthToOpenAISession) ConversionFailed() bool { return false }
+func (s *anthToOpenAISession) ConversionFailed() bool { return s.state.ConversionFailed }
 func (s *anthToOpenAISession) Completed() bool        { return s.state.ReceivedMessageStop }
 
 type respToOpenAISession struct {
@@ -157,15 +175,19 @@ func (s *openAIToAnthSession) Feed(_, payload string) string {
 	return out.String()
 }
 func (s *openAIToAnthSession) Complete() string {
-	if s.completed || s.state.ConversionFailed {
+	if s.completed || s.state.ConversionFailed || (!s.started && s.state.StopReason == "") {
 		return ""
 	}
-	s.completed = true
 	var out strings.Builder
 	if !s.started {
 		out.WriteString(s.Start(s.model))
 	}
-	out.WriteString(s.state.Complete())
+	tail := s.state.Complete()
+	if tail == "" {
+		return ""
+	}
+	s.completed = true
+	out.WriteString(tail)
 	return out.String()
 }
 func (s *openAIToAnthSession) Usage() (int64, int64, int64) {
@@ -378,7 +400,7 @@ func (s *geminiToRespSession) Completed() bool {
 // convertChatResponseToCompletions 将 Chat Completions JSON 非流式体转 Legacy Text Completion。
 func convertChatResponseToCompletions(chatRespBody []byte) []byte {
 	var root map[string]any
-	if json.Unmarshal(chatRespBody, &root) != nil || root == nil {
+	if unmarshalJSON(chatRespBody, &root) != nil || root == nil {
 		return nil
 	}
 	rawChoices, ok := root["choices"].([]any)

@@ -35,7 +35,7 @@ type RemoteModel struct {
 
 // VersionInfo 客户端版本信息。
 type VersionInfo struct {
-	// ClientVersion 客户端版本号（如 0.153.3），用于 models 等端点的 client_version 参数。
+	// ClientVersion 客户端版本号（如 0.174.0），用于 models 等端点的 client_version 参数。
 	ClientVersion string
 	// UserAgent 完整 User-Agent 串（含同版本号）。
 	UserAgent string
@@ -57,8 +57,8 @@ type HeaderProfileSource interface {
 const codexCliProfileKey = "CodexCli"
 
 // DefaultClientVersion 配置缺省的伪装 Codex 客户端版本号
-// （需不低于上游新模型的 minimal_client_version 门槛，如 gpt-6-astra 要求 0.153.0）。
-const DefaultClientVersion = "0.153.3"
+// （需不低于上游新模型的 minimal_client_version 门槛，如 gpt-6.2-* 要求 0.166.0+）。
+const DefaultClientVersion = "0.174.0"
 
 // fallbackUserAgentTemplate 兜底 User-Agent 模板（版本号取配置）。
 const fallbackUserAgentTemplate = "Codex Desktop/%s (Windows 10.0.19045; x86_64) unknown (Codex Desktop; 26.818.61809)"

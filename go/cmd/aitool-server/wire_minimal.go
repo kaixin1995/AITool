@@ -94,13 +94,16 @@ func setupFullOrMinimalStackWithVault(
 		return nil, err
 	}
 	adminCore := admincore.New(admincore.Deps{
-		Reader:        backend.Reader(),
-		Writer:        backend.Writer(),
-		Cache:         metaCache,
-		Pricing:       pricingSvc,
-		VendorCatalog: vendorSvc,
-		CatalogHTTP:   gw.egressAdapter.ResolveCatalogClient,
-		TLS:           tlsMgr,
+		Reader:               backend.Reader(),
+		Writer:               backend.Writer(),
+		Cache:                metaCache,
+		Bus:                  k.Events(),
+		UpdateCircuitOptions: circuits.UpdateOptions,
+		Pricing:              pricingSvc,
+		VendorCatalog:        vendorSvc,
+		CatalogHTTP:          gw.egressAdapter.ResolveCatalogClient,
+		TLS:                  tlsMgr,
+		Logger:               logger,
 	})
 	inDeps := gw.wireCoreInboundDeps(inbound.Deps{
 		Cache: metaCache, Circuits: circuits, Concurrency: limiter, Forwarder: forwarder, Telemetry: telemetry,

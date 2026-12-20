@@ -31,6 +31,8 @@ const (
 	maxQuotaRestDuration = 8 * 24 * time.Hour
 	minQuotaRestDuration = time.Minute
 	maxRateLimitRest     = time.Hour
+	defaultOverloadRest  = 15 * time.Second
+	maxOverloadRest      = 30 * time.Second
 )
 
 type affinityEntry struct {
@@ -387,6 +389,9 @@ func sortByEarliestReset(list []*metadata.RouteTarget, resets map[*metadata.Rout
 		items[i] = indexed{r: r, t: resets[r], idx: i}
 	}
 	sort.SliceStable(items, func(i, j int) bool {
+		if items[i].r.ModelPriority != items[j].r.ModelPriority {
+			return items[i].r.ModelPriority < items[j].r.ModelPriority
+		}
 		hi, hj := items[i].t != nil, items[j].t != nil
 		if hi != hj {
 			return hi
@@ -655,12 +660,47 @@ func (p *CandidatePolicy) RecordFailure(ctx context.Context, route *metadata.Rou
 		p.Circuits.Rest(route.CircuitKey, p.now().Add(rest), fmt.Sprintf("限流，休息 %d 分钟", int(rest.Minutes()+0.5)), meta, RestLimit, route.SiteId)
 		return
 	}
+	if (statusCode == http.StatusServiceUnavailable || statusCode == 529) && LooksLikeServerOverloaded(errorBody) {
+		secs := retryAfterSec
+		if secs <= 0 {
+			secs = int(defaultOverloadRest.Seconds())
+		}
+		if secs > int(maxOverloadRest.Seconds()) {
+			secs = int(maxOverloadRest.Seconds())
+		}
+		rest := time.Duration(secs) * time.Second
+		p.Circuits.Rest(route.CircuitKey, p.now().Add(rest), fmt.Sprintf("上游过载，短暂休息 %d 秒", secs), meta, RestLimit, route.SiteId)
+		return
+	}
 	p.Circuits.Block(route.CircuitKey, meta)
 }
 
+var serverOverloadedWords = []string{
+	"server_is_overloaded", "overloaded_error", "service_unavailable_error",
+	"currently overloaded", "at capacity", "model is overloaded",
+}
+
+// LooksLikeServerOverloaded 判断是否为上游瞬时容量过载（与配额耗尽隔离，仅做短封顶休息）。
+func LooksLikeServerOverloaded(errorBody string) bool {
+	if errorBody == "" {
+		return false
+	}
+	lower := strings.ToLower(errorBody)
+	for _, w := range serverOverloadedWords {
+		if strings.Contains(lower, w) {
+			return true
+		}
+	}
+	return false
+}
+
 var quotaExhaustionWords = []string{
-	"usage_limit_reached", "usage limit", "quota_exceeded", "insufficient_quota",
-	"insufficient quota", "billing", "credit exhausted", "余额不足", "额度不足", "配额不足", "欠费", "用完",
+	"usage_limit_reached", "usage limit", "quota_exceeded", "token_quota_exceeded",
+	"insufficient_quota", "insufficient quota", "exceeded your current quota",
+	"insufficient_balance", "insufficient balance", "balance_insufficient", "balance is insufficient",
+	"insufficient_funds", "insufficient credits", "out of credits", "credits exhausted", "credit exhausted",
+	"subscription_sharing_usage_limit_exceeded", "subscription_sharing_workplace_individual_usage_limit_exceeded",
+	"billing", "余额不足", "余额已用尽", "额度不足", "额度已用尽", "配额不足", "配额已用尽", "积分不足", "欠费", "用完",
 }
 
 var rateLimitOnlyWords = []string{
@@ -713,18 +753,22 @@ func IsClientErrorFallbackWorthy(errorBody string) bool {
 		return true
 	}
 	lower := strings.ToLower(errorBody)
+	// OpenAI/Codex 的 unsupported_value 属于客户端参数值错误，不能仅因包含 "unsupported" 子串而误判为站点级限制。
+	sanitized := strings.ReplaceAll(lower, "unsupported_value", "")
+	sanitized = strings.ReplaceAll(sanitized, "unsupported value", "")
 	for _, w := range fallbackWorthyWords {
-		if strings.Contains(lower, w) {
+		if strings.Contains(sanitized, w) {
 			return true
 		}
 	}
 	return false
 }
 
-// AttemptTracker 支持 FallbackGroup 语义的候选迭代跟踪器（对齐 .NET RouteAttemptTracker）。
+// AttemptTracker 支持 FallbackGroup 语义的候选迭代跟踪器（对齐 .NET RouteAttemptTracker）：
+// 仅在存在路由引用分组（UsesGroupedFallback）时对等价有效转发配置去重，绝不合并不同转发参数的候选。
 type AttemptTracker struct {
 	UsesGroupedFallback bool
-	startedKeys         map[metadata.CircuitKey]bool
+	startedKeys         map[string]bool
 	failedGroups        map[string]bool
 }
 
@@ -739,13 +783,39 @@ func NewAttemptTracker(routes []*metadata.RouteTarget) *AttemptTracker {
 	}
 	return &AttemptTracker{
 		UsesGroupedFallback: grouped,
-		startedKeys:         map[metadata.CircuitKey]bool{},
+		startedKeys:         map[string]bool{},
 		failedGroups:        map[string]bool{},
 	}
 }
 
+func attemptIdentity(route *metadata.RouteTarget) string {
+	if route == nil {
+		return ""
+	}
+	h := sha256.New()
+	write := func(s string) {
+		_, _ = h.Write([]byte(s))
+		_, _ = h.Write([]byte{0})
+	}
+	write(hex.EncodeToString(route.CircuitKey[:]))
+	write(strings.ToLower(strings.TrimSpace(route.SiteId)))
+	write(strings.ToLower(strings.TrimSpace(route.SiteKeyId)))
+	write(strings.TrimSpace(route.UpstreamModelName))
+	write(strings.TrimSpace(route.SiteModelName))
+	write(strings.ToLower(strings.TrimSpace(route.OverrideReasoningEffort)))
+	write(strings.ToLower(strings.TrimSpace(route.ClientEmulation)))
+	write(strings.TrimSpace(route.ExtraHeadersJson))
+	write(strings.TrimSpace(route.EgressProxyUrl))
+	write(strings.TrimSpace(route.GoogleProjectId))
+	write(strings.TrimSpace(route.CompatibilityRulesJson))
+	return hex.EncodeToString(h.Sum(nil))
+}
+
 func (t *AttemptTracker) CanAttempt(route *metadata.RouteTarget) bool {
-	if t.startedKeys[route.CircuitKey] {
+	if route == nil {
+		return false
+	}
+	if t.UsesGroupedFallback && t.startedKeys[attemptIdentity(route)] {
 		return false
 	}
 	if route.FallbackGroupId != "" && t.failedGroups[route.FallbackGroupId] {
@@ -758,7 +828,9 @@ func (t *AttemptTracker) TryStart(route *metadata.RouteTarget) bool {
 	if !t.CanAttempt(route) {
 		return false
 	}
-	t.startedKeys[route.CircuitKey] = true
+	if t.UsesGroupedFallback {
+		t.startedKeys[attemptIdentity(route)] = true
+	}
 	return true
 }
 

@@ -470,3 +470,56 @@ func TestExtractUsageGeminiSSEWithThoughts(t *testing.T) {
 		t.Fatalf("gemini SSE usage mismatch: %d/%d/%d", in, cached, out)
 	}
 }
+
+func TestForwardForceStreamSSEOverloadReturns503AndRetryAfter(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		fmt.Fprint(w, "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_ov\"}}\n\n")
+		fmt.Fprint(w, "event: response.in_progress\ndata: {\"type\":\"response.in_progress\",\"response\":{\"id\":\"resp_ov\"}}\n\n")
+		fmt.Fprint(w, "event: response.metadata\ndata: {\"type\":\"response.metadata\",\"openai_chatgpt_moderation_metadata\":{\"flagged\":false}}\n\n")
+		fmt.Fprint(w, "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"service_unavailable_error\",\"code\":\"server_is_overloaded\",\"message\":\"The server is currently overloaded.\",\"headers\":{\"retry-after\":\"343\",\"retry-after-ms\":\"343000\"}}}\n\n")
+	}))
+	defer ts.Close()
+
+	res := newForwarder().Forward(context.Background(), baseReq(ts.URL, func(r *ForwardRequest) {
+		r.ProtocolType = "Responses"
+		r.TargetPath = "responses"
+		r.EnableStreaming = false
+		r.PreparedRequestBody = []byte(`{"model":"gpt-5.4","input":"hi","stream":true}`)
+	}))
+	if res.Success {
+		t.Fatalf("expected failure on SSE server_is_overloaded, got %+v", res)
+	}
+	if res.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("expected StatusCode=503 (never 200), got %d (%+v)", res.StatusCode, res)
+	}
+	if res.RetryAfterSeconds != 343 {
+		t.Fatalf("expected RetryAfterSeconds=343, got %d", res.RetryAfterSeconds)
+	}
+	if !strings.Contains(res.ErrorMessage, "server_is_overloaded") {
+		t.Fatalf("expected ErrorMessage to retain server_is_overloaded, got %q", res.ErrorMessage)
+	}
+}
+
+func TestForwardForceStreamTruncatedSSEReturns502Not200(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		fmt.Fprint(w, "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_cut\"}}\n\n")
+	}))
+	defer ts.Close()
+
+	res := newForwarder().Forward(context.Background(), baseReq(ts.URL, func(r *ForwardRequest) {
+		r.ProtocolType = "Responses"
+		r.TargetPath = "responses"
+		r.EnableStreaming = false
+		r.PreparedRequestBody = []byte(`{"model":"gpt-5.4","input":"hi","stream":true}`)
+	}))
+	if res.Success {
+		t.Fatalf("expected failure on truncated SSE, got %+v", res)
+	}
+	if res.StatusCode != http.StatusBadGateway {
+		t.Fatalf("expected StatusCode=502 (never 200), got %d (%+v)", res.StatusCode, res)
+	}
+}

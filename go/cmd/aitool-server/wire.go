@@ -179,6 +179,9 @@ func (w *gatewayWiring) wireCoreInboundDeps(d inbound.Deps) inbound.Deps {
 	d.SessionGuard = w.sessionAdapt
 	d.RefGuard = w.refAdapt
 	d.HeaderProfiles = w.headerAdapter
+	if d.Logger == nil {
+		d.Logger = w.logger
+	}
 	return d
 }
 

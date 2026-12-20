@@ -44,9 +44,10 @@ type waiter struct {
 }
 
 type limiterState struct {
-	active int
-	max    int
-	queue  *list.List // []*waiter FIFO
+	active     int
+	max        int
+	queue      *list.List // []*waiter FIFO
+	lastSeenAt time.Time
 }
 
 // ConcurrencyLimiter 站点+模型维度并发闸门。
@@ -73,6 +74,7 @@ func (l *ConcurrencyLimiter) Acquire(ctx context.Context, key string, maxConcurr
 	}
 	// 运行时改限：max 取新值
 	st.max = maxConcurrency
+	st.lastSeenAt = time.Now()
 	if st.active < st.max {
 		st.active++
 		l.mu.Unlock()
@@ -110,11 +112,13 @@ func (l *ConcurrencyLimiter) release(key string) {
 		l.mu.Unlock()
 		return
 	}
+	st.lastSeenAt = time.Now()
 	// 优先移交排队者
 	for st.queue.Len() > 0 {
 		front := st.queue.Front()
 		st.queue.Remove(front)
 		w := front.Value.(*waiter)
+		w.el = nil
 		select {
 		case w.ch <- struct{}{}: // 移交成功：active 不变
 			l.mu.Unlock()
@@ -130,20 +134,43 @@ func (l *ConcurrencyLimiter) release(key string) {
 	l.mu.Unlock()
 }
 
-// cancelWait 等待者退出队列（若已被移交则消费移交，抵消 active 计数）。
+// cancelWait 等待者退出队列（若已被移交则顺延移交给下一个排队者，无排队者再抵消 active 计数并回收）。
 func (l *ConcurrencyLimiter) cancelWait(key string, w *waiter) {
 	l.mu.Lock()
 	st := l.states[key]
 	if st != nil && w.el != nil {
 		st.queue.Remove(w.el)
+		w.el = nil
 	}
-	// 移交竞态：chan 里已有信号 → 消费并释放
+	// 移交竞态：chan 里已有信号 → 顺延移交下一个排队者或释放并回收状态。
 	select {
 	case <-w.ch:
-		if st != nil && st.active > 0 {
-			st.active--
+		if st != nil {
+			handedOff := false
+			for st.queue.Len() > 0 {
+				front := st.queue.Front()
+				st.queue.Remove(front)
+				next := front.Value.(*waiter)
+				next.el = nil
+				select {
+				case next.ch <- struct{}{}:
+					handedOff = true
+				default:
+				}
+				if handedOff {
+					break
+				}
+			}
+			if !handedOff && st.active > 0 {
+				st.active--
+			}
+			st.lastSeenAt = time.Now()
+			l.gcStateLocked(key, st)
 		}
 	default:
+		if st != nil {
+			l.gcStateLocked(key, st)
+		}
 	}
 	l.mu.Unlock()
 }
@@ -161,6 +188,7 @@ type ActiveEntry struct {
 	ActiveCount int
 	Max         int
 	QueueCount  int
+	LastSeenAt  time.Time
 }
 
 func (l *ConcurrencyLimiter) ListActive() []ActiveEntry {
@@ -169,7 +197,7 @@ func (l *ConcurrencyLimiter) ListActive() []ActiveEntry {
 	out := []ActiveEntry{}
 	for k, st := range l.states {
 		if st.active > 0 || st.queue.Len() > 0 {
-			out = append(out, ActiveEntry{Key: k, ActiveCount: st.active, Max: st.max, QueueCount: st.queue.Len()})
+			out = append(out, ActiveEntry{Key: k, ActiveCount: st.active, Max: st.max, QueueCount: st.queue.Len(), LastSeenAt: st.lastSeenAt})
 		}
 	}
 	return out

@@ -145,11 +145,11 @@ func unlock(rows []keyRow, metadata []metadataRow) ([]byte, rotateReason) {
 	if len(rows) != 1 || rows[0].Version != StorageVersionV2 ||
 		strings.TrimSpace(rows[0].ProtectedKey) == "" || len(rows[0].ProtectedKey) > maxStoredKeyLen ||
 		len(metadata) != 1 || metadata[0].Version != rows[0].Version ||
-		metadata[0].ProtectedKeyFingerprint != fingerprint(rows[0].ProtectedKey) {
+		!strings.EqualFold(metadata[0].ProtectedKeyFingerprint, fingerprint(rows[0].ProtectedKey)) {
 		// v1 行的版本校验在此不匹配（v2 期望）→ 走 v1 分支前置判断。
 		if len(rows) == 1 && rows[0].Version == StorageVersionV1Legacy &&
 			len(metadata) == 1 && metadata[0].Version == rows[0].Version &&
-			metadata[0].ProtectedKeyFingerprint == fingerprint(rows[0].ProtectedKey) {
+			strings.EqualFold(metadata[0].ProtectedKeyFingerprint, fingerprint(rows[0].ProtectedKey)) {
 			return nil, reasonUndecryptable
 		}
 		return nil, reasonInvalid

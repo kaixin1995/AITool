@@ -20,6 +20,7 @@ import (
 	"github.com/kaixin1995/AITool/go/internal/metadata"
 	"github.com/kaixin1995/AITool/go/pkg/pluginsdk"
 	protocore "github.com/kaixin1995/AITool/go/plugins/protocols/core"
+	"github.com/kaixin1995/AITool/go/plugins/protocols/virtualizer"
 	proxycore "github.com/kaixin1995/AITool/go/plugins/proxy/core"
 )
 
@@ -63,7 +64,7 @@ func (p *pipeline) authenticateKey(w http.ResponseWriter, r *http.Request, anthr
 		if anthropicErr {
 			writeAnthropicError(w, http.StatusUnauthorized, "authentication_error", "Missing API key or Authorization header.")
 		} else {
-			writeError(w, http.StatusUnauthorized, "Missing or invalid API key.", "invalid_request_error")
+			writeErrorWithCode(w, http.StatusUnauthorized, "Missing or invalid API key.", "authentication_error", "invalid_access_key")
 		}
 		return nil, false
 	}
@@ -80,7 +81,7 @@ func (p *pipeline) authenticateKey(w http.ResponseWriter, r *http.Request, anthr
 		if anthropicErr {
 			writeAnthropicError(w, http.StatusUnauthorized, "authentication_error", "Invalid or disabled API key.")
 		} else {
-			writeError(w, http.StatusUnauthorized, "Invalid or disabled API key.", "invalid_request_error")
+			writeErrorWithCode(w, http.StatusUnauthorized, "Invalid or disabled API key.", "authentication_error", "invalid_access_key")
 		}
 		return nil, false
 	}
@@ -113,10 +114,12 @@ func (p *pipeline) checkAllowedRouteModel(w http.ResponseWriter, ak *domain.Prox
 		return true
 	}
 	msg := fmt.Sprintf("API key is not permitted to access model %q.", modelName)
-	if anthropicErr {
-		writeAnthropicError(w, http.StatusForbidden, "permission_error", msg)
-	} else {
-		writeError(w, http.StatusForbidden, msg, "permission_error")
+	if w != nil {
+		if anthropicErr {
+			writeAnthropicError(w, http.StatusForbidden, "permission_error", msg)
+		} else {
+			writeErrorWithCode(w, http.StatusForbidden, msg, "permission_error", "route_forbidden")
+		}
 	}
 	return false
 }
@@ -212,9 +215,10 @@ func (p *pipeline) execute(ctx context.Context, w http.ResponseWriter, r *http.R
 	available := filterAvailableRoutes(routes, now)
 	if len(available) == 0 {
 		msg := fmt.Sprintf("No available route found for model %q.", req.ModelName)
-		outcome.StatusCode = http.StatusBadRequest
+		code := "no_available_route"
+		outcome.StatusCode = http.StatusForbidden
 		outcome.ErrorMessage = msg
-		p.writeReqError(w, r, req, http.StatusBadRequest, "invalid_request_error", msg, nil)
+		p.writeReqError(w, r, req, http.StatusForbidden, "permission_error", msg, &code)
 		return false, nil, nil
 	}
 	if req.Restriction != nil && strings.EqualFold(req.ClientProtocol, "Responses") {
@@ -226,30 +230,35 @@ func (p *pipeline) execute(ctx context.Context, w http.ResponseWriter, r *http.R
 			}
 			outcome.StatusCode = refErr.HTTPStatus()
 			outcome.ErrorMessage = refErr.Error()
-			p.recordGatewayRejection(ctx, r, reqID, req.ClientProtocol, req.ModelName, req.RawBody, refErr.HTTPStatus(), refErr.Code, "")
+			if len(enteredHooks) == 0 {
+				p.recordGatewayRejection(ctx, r, reqID, req.ClientProtocol, req.ModelName, req.RawBody, refErr.HTTPStatus(), refErr.Code, "")
+			}
 			p.writeAttemptFailure(w, r, req, nil, refErr)
 			return false, nil, refErr
 		}
 	}
 	if len(req.UnknownFamilies) > 0 && strings.EqualFold(req.ClientProtocol, "Responses") {
 		if !HasNativeResponsesRoute(available) {
-			itemType := req.UnknownFamilies[0].Type
-			slog.Warn("Responses unknown item family cannot be converted",
-				"model", req.ModelName, "families", FormatUnknownFamilies(req.UnknownFamilies))
-			refErr := &ReferenceGuardError{
-				Code:       "unsupported_item_type_for_conversion",
-				Message:    fmt.Sprintf("请求包含协议转换不支持的条目类型 %q：当前可用站点均不支持 Responses 原生转发。请为该模型配置 Responses 原生站点后重试。", itemType),
-				Diagnostic: "item_type=" + itemType,
+			if itemType, hasTrulyUnknown := firstTrulyUnknownItemType(req.UnknownFamilies); hasTrulyUnknown {
+				slog.Warn("Responses unknown item family cannot be converted",
+					"model", req.ModelName, "families", FormatUnknownFamilies(req.UnknownFamilies))
+				refErr := &ReferenceGuardError{
+					Code:       "unsupported_item_type_for_conversion",
+					Message:    fmt.Sprintf("请求包含协议转换不支持的条目类型 %q：当前可用站点均不支持 Responses 原生转发。请为该模型配置 Responses 原生站点后重试。", itemType),
+					Diagnostic: "item_type=" + itemType,
+				}
+				outcome.StatusCode = refErr.HTTPStatus()
+				outcome.ErrorMessage = refErr.Error()
+				protoLabel := req.ClientProtocol
+				if req.EmitWSFrame != nil {
+					protoLabel = "ResponsesWebSocket"
+				}
+				if len(enteredHooks) == 0 {
+					p.recordGatewayRejection(ctx, r, reqID, protoLabel, req.ModelName, req.RawBody, refErr.HTTPStatus(), refErr.Code, refErr.Diagnostic)
+				}
+				p.writeAttemptFailure(w, r, req, nil, refErr)
+				return false, nil, refErr
 			}
-			outcome.StatusCode = refErr.HTTPStatus()
-			outcome.ErrorMessage = refErr.Error()
-			protoLabel := req.ClientProtocol
-			if req.EmitWSFrame != nil {
-				protoLabel = "ResponsesWebSocket"
-			}
-			p.recordGatewayRejection(ctx, r, reqID, protoLabel, req.ModelName, req.RawBody, refErr.HTTPStatus(), refErr.Code, refErr.Diagnostic)
-			p.writeAttemptFailure(w, r, req, nil, refErr)
-			return false, nil, refErr
 		}
 		available = PreferNativeResponsesRoutes(available, req.UnknownFamilies)
 	}
@@ -287,9 +296,6 @@ func (p *pipeline) execute(ctx context.Context, w http.ResponseWriter, r *http.R
 		if p.d.Circuits != nil && p.d.Circuits.IsBlocked(cand.CircuitKey) {
 			continue
 		}
-		if !tracker.TryStart(cand) {
-			continue
-		}
 
 		actualProto := cand.ResolveProtocolForClient(req.ClientProtocol)
 
@@ -314,6 +320,11 @@ func (p *pipeline) execute(ctx context.Context, w http.ResponseWriter, r *http.R
 					continue
 				}
 			}
+		}
+
+		// 协议与引用归属检查全部通过后再认领候选，避免不兼容候选污染去重指纹。
+		if !tracker.TryStart(cand) {
+			continue
 		}
 
 		attemptIdx++
@@ -431,6 +442,9 @@ func (p *pipeline) runSingleAttempt(
 		}
 		if lease != nil {
 			oauthLease = lease
+			if lease.Release != nil {
+				defer lease.Release()
+			}
 			if lease.APIKey != "" {
 				apiKey = lease.APIKey
 			}
@@ -465,11 +479,11 @@ func (p *pipeline) runSingleAttempt(
 	compactAsStream := req.EnableStreaming && summarizeCompact && !req.IsCompact && req.EmitWSFrame == nil
 
 	extraCompat := p.declarativeCompatFor(cand, req.ModelName)
-	preparedBody, targetPath, _, bridgeMode, prepErr := prepareCandidateRequest(
+	preparedBody, virtBody, virtSession, targetPath, _, bridgeMode, prepErr := prepareCandidateRequest(
 		req.ClientProtocol, actualProto, req.RawBody, cand,
 		req.EnableStreaming && !summarizeCompact && !(req.IsCompact && isPassthrough),
 		req.ReasoningEffort, req.IsEmbeddings, req.IsCompletions,
-		req.IsCompact, summarizeCompact, false, p.d.Converters, extraCompat...,
+		req.IsCompact, summarizeCompact, false, req.IncomingHeaders, req.Source, p.d.HeaderProfiles, p.d.Converters, extraCompat...,
 	)
 	if prepErr != nil {
 		failRes := &proxycore.ForwardResult{
@@ -491,6 +505,9 @@ func (p *pipeline) runSingleAttempt(
 		p.recordUsage(ak, req, cand, actualProto, reqID, attemptIdx, hasMoreAfter, bridgeMode, failRes)
 		p.notifyAttemptHooks(ctx, hc, enteredHooks, cand, actualProto, bridgeMode, req.EnableStreaming, preparedBody, req.IncomingHeaders, "", "", "application/json", failRes)
 		return failRes, true, nil, "", "", 0
+	}
+	if strings.EqualFold(actualProto, "Responses") && protocore.IsCodexTarget(cand.BaseUrl) && hasCodexResponsesLiteHeader(headers) {
+		preparedBody = protocore.EnsureCodexResponsesLiteParallelToolCallsFalse(preparedBody)
 	}
 
 	// 会话隔离重映射
@@ -571,9 +588,8 @@ func (p *pipeline) runSingleAttempt(
 	}
 	if oauthLease != nil {
 		if oauthLease.RefreshToken != nil {
-			fwdReq.RefreshAPIKey = func(oldKey string) (string, error) {
-				tok, _, err := oauthLease.RefreshToken(ctx, oldKey)
-				return tok, err
+			fwdReq.RefreshAPIKeyEx = func(oldKey string) (string, bool, error) {
+				return oauthLease.RefreshToken(ctx, oldKey)
 			}
 		}
 		if oauthLease.InvalidateSnapshot != nil {
@@ -603,9 +619,10 @@ func (p *pipeline) runSingleAttempt(
 	// 流式客户端路径（当 client要求 stream=true 且并非仅输出单条 compact JSON）
 	if req.EnableStreaming && !req.IsCompact && !summarizeCompact {
 		captureBodies := shouldCaptureBodies(hc)
+		loopDetection, extendedHeadBuffer := readEnhancementStreamFlags(hc)
 		sRes, sFB, sRef, sID, sOut, sBytes, upBody, cliBody := p.executeStreamingAttempt(
 			ctx, w, r, ak, req, rt, cand, actualProto, reqID, attemptIdx, hasMoreAfter,
-			fwdReq, bridgeMode, commitCtx, convKey, captureBodies,
+			fwdReq, bridgeMode, commitCtx, convKey, captureBodies, loopDetection, extendedHeadBuffer, virtBody, virtSession,
 		)
 		ct := "text/event-stream"
 		if sRes != nil && !sRes.Success && sBytes == 0 && len(sRes.Body) > 0 {
@@ -621,7 +638,7 @@ func (p *pipeline) runSingleAttempt(
 		(p.d.Converters == nil || p.d.Converters.Compact == nil || !p.d.Converters.Compact.ContainsOpaqueCompact(req.RawBody)) &&
 		!hasPreviousResponseOrConv(req.RawBody)
 
-	adaptedBody, ok, errMsg := adaptNonStreamResponse(req.ClientProtocol, actualProto, fwdRes, req.RawBody, cand, req.IsCompletions, summarizeCompact, p.d.Converters)
+	adaptedBody, ok, errMsg := adaptNonStreamResponse(req.ClientProtocol, actualProto, fwdRes, virtBody, cand, req.IsCompletions, summarizeCompact, p.d.Converters, virtSession)
 	if !ok && fwdRes != nil && fwdRes.Success {
 		fwdRes.Success = false
 		fwdRes.ErrorMessage = errMsg
@@ -632,11 +649,13 @@ func (p *pipeline) runSingleAttempt(
 	if compactCanRetry && fwdRes != nil && !fwdRes.IsCanceled && !fwdRes.Success && (retryShape || summarizeCompact && fwdRes.StatusCode >= 200 && fwdRes.StatusCode < 300) {
 		compactRetried = true
 		summarizeCompact = true
-		plainPrep, plainPath, _, _, plainErr := prepareCandidateRequest(
+		plainPrep, plainVirtBody, _, plainPath, _, _, plainErr := prepareCandidateRequest(
 			req.ClientProtocol, actualProto, req.RawBody, cand,
-			false, req.ReasoningEffort, false, false, true, true, true, p.d.Converters, extraCompat...,
+			false, req.ReasoningEffort, false, false, true, true, true, req.IncomingHeaders, req.Source, p.d.HeaderProfiles, p.d.Converters, extraCompat...,
 		)
 		if plainErr != nil {
+			p.recordUsage(ak, req, cand, actualProto, reqID, attemptIdx, hasMoreAfter, bridgeMode, fwdRes)
+			p.notifyAttemptHooks(ctx, hc, enteredHooks, cand, actualProto, bridgeMode, false, fwdReq.PreparedRequestBody, headers, string(fwdRes.Body), string(adaptedBody), "application/json", fwdRes)
 			return fwdRes, true, nil, "", "", 0
 		}
 		if p.d.SessionGuard != nil && capturedSession != nil {
@@ -649,7 +668,7 @@ func (p *pipeline) runSingleAttempt(
 		fwdReq.TargetPath = plainPath
 		fwdReq.EnableStreaming = false
 		fwdRes = p.d.Forwarder.Forward(ctx, fwdReq)
-		adaptedBody, ok, errMsg = adaptNonStreamResponse(req.ClientProtocol, actualProto, fwdRes, req.RawBody, cand, req.IsCompletions, true, p.d.Converters)
+		adaptedBody, ok, errMsg = adaptNonStreamResponse(req.ClientProtocol, actualProto, fwdRes, plainVirtBody, cand, req.IsCompletions, true, p.d.Converters, nil)
 		if !ok && fwdRes != nil && fwdRes.Success {
 			fwdRes.Success = false
 			fwdRes.ErrorMessage = errMsg
@@ -749,10 +768,23 @@ func (p *pipeline) runSingleAttempt(
 		return fwdRes, false, nil, completedID, completedOut, int64(len(adaptedBody))
 	}
 
-	if p.d.Policy != nil {
-		p.d.Policy.RecordFailure(ctx, cand, fwdRes.StatusCode, string(fwdRes.Body), fwdRes.RetryAfterSeconds, rt.TieredRouteCooldownEnabled)
+	if !strictBlocked && p.d.Policy != nil {
+		p.d.Policy.RecordFailure(ctx, cand, fwdRes.StatusCode, firstNonEmptyStr(string(fwdRes.Body), fwdRes.ErrorMessage), fwdRes.RetryAfterSeconds, rt.TieredRouteCooldownEnabled)
 	}
 	return fwdRes, canFB, nil, "", "", 0
+}
+
+func readEnhancementStreamFlags(hc *pluginsdk.HookContext) (loopDetection, extendedHeadBuffer bool) {
+	if hc == nil || hc.Values == nil {
+		return false, false
+	}
+	if v, ok := hc.Values["gateway.enhancements.loop_detection"].(bool); ok {
+		loopDetection = v
+	}
+	if v, ok := hc.Values["gateway.enhancements.extended_head_buffer"].(bool); ok {
+		extendedHeadBuffer = v
+	}
+	return loopDetection, extendedHeadBuffer
 }
 
 func (p *pipeline) executeStreamingAttempt(
@@ -772,6 +804,10 @@ func (p *pipeline) executeStreamingAttempt(
 	commitCtx *ReferenceCommitContext,
 	convKey string,
 	captureBodies bool,
+	loopDetection bool,
+	extendedHeadBuffer bool,
+	virtBody []byte,
+	virtSession *virtualizer.Session,
 ) (*proxycore.ForwardResult, bool, *ReferenceGuardError, string, string, int64, string, string) {
 	started := time.Now()
 	resp, connectFail, _ := p.d.Forwarder.SendWithRetry(ctx, fwdReq)
@@ -787,8 +823,8 @@ func (p *pipeline) executeStreamingAttempt(
 		strictBlocked := proxycore.ClientErrorBlocksFallback(rt.StrictClientErrorFallbackEnabled, connectFail.StatusCode, firstNonEmptyStr(string(connectFail.Body), connectFail.ErrorMessage))
 		canFB := hasMoreAfter && !strictBlocked
 		p.recordUsage(ak, req, cand, actualProto, reqID, attemptIdx, canFB, bridgeMode, connectFail)
-		if p.d.Policy != nil {
-			p.d.Policy.RecordFailure(ctx, cand, connectFail.StatusCode, string(connectFail.Body), connectFail.RetryAfterSeconds, rt.TieredRouteCooldownEnabled)
+		if !strictBlocked && p.d.Policy != nil {
+			p.d.Policy.RecordFailure(ctx, cand, connectFail.StatusCode, firstNonEmptyStr(string(connectFail.Body), connectFail.ErrorMessage), connectFail.RetryAfterSeconds, rt.TieredRouteCooldownEnabled)
 		}
 		return connectFail, canFB, nil, "", "", 0, errBody, errBody
 	}
@@ -797,9 +833,9 @@ func (p *pipeline) executeStreamingAttempt(
 	idleTimeout := time.Duration(resolveStreamIdleTimeoutSeconds(rt)) * time.Second
 	out := bridgeSSEStream(
 		ctx, w, req.EmitWSFrame, resp, started,
-		req.ClientProtocol, actualProto, cand.SiteModelName, req.RawBody,
-		req.IsCompletions, rt.StreamHeadBufferEnabled, idleTimeout,
-		p.d.Converters, p.d.RefGuard, commitCtx, captureBodies,
+		req.ClientProtocol, actualProto, cand.SiteModelName, virtBody,
+		req.IsCompletions, rt.StreamHeadBufferEnabled, loopDetection, extendedHeadBuffer, idleTimeout,
+		p.d.Converters, p.d.RefGuard, commitCtx, captureBodies, virtSession,
 	)
 
 	if out.Result.IsCanceled {
@@ -807,7 +843,13 @@ func (p *pipeline) executeStreamingAttempt(
 		return &out.Result, false, nil, "", "", out.BytesWritten, out.UpstreamResponseBody, out.ClientResponseBody
 	}
 
-	canFB := !out.Result.Success && out.BytesWritten == 0 && out.CanFallback && hasMoreAfter
+	failStatus := out.Result.StatusCode
+	if out.FailureStatusCode >= 400 {
+		failStatus = out.FailureStatusCode
+	}
+	strictBlocked := !out.Result.Success && !out.ClientWriteFailed &&
+		proxycore.ClientErrorBlocksFallback(rt.StrictClientErrorFallbackEnabled, failStatus, out.Result.ErrorMessage)
+	canFB := !out.Result.Success && out.BytesWritten == 0 && out.CanFallback && hasMoreAfter && !strictBlocked && !out.ClientWriteFailed
 	p.recordUsage(ak, req, cand, actualProto, reqID, attemptIdx, canFB, bridgeMode, &out.Result)
 
 	if out.Result.Success {
@@ -820,8 +862,8 @@ func (p *pipeline) executeStreamingAttempt(
 		return &out.Result, false, nil, out.CompletedID, out.CompletedOut, out.BytesWritten, out.UpstreamResponseBody, out.ClientResponseBody
 	}
 
-	if p.d.Policy != nil {
-		p.d.Policy.RecordFailure(ctx, cand, out.Result.StatusCode, out.Result.ErrorMessage, 0, rt.TieredRouteCooldownEnabled)
+	if !out.ClientWriteFailed && !strictBlocked && p.d.Policy != nil {
+		p.d.Policy.RecordFailure(ctx, cand, failStatus, out.Result.ErrorMessage, out.Result.RetryAfterSeconds, rt.TieredRouteCooldownEnabled)
 	}
 	return &out.Result, canFB, out.ReferenceFault, "", "", out.BytesWritten, out.UpstreamResponseBody, out.ClientResponseBody
 }
@@ -927,7 +969,7 @@ func (p *pipeline) writeAttemptFailure(w http.ResponseWriter, r *http.Request, r
 		p.writeReqError(w, r, req, refFault.HTTPStatus(), "invalid_request_error", msg, &safeCode)
 		return
 	}
-	if res != nil && res.StatusCode > 0 && len(res.Body) > 0 && req.EmitWSFrame == nil {
+	if res != nil && res.StatusCode >= 400 && len(res.Body) > 0 && req.EmitWSFrame == nil {
 		if req.AnthropicErrFmt {
 			msg := res.ErrorMessage
 			if msg == "" {
@@ -944,14 +986,58 @@ func (p *pipeline) writeAttemptFailure(w http.ResponseWriter, r *http.Request, r
 	status := http.StatusBadGateway
 	msg := "All upstream routes failed."
 	if res != nil {
-		if res.StatusCode > 0 {
+		if res.StatusCode >= 400 {
 			status = res.StatusCode
 		}
 		if res.ErrorMessage != "" {
 			msg = res.ErrorMessage
 		}
 	}
-	p.writeReqError(w, r, req, status, "server_error", msg, nil)
+	errType, errCode := classifyStandardGatewayError(status, msg, req.AnthropicErrFmt)
+	p.writeReqError(w, r, req, status, errType, msg, errCode)
+}
+
+func classifyStandardGatewayError(status int, msg string, anthropicFmt bool) (string, *string) {
+	if status == http.StatusTooManyRequests {
+		if proxycore.LooksLikeQuotaExhaustion(msg) {
+			code := "insufficient_quota"
+			if anthropicFmt {
+				return "rate_limit_error", &code
+			}
+			return "insufficient_quota", &code
+		}
+		code := "rate_limit_exceeded"
+		return "rate_limit_error", &code
+	}
+	switch status {
+	case http.StatusPaymentRequired:
+		code := "insufficient_quota"
+		return "insufficient_quota", &code
+	case http.StatusBadRequest, http.StatusUnprocessableEntity:
+		return "invalid_request_error", nil
+	case http.StatusUnauthorized:
+		return "authentication_error", nil
+	case http.StatusForbidden:
+		return "permission_error", nil
+	case http.StatusNotFound:
+		return "not_found_error", nil
+	case http.StatusServiceUnavailable, 529:
+		if anthropicFmt {
+			return "overloaded_error", nil
+		}
+		return "service_unavailable_error", nil
+	case http.StatusGatewayTimeout:
+		code := "upstream_timeout"
+		if anthropicFmt {
+			return "api_error", &code
+		}
+		return "timeout_error", &code
+	default:
+		if anthropicFmt {
+			return "api_error", nil
+		}
+		return "server_error", nil
+	}
 }
 
 func (p *pipeline) writeReqError(w http.ResponseWriter, _ *http.Request, req *inboundRequest, status int, errType, msg string, code *string) {
@@ -1016,6 +1102,17 @@ func HasNativeResponsesRoute(routes []*metadata.RouteTarget) bool {
 	return false
 }
 
+// firstTrulyUnknownItemType 返回首个真正未知的条目类型（KnownType == false）；
+// 若全部条目均为已知家族携带未来扩展字段（KnownType == true），则允许跨协议桥接转换。
+func firstTrulyUnknownItemType(families []UnknownItemFamily) (string, bool) {
+	for _, f := range families {
+		if !f.KnownType {
+			return f.Type, true
+		}
+	}
+	return "", false
+}
+
 // PreferNativeResponsesRoutes 当存在未知条目家族时收敛到原生 Responses 路由（上游是协议权威）；
 // 若无任何原生路由则原样保留，交由调用方返回 unsupported_item_type_for_conversion 精确错误。
 func PreferNativeResponsesRoutes(routes []*metadata.RouteTarget, families []UnknownItemFamily) []*metadata.RouteTarget {
@@ -1069,16 +1166,28 @@ func (p *pipeline) recordUnknownItemsAdmitted(ctx context.Context, r *http.Reque
 }
 
 func (p *pipeline) recordGatewayRejection(ctx context.Context, r *http.Request, reqID, clientProto, modelName string, rawBody []byte, statusCode int, category, diagnostic string) {
-	if p.d.GatewayDiag == nil {
-		return
-	}
 	var hdrs http.Header
 	reqPath, remoteAddr, source := "/v1/responses", "", "proxy"
 	if r != nil {
 		hdrs = r.Header
-		reqPath = r.URL.Path
+		if r.URL != nil && r.URL.Path != "" {
+			reqPath = r.URL.Path
+		}
 		remoteAddr = r.RemoteAddr
 		source = resolveSource(r)
+	}
+	slog.Warn("gateway rejected inbound request",
+		"requestId", reqID,
+		"protocol", clientProto,
+		"source", source,
+		"path", reqPath,
+		"model", modelName,
+		"status", statusCode,
+		"code", category,
+		"diagnostic", diagnostic,
+	)
+	if p.d.GatewayDiag == nil {
+		return
 	}
 	p.d.GatewayDiag.OnGatewayRejected(ctx, reqID, clientProto, source, reqPath, modelName, hdrs, rawBody, remoteAddr, statusCode, category, diagnostic)
 }

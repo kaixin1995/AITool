@@ -53,6 +53,7 @@ func (a *TraceConcurrencyAdapter) ListRecent() []trace.ConcurrencyEntry {
 			ActiveCount:    it.ActiveCount,
 			Max:            it.Max,
 			QueueCount:     it.QueueCount,
+			LastSeenAt:     it.LastSeenAt,
 		})
 	}
 	return out
@@ -85,6 +86,7 @@ func (a *TraceCircuitAdapter) ListStates() []trace.CircuitStateView {
 			CircuitKey:   hex.EncodeToString(s.Key[:]),
 			IsBlocked:    s.Blocked,
 			BlockedUntil: untilPtr,
+			FailureCount: s.FailureCount,
 			SiteName:     siteName,
 			SiteModel:    siteModel,
 		})

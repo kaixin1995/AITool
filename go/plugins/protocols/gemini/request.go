@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strings"
 )
 
@@ -37,7 +38,7 @@ func gemErr(format string, args ...any) error {
 // BuildGeminiInnerFromAnthropic Anthropic Messages 请求 → Gemini 内层 GenerateContent（含规范化与空轮兜底）。
 func BuildGeminiInnerFromAnthropic(body []byte, targetModelName string) ([]byte, error) {
 	var anthropic map[string]any
-	if json.Unmarshal(body, &anthropic) != nil || anthropic == nil {
+	if unmarshalJSON(body, &anthropic) != nil || anthropic == nil {
 		return body, nil
 	}
 	inner, err := buildGeminiInnerFromAnthropicNode(anthropic)
@@ -80,9 +81,25 @@ func buildGeminiInnerFromAnthropicNode(anthropic map[string]any) (map[string]any
 	}
 	if len(tools) > 0 {
 		inner["tools"] = tools
-	}
-	if toolConfig := convertAnthropicToolChoiceToGemini(anthropic["tool_choice"]); toolConfig != nil {
-		inner["toolConfig"] = toolConfig
+		if toolConfig := convertAnthropicToolChoiceToGemini(anthropic["tool_choice"]); toolConfig != nil {
+			inner["toolConfig"] = toolConfig
+		}
+		slog.Default().Debug("gemini: built tools for inner request",
+			"protocol", "gemini",
+			"stage", "build_inner",
+			"source_protocol", "anthropic",
+			"tools_count", len(tools),
+			"has_tool_config", inner["toolConfig"] != nil,
+		)
+	} else if anthropic["tool_choice"] != nil {
+		slog.Default().Info("gemini: suppressed toolConfig because tools are empty",
+			"protocol", "gemini",
+			"stage", "build_inner",
+			"source_protocol", "anthropic",
+			"reason", "missing_or_empty_tools",
+			"tool_choice_kind", describeToolChoiceKind(anthropic["tool_choice"]),
+			"tools_count", 0,
+		)
 	}
 	return inner, nil
 }
@@ -90,7 +107,7 @@ func buildGeminiInnerFromAnthropicNode(anthropic map[string]any) (map[string]any
 // BuildGeminiInnerFromOpenAI OpenAI Chat 请求 → Gemini 内层（含规范化与空轮校验）。
 func BuildGeminiInnerFromOpenAI(body []byte, targetModelName string) ([]byte, error) {
 	var openAI map[string]any
-	if json.Unmarshal(body, &openAI) != nil || openAI == nil {
+	if unmarshalJSON(body, &openAI) != nil || openAI == nil {
 		return body, nil
 	}
 	inner, err := buildGeminiInnerFromOpenAINode(openAI)
@@ -168,9 +185,25 @@ func buildGeminiInnerFromOpenAINode(openAI map[string]any) (map[string]any, erro
 	}
 	if len(tools) > 0 {
 		inner["tools"] = tools
-	}
-	if toolConfig := convertOpenAIToolChoiceToGemini(openAI["tool_choice"]); toolConfig != nil {
-		inner["toolConfig"] = toolConfig
+		if toolConfig := convertOpenAIToolChoiceToGemini(openAI["tool_choice"]); toolConfig != nil {
+			inner["toolConfig"] = toolConfig
+		}
+		slog.Default().Debug("gemini: built tools for inner request",
+			"protocol", "gemini",
+			"stage", "build_inner",
+			"source_protocol", "openai",
+			"tools_count", len(tools),
+			"has_tool_config", inner["toolConfig"] != nil,
+		)
+	} else if openAI["tool_choice"] != nil {
+		slog.Default().Info("gemini: suppressed toolConfig because tools are empty",
+			"protocol", "gemini",
+			"stage", "build_inner",
+			"source_protocol", "openai",
+			"reason", "missing_or_empty_tools",
+			"tool_choice_kind", describeToolChoiceKind(openAI["tool_choice"]),
+			"tools_count", 0,
+		)
 	}
 	return inner, nil
 }
@@ -726,7 +759,7 @@ func convertOpenAIMessagesToGeminiContents(messages []any) ([]any, error) {
 			switch content := message["content"].(type) {
 			case string:
 				var parsed map[string]any
-				if json.Unmarshal([]byte(content), &parsed) == nil && parsed != nil {
+				if unmarshalJSON([]byte(content), &parsed) == nil && parsed != nil {
 					responseData = parsed
 				} else {
 					responseData = map[string]any{"result": content}
@@ -786,7 +819,7 @@ func convertOpenAIMessagesToGeminiContents(messages []any) ([]any, error) {
 						args = map[string]any{}
 					} else {
 						var parsed map[string]any
-						if json.Unmarshal([]byte(argumentsNode), &parsed) != nil || parsed == nil {
+						if unmarshalJSON([]byte(argumentsNode), &parsed) != nil || parsed == nil {
 							return nil, gemErr("Chat tool arguments contain invalid JSON and cannot be converted to Gemini.")
 						}
 						args = parsed
@@ -1036,10 +1069,99 @@ func convertOpenAIToolChoiceToGemini(toolChoice any) map[string]any {
 
 // ---- gcli2api normalize_gemini_request 同款规范化 ----
 
+// hasGeminiTools 判断 Gemini 内层请求中的 tools 是否包含至少一个有效工具声明或内置工具。
+func hasGeminiTools(v any) bool {
+	switch arr := v.(type) {
+	case []any:
+		for _, item := range arr {
+			m, ok := item.(map[string]any)
+			if !ok || len(m) == 0 {
+				continue
+			}
+			if fdRaw, hasFD := m["functionDeclarations"]; hasFD && len(m) == 1 {
+				if fd, ok := fdRaw.([]any); ok && len(fd) > 0 {
+					return true
+				}
+				if fd, ok := fdRaw.([]map[string]any); ok && len(fd) > 0 {
+					return true
+				}
+				continue
+			}
+			return true
+		}
+		return false
+	case []map[string]any:
+		for _, m := range arr {
+			if len(m) == 0 {
+				continue
+			}
+			if fdRaw, hasFD := m["functionDeclarations"]; hasFD && len(m) == 1 {
+				if fd, ok := fdRaw.([]any); ok && len(fd) > 0 {
+					return true
+				}
+				if fd, ok := fdRaw.([]map[string]any); ok && len(fd) > 0 {
+					return true
+				}
+				continue
+			}
+			return true
+		}
+		return false
+	default:
+		return false
+	}
+}
+
+// stripOrphanGeminiToolConfig 当内层请求无有效 tools 时移除空的 tools 与孤儿 toolConfig。
+func stripOrphanGeminiToolConfig(inner map[string]any, stage, model string) bool {
+	if inner == nil || hasGeminiTools(inner["tools"]) {
+		return false
+	}
+	var removed []string
+	if _, hasTools := inner["tools"]; hasTools {
+		delete(inner, "tools")
+		removed = append(removed, "tools")
+	}
+	if _, hasTC := inner["toolConfig"]; hasTC {
+		delete(inner, "toolConfig")
+		removed = append(removed, "toolConfig")
+	}
+	if len(removed) > 0 {
+		slog.Default().Info("gemini: removed orphan toolConfig without tools",
+			"protocol", "gemini",
+			"stage", stage,
+			"model", model,
+			"reason", "missing_or_empty_tools",
+			"removed_fields", removed,
+		)
+		return true
+	}
+	return false
+}
+
+func describeToolChoiceKind(tc any) string {
+	switch v := tc.(type) {
+	case string:
+		low := strings.ToLower(strings.TrimSpace(v))
+		if low != "" {
+			return low
+		}
+	case map[string]any:
+		if t := strings.ToLower(strings.TrimSpace(str(v["type"]))); t != "" {
+			return "object:" + t
+		}
+		if _, hasFn := v["function"]; hasFn {
+			return "object:function"
+		}
+	}
+	return "present"
+}
+
 // NormalizeGeminiInner 规范化：safetySettings BLOCK_NONE、thinkingConfig 归一、
 // 默认输出上限 64000、part 清理、轮次合并严格交替、孤儿 functionResponse 修复。
 func NormalizeGeminiInner(inner map[string]any, model string) error {
 	normalizeGeminiThinking(inner, model)
+	stripOrphanGeminiToolConfig(inner, "normalize_inner", model)
 
 	// safetySettings：全部 BLOCK_NONE，避免 Claude Code 场景被安全策略拦截。
 	liteModel := strings.Contains(strings.ToLower(model), "gemini-2.5-flash-lite")

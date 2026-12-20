@@ -149,7 +149,7 @@ func (p *ResponsesPlugin) handleResponsesWebSocket(w http.ResponseWriter, r *htt
 			_ = writeWSErrorFrame(ctx, conn, http.StatusBadRequest, "请求体缺少 model 字段，请指定要调用的模型名称")
 			continue
 		}
-		if len(normalizedReq) > maxInboundBodyBytes {
+		if len(normalizedReq) > 0 && int64(len(normalizedReq)) > maxInboundBodyBytes {
 			_ = writeWSErrorFrame(ctx, conn, http.StatusRequestEntityTooLarge, "Cumulative WebSocket request transcript exceeds maximum allowed size.")
 			continue
 		}
@@ -214,7 +214,7 @@ func (p *ResponsesPlugin) handleResponsesWebSocket(w http.ResponseWriter, r *htt
 				status = refFault.HTTPStatus()
 				msg = refFault.Error()
 			} else if lastRes != nil {
-				if lastRes.StatusCode > 0 {
+				if lastRes.StatusCode >= 400 {
 					status = lastRes.StatusCode
 				}
 				if lastRes.ErrorMessage != "" {
@@ -287,7 +287,7 @@ func normalizeResponsesWebSocketRequest(raw []byte, lastRequestJSON, lastOutputJ
 		delete(root, "type")
 		delete(root, "previous_response_id")
 		root["stream"] = true
-		for _, k := range []string{"model", "instructions", "tools", "tool_choice"} {
+		for _, k := range []string{"model", "instructions", "tools", "tool_choice", "parallel_tool_calls"} {
 			if _, exists := root[k]; !exists {
 				if lv, lok := lastRoot[k]; lok {
 					root[k] = lv

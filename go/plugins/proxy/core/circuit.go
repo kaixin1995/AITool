@@ -103,13 +103,17 @@ func (s *CircuitStore) IsBlocked(key [16]byte) bool {
 	return false
 }
 
-// Block 失败计数累计；达阈值写熔断窗口（已熔断不重复计数）。
+// Block 失败计数累计；达阈值写熔断窗口（已熔断不重复计数；熔断窗口自然过期后重置旧计数）。
 func (s *CircuitStore) Block(key [16]byte, meta *CircuitRouteMeta) {
 	now := s.currentNow()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if until, ok := s.blocked[key]; ok && now.Before(until) {
-		return // 已熔断
+	if until, ok := s.blocked[key]; ok {
+		if now.Before(until) {
+			return // 已熔断
+		}
+		delete(s.blocked, key)
+		s.failCounts[key] = 0
 	}
 	s.failCounts[key]++
 	if meta != nil {
@@ -242,11 +246,12 @@ func (s *CircuitStore) ClearQuotaRest(token QuotaRestReleaseToken) bool {
 	return true
 }
 
-// Snapshot 面板观测（熔断+冷却全量）。
+// Snapshot 面板观测（熔断+冷却+未达阈值活跃失败计数全量）。
 type SnapshotEntry struct {
 	Key          [16]byte
 	Blocked      bool
 	BlockedUntil time.Time
+	FailureCount int
 	Rests        []RestView
 	Meta         *CircuitRouteMeta
 }
@@ -266,7 +271,13 @@ func (s *CircuitStore) Snapshot() []SnapshotEntry {
 	out := []SnapshotEntry{}
 	for k, until := range s.blocked {
 		if now.Before(until) {
-			out = append(out, SnapshotEntry{Key: k, Blocked: true, BlockedUntil: until, Meta: s.meta[k]})
+			out = append(out, SnapshotEntry{
+				Key:          k,
+				Blocked:      true,
+				BlockedUntil: until,
+				FailureCount: s.failCounts[k],
+				Meta:         s.meta[k],
+			})
 			seen[k] = true
 		}
 	}
@@ -274,7 +285,7 @@ func (s *CircuitStore) Snapshot() []SnapshotEntry {
 		if seen[k] {
 			continue
 		}
-		e := SnapshotEntry{Key: k, Meta: s.meta[k]}
+		e := SnapshotEntry{Key: k, FailureCount: s.failCounts[k], Meta: s.meta[k]}
 		for owner, re := range rests {
 			if now.Before(re.until) {
 				e.Rests = append(e.Rests, RestView{Kind: owner.kind, SiteID: owner.siteID, Until: re.until, Reason: re.reason})
@@ -282,7 +293,23 @@ func (s *CircuitStore) Snapshot() []SnapshotEntry {
 		}
 		if len(e.Rests) > 0 {
 			out = append(out, e)
+			seen[k] = true
 		}
+	}
+	for k, cnt := range s.failCounts {
+		if seen[k] || cnt <= 0 {
+			continue
+		}
+		if until, wasBlocked := s.blocked[k]; wasBlocked && !now.Before(until) {
+			continue
+		}
+		out = append(out, SnapshotEntry{
+			Key:          k,
+			Blocked:      false,
+			FailureCount: cnt,
+			Meta:         s.meta[k],
+		})
+		seen[k] = true
 	}
 	return out
 }
