@@ -19,6 +19,7 @@ type TableNameer interface{ TableName() string }
 type typeMeta struct {
 	cols   []string // 按字段顺序的列名
 	pkCols []string // 主键列
+	secret []bool   // dbsecret:"1" 敏感列标记
 	fields []reflect.StructField
 	byCol  map[string]int
 }
@@ -41,6 +42,7 @@ func metaOf(t reflect.Type) *typeMeta {
 		}
 		m.cols = append(m.cols, tag)
 		m.fields = append(m.fields, f)
+		m.secret = append(m.secret, f.Tag.Get("dbsecret") == "1")
 		m.byCol[tag] = len(m.cols) - 1
 		if f.Tag.Get("dbpk") == "1" {
 			m.pkCols = append(m.pkCols, tag)
@@ -69,7 +71,11 @@ func Insert(ctx context.Context, db DBTX, entity any) error {
 		table, joinQuoted(m.cols), strings.Join(placeholders, ","))
 	args := make([]any, len(m.cols))
 	for i, f := range m.fields {
-		args[i] = normalize(rv.Elem().FieldByIndex(f.Index).Interface())
+		val := normalize(rv.Elem().FieldByIndex(f.Index).Interface())
+		if m.secret[i] {
+			val = SealArg(val)
+		}
+		args[i] = val
 	}
 	_, err := db.ExecContext(ctx, q, args...)
 	return err
@@ -83,7 +89,11 @@ func Update(ctx context.Context, db DBTX, entity any, whereSQL string, args ...a
 	uargs := make([]any, 0, len(m.cols)+len(args))
 	for i, f := range m.fields {
 		sets[i] = fmt.Sprintf(`"%s" = ?`, m.cols[i])
-		uargs = append(uargs, normalize(reflect.ValueOf(entity).Elem().FieldByIndex(f.Index).Interface()))
+		val := normalize(reflect.ValueOf(entity).Elem().FieldByIndex(f.Index).Interface())
+		if m.secret[i] {
+			val = SealArg(val)
+		}
+		uargs = append(uargs, val)
 	}
 	uargs = append(uargs, args...)
 	q := fmt.Sprintf(`UPDATE "%s" SET %s WHERE %s`, table, strings.Join(sets, ", "), whereSQL)

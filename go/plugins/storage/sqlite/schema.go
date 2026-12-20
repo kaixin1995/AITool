@@ -462,6 +462,7 @@ var indexDDL = []string{
 	`CREATE INDEX IF NOT EXISTS IX_ProxyUsageLogs_AccessKeyId ON "ProxyUsageLogs"("AccessKeyId")`,
 	`CREATE INDEX IF NOT EXISTS IX_ProxyUsageLogs_AttemptedModel ON "ProxyUsageLogs"("AttemptedModel")`,
 	`CREATE INDEX IF NOT EXISTS IX_ProxyUsageLogs_RequestId ON "ProxyUsageLogs"("RequestId")`,
+	`CREATE INDEX IF NOT EXISTS IX_ProxyUsageLogs_RequestId_Lower ON "ProxyUsageLogs"(LOWER("RequestId"))`,
 	`CREATE INDEX IF NOT EXISTS IX_ProxyUsageLogs_RequestedAt ON "ProxyUsageLogs"("RequestedAt")`,
 	`CREATE INDEX IF NOT EXISTS IX_ProxyUsageLogs_RequestedAt_Status ON "ProxyUsageLogs"("RequestedAt","Status")`,
 	`CREATE INDEX IF NOT EXISTS IX_ProxyUsageLogs_TargetSiteId ON "ProxyUsageLogs"("TargetSiteId")`,

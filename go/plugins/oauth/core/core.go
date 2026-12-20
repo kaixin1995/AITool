@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/kaixin1995/AITool/go/internal/domain"
+	"github.com/kaixin1995/AITool/go/internal/storage"
 )
 
 // CredentialLease 发送边界凭据租约（对齐 ForwardCredentialLease）。
@@ -408,8 +409,8 @@ func (s *InvalidationService) Invalidate(ctx context.Context, sentToken string, 
 		WHERE Id=? COLLATE NOCASE AND LinkedSiteId=? COLLATE NOCASE AND AccessToken IS ? AND RefreshToken IS ? AND LastRefreshAt IS ?%s`,
 		table, liveClause)
 	res, uerr := conn.ExecContext(ctx, command,
-		snapshot.AccountID, snapshot.SiteID, accessTokenArg,
-		strArg(snapshot.RefreshToken), strArg(snapshot.LastRefreshAtKey))
+		snapshot.AccountID, snapshot.SiteID, storage.SealArg(accessTokenArg),
+		storage.SealArg(strArg(snapshot.RefreshToken)), strArg(snapshot.LastRefreshAtKey))
 	if uerr != nil {
 		return uerr
 	}

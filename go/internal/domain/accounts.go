@@ -10,9 +10,9 @@ type CodexAccount struct {
 	Email                   *string  `db:"Email"                 json:"email"`
 	AccountId               *string  `db:"AccountId"             json:"accountId"` // chatgpt_account_id，标识 workspace
 	PlanType                *string  `db:"PlanType"              json:"planType"`  // free/plus/team/pro
-	AccessToken             *string  `db:"AccessToken"           json:"accessToken"`
-	RefreshToken            *string  `db:"RefreshToken"          json:"refreshToken"`
-	IdToken                 *string  `db:"IdToken"               json:"idToken"`
+	AccessToken             *string  `db:"AccessToken"           dbsecret:"1" json:"accessToken"`
+	RefreshToken            *string  `db:"RefreshToken"          dbsecret:"1" json:"refreshToken"`
+	IdToken                 *string  `db:"IdToken"               dbsecret:"1" json:"idToken"`
 	TokenExpiresAt          *DbTime  `db:"TokenExpiresAt"        json:"tokenExpiresAt"`
 	LastRefreshAt           *DbTime  `db:"LastRefreshAt"         json:"lastRefreshAt"`
 	LinkedSiteId            string   `db:"LinkedSiteId"          json:"linkedSiteId"`
@@ -69,8 +69,8 @@ type GoogleAccount struct {
 	ProjectId               *string `db:"ProjectId"               json:"projectId"`
 	SubscriptionTier        *string `db:"SubscriptionTier"        json:"subscriptionTier"`
 	CreditAmount            *int    `db:"CreditAmount"            json:"creditAmount"`
-	AccessToken             *string `db:"AccessToken"             json:"accessToken"`
-	RefreshToken            *string `db:"RefreshToken"            json:"refreshToken"`
+	AccessToken             *string `db:"AccessToken"             dbsecret:"1" json:"accessToken"`
+	RefreshToken            *string `db:"RefreshToken"            dbsecret:"1" json:"refreshToken"`
 	TokenExpiresAt          *DbTime `db:"TokenExpiresAt"          json:"tokenExpiresAt"`
 	LastRefreshAt           *DbTime `db:"LastRefreshAt"           json:"lastRefreshAt"`
 	LinkedSiteId            string  `db:"LinkedSiteId"            json:"linkedSiteId"`
@@ -95,8 +95,8 @@ type KimiAccount struct {
 	Email                   *string `db:"Email"                   json:"email"`
 	UserId                  *string `db:"UserId"                  json:"userId"`
 	DeviceId                *string `db:"DeviceId"                json:"deviceId"`
-	AccessToken             *string `db:"AccessToken"             json:"accessToken"`
-	RefreshToken            *string `db:"RefreshToken"            json:"refreshToken"`
+	AccessToken             *string `db:"AccessToken"             dbsecret:"1" json:"accessToken"`
+	RefreshToken            *string `db:"RefreshToken"            dbsecret:"1" json:"refreshToken"`
 	TokenType               *string `db:"TokenType"               json:"tokenType"`
 	Scope                   *string `db:"Scope"                   json:"scope"`
 	TokenExpiresAt          *DbTime `db:"TokenExpiresAt"          json:"tokenExpiresAt"`
@@ -121,8 +121,8 @@ type XaiAccount struct {
 	DisplayName             string  `db:"DisplayName"             json:"displayName"`
 	Email                   *string `db:"Email"                   json:"email"`
 	ExternalUserId          *string `db:"ExternalUserId"          json:"externalUserId"`
-	AccessToken             *string `db:"AccessToken"             json:"accessToken"`
-	RefreshToken            *string `db:"RefreshToken"            json:"refreshToken"`
+	AccessToken             *string `db:"AccessToken"             dbsecret:"1" json:"accessToken"`
+	RefreshToken            *string `db:"RefreshToken"            dbsecret:"1" json:"refreshToken"`
 	Scope                   *string `db:"Scope"                   json:"scope"`
 	TokenExpiresAt          *DbTime `db:"TokenExpiresAt"          json:"tokenExpiresAt"`
 	LastRefreshAt           *DbTime `db:"LastRefreshAt"           json:"lastRefreshAt"`
@@ -148,12 +148,12 @@ type DeviceOAuthAccount struct {
 	IsDisplayNameCustom     bool    `db:"IsDisplayNameCustom"     json:"isDisplayNameCustom"`
 	Email                   *string `db:"Email"                   json:"email"`
 	ExternalUserId          *string `db:"ExternalUserId"          json:"externalUserId"`
-	AccessToken             *string `db:"AccessToken"             json:"accessToken"`
-	RefreshToken            *string `db:"RefreshToken"            json:"refreshToken"`
+	AccessToken             *string `db:"AccessToken"             dbsecret:"1" json:"accessToken"`
+	RefreshToken            *string `db:"RefreshToken"            dbsecret:"1" json:"refreshToken"`
 	TokenExpiresAt          *DbTime `db:"TokenExpiresAt"          json:"tokenExpiresAt"`
 	LastRefreshAt           *DbTime `db:"LastRefreshAt"           json:"lastRefreshAt"`
 	RequiresReauth          bool    `db:"RequiresReauth"          json:"requiresReauth"`
-	ExtraJson               *string `db:"ExtraJson"               json:"extraJson"`
+	ExtraJson               *string `db:"ExtraJson"               dbsecret:"1" json:"extraJson"`
 	LinkedSiteId            string  `db:"LinkedSiteId"            json:"linkedSiteId"`
 	IsEnabled               bool    `db:"IsEnabled"               json:"isEnabled"`
 	ManuallyDisabled        bool    `db:"ManuallyDisabled"        json:"manuallyDisabled"`

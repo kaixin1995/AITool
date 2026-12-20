@@ -57,11 +57,29 @@ func newGatewayWiring(
 	forwarder *coreproxy.Forwarder,
 	logger *slog.Logger,
 ) (*gatewayWiring, error) {
+	return newGatewayWiringWithVault(ctx, dbFilePath, headerCatalogPath, wwwrootDir, backend, metaCache, circuits, forwarder, nil, logger)
+}
+
+func newGatewayWiringWithVault(
+	ctx context.Context,
+	dbFilePath string,
+	headerCatalogPath string,
+	wwwrootDir string,
+	backend *sqlite.Backend,
+	metaCache *metadata.Cache,
+	circuits *coreproxy.CircuitStore,
+	forwarder *coreproxy.Forwarder,
+	vault *crypto.Vault,
+	logger *slog.Logger,
+) (*gatewayWiring, error) {
 	dbDir := filepath.Dir(dbFilePath)
-	vaultPath := filepath.Join(dbDir, ".aitool-master.key")
-	vault, err := crypto.OpenVault(vaultPath)
-	if err != nil {
-		return nil, err
+	if vault == nil {
+		vaultPath := crypto.ResolveMasterKeyPath("", dbFilePath)
+		var err error
+		vault, err = crypto.OpenVault(vaultPath)
+		if err != nil {
+			return nil, err
+		}
 	}
 	secrets := egress.NewSecretService(&proxywiring.VaultAdapter{Vault: vault})
 	egStore := &egress.PolicyStore{

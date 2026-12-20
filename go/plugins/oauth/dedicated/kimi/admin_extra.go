@@ -18,6 +18,7 @@ import (
 	"github.com/kaixin1995/AITool/go/internal/domain"
 	"github.com/kaixin1995/AITool/go/internal/mvcbind"
 	"github.com/kaixin1995/AITool/go/internal/netpolicy"
+	"github.com/kaixin1995/AITool/go/internal/storage"
 )
 
 const (
@@ -540,7 +541,7 @@ func (a *AdminAPI) importCredential(w http.ResponseWriter, r *http.Request) {
 
 func (a *AdminAPI) findMatchingKimiAccount(ctx context.Context, rt, email, deviceID *string, at string) *domain.KimiAccount {
 	rows, err := a.d.Reader.QueryContext(ctx, accountColumnsSQL+` WHERE IsDeleted=0 AND ((?<>'' AND RefreshToken=?) OR (?<>'' AND Email=?) OR (?<>'' AND DeviceId=?) OR (?<>'' AND AccessToken=?)) LIMIT 1`,
-		deref(rt), deref(rt), deref(email), deref(email), deref(deviceID), deref(deviceID), at, at)
+		deref(rt), storage.SealText(deref(rt)), deref(email), deref(email), deref(deviceID), deref(deviceID), at, storage.SealText(at))
 	if err != nil {
 		return nil
 	}

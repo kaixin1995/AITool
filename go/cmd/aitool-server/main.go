@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/kaixin1995/AITool/go/internal/bridge/wasm"
@@ -26,6 +27,7 @@ import (
 	"github.com/kaixin1995/AITool/go/internal/metadata"
 	"github.com/kaixin1995/AITool/go/internal/metrics"
 	"github.com/kaixin1995/AITool/go/internal/pricing"
+	"github.com/kaixin1995/AITool/go/internal/storage"
 	"github.com/kaixin1995/AITool/go/internal/tlsconfig"
 	"github.com/kaixin1995/AITool/go/internal/vendorcatalog"
 	"github.com/kaixin1995/AITool/go/internal/web"
@@ -40,6 +42,7 @@ func main() {
 	wwwroot := flag.String("wwwroot", "wwwroot", "前端静态资源目录")
 	port := flag.Int("port", 0, "覆盖监听端口（优先于配置/环境变量）")
 	dbPath := flag.String("db", "aitool.db", "SQLite 数据库路径")
+	masterKeyPath := flag.String("master-key", "", "主密钥文件路径（默认按 AI_TOOL_MASTER_KEY_FILE -> $CREDENTIALS_DIRECTORY/master.key -> 数据库同目录 .aitool-master.key 解析）")
 	pprofAddr := flag.String("pprof", os.Getenv("AI_TOOL_PPROF_ADDR"), "可选 pprof 监听地址（默认关闭，例 127.0.0.1:6060）")
 	showVersion := flag.Bool("version", false, "打印版本后退出")
 	flag.Parse()
@@ -133,13 +136,26 @@ func main() {
 		logger.Warn("宿主: 未找到 wwwroot/index.html，仅提供 API", "wwwroot", srv.WWWRoot)
 	}
 
-	backend, err := sqlite.Open(resolvedDB, logger)
+	resolvedMasterKey := crypto.ResolveMasterKeyPath(*masterKeyPath, resolvedDB)
+	vault, err := crypto.OpenVault(resolvedMasterKey)
+	if err != nil {
+		logger.Error("宿主: 加载主密钥失败", "error", err)
+		os.Exit(1)
+	}
+	storage.SetSecretCodec(vault)
+	logger.Info("宿主: 已加载主密钥", "source", masterKeySourceLabel(resolvedMasterKey, resolvedDB))
+
+	backend, err := sqlite.OpenWithVault(resolvedDB, vault, logger)
 	if err != nil {
 		logger.Error("宿主: 打开数据库失败", "error", err, "path", *dbPath)
 		os.Exit(1)
 	}
 	if err := backend.InitializeDatabase(context.Background()); err != nil {
 		logger.Error("宿主: 数据库初始化失败", "error", err)
+		os.Exit(1)
+	}
+	if _, _, err := backend.SealPlaintextSecrets(context.Background(), vault, false); err != nil {
+		logger.Error("宿主: 数据库敏感字段加密加固失败", "error", err)
 		os.Exit(1)
 	}
 	if err := k.AttachStateStore(context.Background(), kernel.NewSQLitePluginStateStore(backend.Writer(), backend.Reader())); err != nil {
@@ -182,10 +198,10 @@ func main() {
 	telemetry := coreproxy.NewUsageLogWriter(backend.Writer(), logger)
 	defer telemetry.Close()
 
-	afterActivate, err := setupFullOrMinimalStackWithTLS(
+	afterActivate, err := setupFullOrMinimalStackWithVault(
 		context.Background(), k, resolvedDB, resolvePath(*wwwroot),
 		backend, metaCache, pricingSvc, vendorSvc,
-		localAuth, authPlugin.Limiter, tlsMgr, circuits, limiter, forwarder, telemetry,
+		localAuth, authPlugin.Limiter, tlsMgr, vault, circuits, limiter, forwarder, telemetry,
 		resolvePath(cfg.Logging.Dir), resolvePath("plugins"), resolvePath("sql-migrations"),
 		logger,
 	)
@@ -239,3 +255,16 @@ func resolveAuthPath(resolvedDB, fallbackAuthPath string) string {
 }
 
 func timeNowMillis() int64 { return time.Now().UnixMilli() }
+
+func masterKeySourceLabel(resolvedKeyPath, resolvedDB string) string {
+	if credDir := strings.TrimSpace(os.Getenv("CREDENTIALS_DIRECTORY")); credDir != "" {
+		if strings.HasPrefix(filepath.Clean(resolvedKeyPath), filepath.Clean(credDir)) {
+			return "systemd-credential"
+		}
+	}
+	defaultPath := filepath.Clean(filepath.Join(filepath.Dir(resolvedDB), ".aitool-master.key"))
+	if filepath.Clean(resolvedKeyPath) == defaultPath {
+		return "db-dir"
+	}
+	return "external-path"
+}

@@ -273,7 +273,7 @@ func persistAndReconcileRotation(ctx context.Context, writer *sql.DB, cache Cach
 	nowStr := domain.FormatDbTime(nowUTC)
 	res, err := writer.ExecContext(ctx,
 		`UPDATE DeviceOAuthAccounts SET AccessToken=?, RefreshToken=?, TokenExpiresAt=?, LastRefreshAt=?, RequiresReauth=0, UpdatedAt=? WHERE Id=? AND IsDeleted=0`,
-		tokens.AccessToken, rt, expArg, nowStr, nowStr, acc.Id,
+		storage.SealText(tokens.AccessToken), storage.SealArg(rt), expArg, nowStr, nowStr, acc.Id,
 	)
 	if cache != nil {
 		cache.InvalidateRouteTargets()
@@ -338,7 +338,7 @@ func reconcileSiteCredential(ctx context.Context, writer *sql.DB, cache CacheInv
 			return errors.New("Device OAuth site ownership changed.")
 		}
 		if site.ApiKey != *acc.AccessToken {
-			if _, err := tx.ExecContext(ctx, `UPDATE Sites SET ApiKey=? WHERE Id=? COLLATE NOCASE`, *acc.AccessToken, siteID); err != nil {
+			if _, err := tx.ExecContext(ctx, `UPDATE Sites SET ApiKey=? WHERE Id=? COLLATE NOCASE`, storage.SealText(*acc.AccessToken), siteID); err != nil {
 				return err
 			}
 			changed = true
@@ -539,7 +539,7 @@ func (b *BackgroundRefresher) SyncManagedSiteHeaders(ctx context.Context) error 
 		}
 		if headersChanged {
 			nb, _ := json.Marshal(headers)
-			if _, err := b.Writer.ExecContext(ctx, `UPDATE Sites SET ExtraHeadersJson=? WHERE Id=?`, string(nb), site.Id); err != nil {
+			if _, err := b.Writer.ExecContext(ctx, `UPDATE Sites SET ExtraHeadersJson=? WHERE Id=?`, storage.SealText(string(nb)), site.Id); err != nil {
 				b.Logger.Warn("Device OAuth managed site header sync failed", "accountId", acc.Id, "error", err)
 			} else {
 				changed = true

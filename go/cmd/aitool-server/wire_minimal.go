@@ -55,9 +55,33 @@ func setupFullOrMinimalStackWithTLS(
 	metaCache *metadata.Cache,
 	pricingSvc *pricing.Service,
 	vendorSvc *vendorcatalog.Service,
+	localAuth *crypto.LocalAuthSettings,
+	loginLimiter *crypto.LoginRateLimitService,
+	tlsMgr *tlsconfig.Manager,
+	circuits *coreproxy.CircuitStore,
+	limiter *coreproxy.ConcurrencyLimiter,
+	forwarder *coreproxy.Forwarder,
+	telemetry *coreproxy.UsageLogWriter,
+	logsDir, pluginsDir, sqlDir string,
+	logger *slog.Logger,
+) (func(context.Context), error) {
+	return setupFullOrMinimalStackWithVault(ctx, k, dbFilePath, wwwrootDir, backend, metaCache, pricingSvc, vendorSvc,
+		localAuth, loginLimiter, tlsMgr, nil, circuits, limiter, forwarder, telemetry, logsDir, pluginsDir, sqlDir, logger)
+}
+
+func setupFullOrMinimalStackWithVault(
+	ctx context.Context,
+	k *kernel.Kernel,
+	dbFilePath string,
+	wwwrootDir string,
+	backend *sqlite.Backend,
+	metaCache *metadata.Cache,
+	pricingSvc *pricing.Service,
+	vendorSvc *vendorcatalog.Service,
 	_ *crypto.LocalAuthSettings,
 	_ *crypto.LoginRateLimitService,
 	tlsMgr *tlsconfig.Manager,
+	vault *crypto.Vault,
 	circuits *coreproxy.CircuitStore,
 	limiter *coreproxy.ConcurrencyLimiter,
 	forwarder *coreproxy.Forwarder,
@@ -65,7 +89,7 @@ func setupFullOrMinimalStackWithTLS(
 	_, _, _ string,
 	logger *slog.Logger,
 ) (func(context.Context), error) {
-	gw, err := newGatewayWiring(ctx, dbFilePath, filepath.Join(filepath.Dir(dbFilePath), "client-header-profiles.json"), wwwrootDir, backend, metaCache, circuits, forwarder, logger)
+	gw, err := newGatewayWiringWithVault(ctx, dbFilePath, filepath.Join(filepath.Dir(dbFilePath), "client-header-profiles.json"), wwwrootDir, backend, metaCache, circuits, forwarder, vault, logger)
 	if err != nil {
 		return nil, err
 	}

@@ -16,6 +16,7 @@ import (
 
 	"github.com/kaixin1995/AITool/go/internal/domain"
 	"github.com/kaixin1995/AITool/go/internal/netpolicy"
+	"github.com/kaixin1995/AITool/go/internal/storage"
 	oauthcore "github.com/kaixin1995/AITool/go/plugins/oauth/core"
 )
 
@@ -164,13 +165,13 @@ func (r *CredentialRefresher) refreshInternal(ctx context.Context, account *doma
 		refresh = deref(account.RefreshToken)
 	}
 	if _, err := r.Writer.ExecContext(ctx, `UPDATE KimiAccounts SET AccessToken=?, RefreshToken=?, TokenExpiresAt=?, LastRefreshAt=?, UpdatedAt=? WHERE Id=? COLLATE NOCASE`,
-		access, refresh, timeArg(dbTimePtrOrNil(tokens.ExpiresAt)), domain.FormatDbTime(now), domain.FormatDbTime(now), account.Id); err != nil {
+		storage.SealText(access), storage.SealText(refresh), timeArg(dbTimePtrOrNil(tokens.ExpiresAt)), domain.FormatDbTime(now), domain.FormatDbTime(now), account.Id); err != nil {
 		return "", err
 	}
 	// 站点同步（条件写：Access/Refresh 与读取时一致才生效，防覆盖并发轮换）。
 	site, err := loadSiteT(ctx, r.Reader, account.LinkedSiteId)
 	if site != nil && err == nil && access != "" {
-		if _, err := r.Writer.ExecContext(ctx, `UPDATE Sites SET ApiKey=? WHERE Id=? COLLATE NOCASE`, access, site.Id); err != nil {
+		if _, err := r.Writer.ExecContext(ctx, `UPDATE Sites SET ApiKey=? WHERE Id=? COLLATE NOCASE`, storage.SealText(access), site.Id); err != nil {
 			return "", err
 		}
 	} else if err != nil {
@@ -709,7 +710,7 @@ func (t *TokenRefresher) refreshOne(ctx context.Context, account *domain.KimiAcc
 			refresh = deref(current.RefreshToken)
 		}
 		if _, err := t.Writer.ExecContext(ctx, `UPDATE KimiAccounts SET AccessToken=?, RefreshToken=?, TokenExpiresAt=?, LastRefreshAt=?, UpdatedAt=? WHERE Id=?`,
-			access, refresh, timeArg(dbTimePtrOrNil(tokens.ExpiresAt)), domain.FormatDbTime(now), domain.FormatDbTime(now), current.Id); err != nil {
+			storage.SealText(access), storage.SealText(refresh), timeArg(dbTimePtrOrNil(tokens.ExpiresAt)), domain.FormatDbTime(now), domain.FormatDbTime(now), current.Id); err != nil {
 			return false, err
 		}
 		t.mu.Lock()

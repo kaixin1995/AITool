@@ -25,6 +25,7 @@ import (
 	"github.com/kaixin1995/AITool/go/internal/domain"
 	"github.com/kaixin1995/AITool/go/internal/mvcbind"
 	"github.com/kaixin1995/AITool/go/internal/netpolicy"
+	"github.com/kaixin1995/AITool/go/internal/storage"
 	oauthcore "github.com/kaixin1995/AITool/go/plugins/oauth/core"
 )
 
@@ -581,13 +582,13 @@ func (a *AdminAPI) refreshToken(w http.ResponseWriter, r *http.Request) {
 	account.UpdatedAt = lr
 
 	if _, err := a.d.Writer.ExecContext(r.Context(), `UPDATE XaiAccounts SET AccessToken=?, RefreshToken=?, Scope=?, TokenExpiresAt=?, LastRefreshAt=?, RequiresReauth=0, UpdatedAt=? WHERE Id=? COLLATE NOCASE`,
-		textArg(account.AccessToken), textArg(account.RefreshToken), textArg(account.Scope), timeArg(account.TokenExpiresAt),
+		storage.SealArg(textArg(account.AccessToken)), storage.SealArg(textArg(account.RefreshToken)), textArg(account.Scope), timeArg(account.TokenExpiresAt),
 		domain.FormatDbTime(now), domain.FormatDbTime(now), account.Id); err != nil {
 		writeMsg(w, http.StatusBadRequest, "刷新 Token 失败："+err.Error())
 		return
 	}
 	if account.LinkedSiteId != emptyGUID && strings.TrimSpace(tokens.AccessToken) != "" {
-		_, _ = a.d.Writer.ExecContext(r.Context(), `UPDATE Sites SET ApiKey=? WHERE Id=? COLLATE NOCASE`, tokens.AccessToken, account.LinkedSiteId)
+		_, _ = a.d.Writer.ExecContext(r.Context(), `UPDATE Sites SET ApiKey=? WHERE Id=? COLLATE NOCASE`, storage.SealText(tokens.AccessToken), account.LinkedSiteId)
 	}
 	a.invalidate()
 	mvcbind.WriteJSON(w, http.StatusOK, "application/json; charset=utf-8", a.toSummary(account))
@@ -1031,7 +1032,7 @@ func (a *AdminAPI) importCredential(w http.ResponseWriter, r *http.Request) {
 
 func (a *AdminAPI) findMatchingAccount(ctx context.Context, rt, email *string, at string) *domain.XaiAccount {
 	rows, err := a.d.Reader.QueryContext(ctx, accountColumnsSQL+` WHERE IsDeleted=0 AND ((?<>'' AND RefreshToken=?) OR (?<>'' AND Email=?) OR (?<>'' AND AccessToken=?)) LIMIT 1`,
-		deref(rt), deref(rt), deref(email), deref(email), at, at)
+		deref(rt), storage.SealText(deref(rt)), deref(email), deref(email), at, storage.SealText(at))
 	if err != nil {
 		return nil
 	}

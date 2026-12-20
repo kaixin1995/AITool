@@ -28,6 +28,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/kaixin1995/AITool/go/internal/domain"
+	"github.com/kaixin1995/AITool/go/internal/storage"
 	"github.com/kaixin1995/AITool/go/internal/mvcbind"
 	"github.com/kaixin1995/AITool/go/internal/netpolicy"
 	oauthcore "github.com/kaixin1995/AITool/go/plugins/oauth/core"
@@ -784,7 +785,7 @@ func withRefreshFallback(tokens *TokenSet, fallback string) *TokenSet {
 
 func refreshTokenConflicts(ctx context.Context, q dbQuerier, excludeID, refreshToken, importedRefreshToken string) (bool, error) {
 	rows, err := q.QueryContext(ctx, `SELECT 1 FROM GoogleAccounts WHERE Id<>? COLLATE NOCASE AND (RefreshToken=? OR RefreshToken=?) LIMIT 1`,
-		excludeID, refreshToken, importedRefreshToken)
+		excludeID, storage.SealText(refreshToken), storage.SealText(importedRefreshToken))
 	if err != nil {
 		return false, err
 	}
@@ -1273,7 +1274,7 @@ func (a *AdminAPI) disableForModelForbidden(w http.ResponseWriter, ctx context.C
 	}()
 	res, err := tx.ExecContext(ctx, `UPDATE GoogleAccounts SET IsEnabled=0, DisabledByUpstream=1
 		WHERE Id=? COLLATE NOCASE AND LinkedSiteId=? COLLATE NOCASE AND AccessToken=? AND RefreshToken IS ? AND LastRefreshAt IS ?`,
-		snapshot.AccountID, snapshot.SiteID, snapshot.AccessToken, textArg(snapshot.RefreshToken),
+		snapshot.AccountID, snapshot.SiteID, storage.SealText(snapshot.AccessToken), storage.SealArg(textArg(snapshot.RefreshToken)),
 		refreshText(snapshot.LastRefreshAt))
 	if err != nil {
 		a.internalError(w, err)

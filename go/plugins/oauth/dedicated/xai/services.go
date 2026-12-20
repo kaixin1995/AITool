@@ -21,6 +21,7 @@ import (
 	"github.com/kaixin1995/AITool/go/internal/domain"
 	"github.com/kaixin1995/AITool/go/internal/netpolicy"
 	"github.com/kaixin1995/AITool/go/internal/routegraph"
+	"github.com/kaixin1995/AITool/go/internal/storage"
 	oauthcore "github.com/kaixin1995/AITool/go/plugins/oauth/core"
 )
 
@@ -200,14 +201,14 @@ func (p *Provisioner) provisionCore(ctx context.Context, input ProvisionInput, o
 		site.IsEnabled = account.IsEnabled
 		if _, err := tx.ExecContext(ctx, `UPDATE XaiAccounts SET AccessToken=?, RefreshToken=?, Scope=?, TokenExpiresAt=?, LastRefreshAt=?,
 			RequiresReauth=?, DisabledByFeatureToggle=?, Email=?, ExternalUserId=?, DisplayName=?, IsEnabled=?, ManuallyDisabled=?, IsDeleted=?, UpdatedAt=? WHERE Id=?`,
-			textArg(account.AccessToken), textArg(account.RefreshToken), textArg(account.Scope), timeArg(account.TokenExpiresAt),
+			storage.SealArg(textArg(account.AccessToken)), storage.SealArg(textArg(account.RefreshToken)), textArg(account.Scope), timeArg(account.TokenExpiresAt),
 			timeArg(account.LastRefreshAt), boolToInt(account.RequiresReauth), boolToInt(account.DisabledByFeatureToggle),
 			textArg(account.Email), textArg(account.ExternalUserId), account.DisplayName, boolToInt(account.IsEnabled),
 			boolToInt(account.ManuallyDisabled), boolToInt(account.IsDeleted), domain.FormatDbTime(now), account.Id); err != nil {
 			return nil, err
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE Sites SET ApiKey=?, Name=?, IsEnabled=? WHERE Id=?`,
-			site.ApiKey, site.Name, boolToInt(site.IsEnabled), site.Id); err != nil {
+			storage.SealText(site.ApiKey), site.Name, boolToInt(site.IsEnabled), site.Id); err != nil {
 			return nil, err
 		}
 	} else {
@@ -228,7 +229,7 @@ func (p *Provisioner) provisionCore(ctx context.Context, input ProvisionInput, o
 		if _, err := tx.ExecContext(ctx, `INSERT INTO Sites (Id, Name, BaseUrl, EndpointPathMode, ApiKey, ProtocolType, SupportsOpenAi,
 			SupportsAnthropic, SupportsResponses, IsEnabled, ClientEmulation, CreatedAt, ManagedSource)
 			VALUES (?, ?, ?, 'versioned-base', ?, 'OpenAI', 1, 0, 1, 1, 'None', ?, ?)`,
-			site.Id, site.Name, site.BaseUrl, site.ApiKey, domain.FormatDbTime(now), ManagedSource); err != nil {
+			site.Id, site.Name, site.BaseUrl, storage.SealText(site.ApiKey), domain.FormatDbTime(now), ManagedSource); err != nil {
 			return nil, err
 		}
 		account = &domain.XaiAccount{
@@ -242,8 +243,8 @@ func (p *Provisioner) provisionCore(ctx context.Context, input ProvisionInput, o
 		if _, err := tx.ExecContext(ctx, `INSERT INTO XaiAccounts (Id, DisplayName, Email, ExternalUserId, AccessToken, RefreshToken, Scope,
 			TokenExpiresAt, LastRefreshAt, RequiresReauth, LinkedSiteId, IsEnabled, ManuallyDisabled, DisabledByFeatureToggle, IsDeleted, CreatedAt, UpdatedAt)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 1, 0, 0, 0, ?, ?)`,
-			account.Id, account.DisplayName, textArg(account.Email), textArg(account.ExternalUserId), account.AccessToken,
-			textArg(account.RefreshToken), textArg(account.Scope), timeArg(account.TokenExpiresAt), timeArg(account.LastRefreshAt),
+			account.Id, account.DisplayName, textArg(account.Email), textArg(account.ExternalUserId), storage.SealArg(account.AccessToken),
+			storage.SealArg(textArg(account.RefreshToken)), textArg(account.Scope), timeArg(account.TokenExpiresAt), timeArg(account.LastRefreshAt),
 			site.Id, domain.FormatDbTime(now), domain.FormatDbTime(now)); err != nil {
 			return nil, err
 		}
@@ -345,12 +346,12 @@ func (p *Provisioner) Update(ctx context.Context, accountID, displayName string,
 	if !isBlankPtr(refreshToken) {
 		account.RefreshToken = strPtr(strings.TrimSpace(*refreshToken))
 		if _, err := p.Writer.ExecContext(ctx, `UPDATE XaiAccounts SET DisplayName=?, RefreshToken=?, UpdatedAt=? WHERE Id=?`,
-			account.DisplayName, account.RefreshToken, domain.FormatDbTime(now), account.Id); err != nil {
+			account.DisplayName, storage.SealArg(account.RefreshToken), domain.FormatDbTime(now), account.Id); err != nil {
 			return nil, err
 		}
 		// Only clear a refresh-refusal marker, not a forwarding 401 that disabled the account.
 		if _, err := p.Writer.ExecContext(ctx, `UPDATE XaiAccounts SET RequiresReauth=0
-			WHERE Id=? AND IsEnabled=1 AND RefreshToken=?`, account.Id, account.RefreshToken); err != nil {
+			WHERE Id=? AND IsEnabled=1 AND RefreshToken=?`, account.Id, storage.SealArg(account.RefreshToken)); err != nil {
 			return nil, err
 		}
 	} else {
@@ -729,12 +730,12 @@ func (r *CredentialRefresher) RefreshForAccount(ctx context.Context, accountID, 
 		refresh = deref(account.RefreshToken)
 	}
 	if _, err := r.Writer.ExecContext(ctx, `UPDATE XaiAccounts SET AccessToken=?, RefreshToken=?, Scope=?, TokenExpiresAt=?, LastRefreshAt=?, UpdatedAt=? WHERE Id=?`,
-		access, refresh, textArg(tokens.Scope), timeArg(dbTimePtrOrNil(tokens.ExpiresAt)),
+		storage.SealText(access), storage.SealText(refresh), textArg(tokens.Scope), timeArg(dbTimePtrOrNil(tokens.ExpiresAt)),
 		domain.FormatDbTime(now), domain.FormatDbTime(now), account.Id); err != nil {
 		return "", err
 	}
 	if site, err := loadSiteT(ctx, r.Reader, account.LinkedSiteId); err == nil && site != nil && tokens.AccessToken != "" {
-		if _, err := r.Writer.ExecContext(ctx, `UPDATE Sites SET ApiKey=? WHERE Id=?`, tokens.AccessToken, site.Id); err != nil {
+		if _, err := r.Writer.ExecContext(ctx, `UPDATE Sites SET ApiKey=? WHERE Id=?`, storage.SealText(tokens.AccessToken), site.Id); err != nil {
 			return "", err
 		}
 	}
@@ -1209,7 +1210,7 @@ func (s *QuotaService) invalidateCredential(ctx context.Context, account *domain
 	}()
 	res, err := tx.ExecContext(ctx, `UPDATE XaiAccounts SET RequiresReauth=1, IsEnabled=0
 		WHERE Id=? COLLATE NOCASE AND IsDeleted=0 AND AccessToken IS ? AND RefreshToken IS ? AND LastRefreshAt IS ?`,
-		account.Id, textArg(account.AccessToken), textArg(account.RefreshToken), timeArg(account.LastRefreshAt))
+		account.Id, storage.SealArg(textArg(account.AccessToken)), storage.SealArg(textArg(account.RefreshToken)), timeArg(account.LastRefreshAt))
 	if err != nil {
 		s.warn("Invalidate xai credential failed", "error", err)
 		return false
@@ -1394,7 +1395,7 @@ func (t *TokenRefresher) refreshOne(ctx context.Context, account *domain.XaiAcco
 			refresh = deref(current.RefreshToken)
 		}
 		if _, err := t.Writer.ExecContext(ctx, `UPDATE XaiAccounts SET AccessToken=?, RefreshToken=?, Scope=?, TokenExpiresAt=?, LastRefreshAt=?, UpdatedAt=? WHERE Id=?`,
-			access, refresh, textArg(tokens.Scope), timeArg(dbTimePtrOrNil(tokens.ExpiresAt)),
+			storage.SealText(access), storage.SealText(refresh), textArg(tokens.Scope), timeArg(dbTimePtrOrNil(tokens.ExpiresAt)),
 			domain.FormatDbTime(now), domain.FormatDbTime(now), current.Id); err != nil {
 			return false, err
 		}

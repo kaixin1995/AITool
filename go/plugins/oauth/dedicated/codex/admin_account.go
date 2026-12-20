@@ -16,6 +16,7 @@ import (
 	"github.com/kaixin1995/AITool/go/internal/decimal"
 	"github.com/kaixin1995/AITool/go/internal/domain"
 	"github.com/kaixin1995/AITool/go/internal/mvcbind"
+	"github.com/kaixin1995/AITool/go/internal/storage"
 	oauthcore "github.com/kaixin1995/AITool/go/plugins/oauth/core"
 )
 
@@ -257,7 +258,7 @@ func (a *AdminAPI) manualRefresh(ctx context.Context, accountID string, newRefre
 	}
 	if newRefreshToken != nil {
 		acct.RefreshToken = strPtr(*newRefreshToken)
-		if _, err := a.d.Writer.ExecContext(ctx, `UPDATE CodexAccounts SET RefreshToken=? WHERE Id=? COLLATE NOCASE`, *newRefreshToken, accountID); err != nil {
+		if _, err := a.d.Writer.ExecContext(ctx, `UPDATE CodexAccounts SET RefreshToken=? WHERE Id=? COLLATE NOCASE`, storage.SealText(*newRefreshToken), accountID); err != nil {
 			return manualRefreshOutcome{}, err
 		}
 	}

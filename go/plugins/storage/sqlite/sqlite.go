@@ -13,6 +13,7 @@ import (
 	_ "modernc.org/sqlite" // 纯 Go SQLite 驱动（零 CGO）
 
 	"github.com/kaixin1995/AITool/go/internal/domain"
+	"github.com/kaixin1995/AITool/go/internal/secretcodec"
 	"github.com/kaixin1995/AITool/go/pkg/pluginsdk"
 )
 
@@ -26,23 +27,39 @@ type Backend struct {
 	logger *slog.Logger
 }
 
-// dsn 组装 PRAGMA 连接参数（按连接指定页缓存大小 KB）。
+// dsn 组装 PRAGMA 连接参数（按连接指定页缓存大小 KB），开启 secure_delete 以自动清零被覆盖/删除的页单元。
 func dsn(path string, cacheKB int) string {
-	return fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(5000)&_pragma=cache_size(-%d)&_pragma=foreign_keys(0)", path, cacheKB)
+	return fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(5000)&_pragma=cache_size(-%d)&_pragma=foreign_keys(0)&_pragma=secure_delete(ON)", path, cacheKB)
 }
 
-// Open 打开读写双连接（不建表；建表见 InitializeDatabase）。
+// Open 打开读写双连接（不启用数据库字段加解密；供测试与无需加密的场景使用）。
 func Open(path string, logger *slog.Logger) (*Backend, error) {
+	return OpenWithVault(path, nil, logger)
+}
+
+// OpenWithVault 打开读写双连接；若传入非 nil codec，则在 SQLite 驱动层透明解密带前缀的敏感列。
+func OpenWithVault(path string, codec secretcodec.SecretCodec, logger *slog.Logger) (*Backend, error) {
 	b := &Backend{path: path, logger: logger}
 	var err error
-	if b.writer, err = sql.Open("sqlite", dsn(path, 2048)); err != nil {
+	openConn := func(cacheKB int) (*sql.DB, error) {
+		dsnStr := dsn(path, cacheKB)
+		if codec != nil {
+			c, cerr := newUnsealingConnector(dsnStr, codec)
+			if cerr != nil {
+				return nil, cerr
+			}
+			return sql.OpenDB(c), nil
+		}
+		return sql.Open("sqlite", dsnStr)
+	}
+	if b.writer, err = openConn(2048); err != nil {
 		return nil, fmt.Errorf("sqlite: 打开写连接失败: %w", err)
 	}
 	b.writer.SetMaxOpenConns(1) // 写串行：彻底规避 SQLITE_BUSY
 	b.writer.SetMaxIdleConns(1)
 	b.writer.SetConnMaxIdleTime(2 * 60 * 1e9) // 空闲 2 分钟释放写连接页缓存
 
-	if b.reader, err = sql.Open("sqlite", dsn(path, 1024)); err != nil {
+	if b.reader, err = openConn(1024); err != nil {
 		_ = b.writer.Close()
 		return nil, fmt.Errorf("sqlite: 打开读连接失败: %w", err)
 	}

@@ -16,6 +16,7 @@ import (
 
 	"github.com/kaixin1995/AITool/go/internal/domain"
 	"github.com/kaixin1995/AITool/go/internal/netpolicy"
+	"github.com/kaixin1995/AITool/go/internal/storage"
 	oauthcore "github.com/kaixin1995/AITool/go/plugins/oauth/core"
 )
 
@@ -85,7 +86,7 @@ func saveAccountCredentials(ctx context.Context, writer *sql.DB, accountID strin
 	}()
 	res, err := conn.ExecContext(ctx,
 		"UPDATE CodexAccounts SET AccessToken=?, RefreshToken=?, IdToken=?, TokenExpiresAt=?, LastRefreshAt=? WHERE Id=? COLLATE NOCASE",
-		dbArg(account.AccessToken), dbArg(account.RefreshToken), dbArg(account.IdToken),
+		storage.SealArg(dbArg(account.AccessToken)), storage.SealArg(dbArg(account.RefreshToken)), storage.SealArg(dbArg(account.IdToken)),
 		dbTimeArg(account.TokenExpiresAt), dbTimeArg(account.LastRefreshAt), accountID)
 	if err != nil {
 		return err
@@ -126,7 +127,7 @@ func syncLinkedSite(ctx context.Context, writer *sql.DB, accountID string, accou
 	if account.AccessToken != nil {
 		siteKey = *account.AccessToken
 	}
-	res, err := conn.ExecContext(ctx, "UPDATE Sites SET ApiKey=? WHERE Id=? COLLATE NOCASE", siteKey, account.LinkedSiteId)
+	res, err := conn.ExecContext(ctx, "UPDATE Sites SET ApiKey=? WHERE Id=? COLLATE NOCASE", storage.SealText(siteKey), account.LinkedSiteId)
 	if err != nil {
 		return err
 	}
@@ -177,7 +178,7 @@ func recoverAccountState(ctx context.Context, conn *sql.Conn, accountID string, 
 	featureOffInt := boolToInt(featureOff)
 	res, err := conn.ExecContext(ctx, `UPDATE CodexAccounts SET RequiresReauth=0, IsEnabled=?, DisabledByFeatureToggle=?
 		WHERE Id=? COLLATE NOCASE AND RequiresReauth=1 AND AccessToken IS ? AND RefreshToken IS ? AND LastRefreshAt IS ?`,
-		enabledInt, featureOffInt, accountID, dbArg(account.AccessToken), dbArg(account.RefreshToken), dbTimeArg(account.LastRefreshAt))
+		enabledInt, featureOffInt, accountID, storage.SealArg(dbArg(account.AccessToken)), storage.SealArg(dbArg(account.RefreshToken)), dbTimeArg(account.LastRefreshAt))
 	if err != nil {
 		return err
 	}

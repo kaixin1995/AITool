@@ -9,7 +9,7 @@ type ModelLibraryItem struct {
 	OverrideReasoningEffort string  `db:"OverrideReasoningEffort" json:"overrideReasoningEffort"`
 	CompatibilityProfileId  *string `db:"CompatibilityProfileId"  json:"compatibilityProfileId"`
 	ClientEmulation         string  `db:"ClientEmulation"         json:"clientEmulation"`
-	ExtraHeadersJson        *string `db:"ExtraHeadersJson"        json:"extraHeadersJson"`
+	ExtraHeadersJson        *string `db:"ExtraHeadersJson"        dbsecret:"1" json:"extraHeadersJson"`
 	IsEnabled               bool    `db:"IsEnabled"               json:"isEnabled"`
 	CreatedAt               DbTime  `db:"CreatedAt"               json:"createdAt"`
 }
@@ -26,8 +26,8 @@ type SiteModelMapping struct {
 	MaxConcurrency          int     `db:"MaxConcurrency"          json:"maxConcurrency"` // 0=不限
 	IsEnabled               bool    `db:"IsEnabled"               json:"isEnabled"`
 	ClientEmulation         string  `db:"ClientEmulation"         json:"clientEmulation"`
-	ExtraHeadersJson        *string `db:"ExtraHeadersJson"        json:"extraHeadersJson"`
-	EgressProxyUrl          *string `db:"EgressProxyUrl"          json:"egressProxyUrl"`
+	ExtraHeadersJson        *string `db:"ExtraHeadersJson"        dbsecret:"1" json:"extraHeadersJson"`
+	EgressProxyUrl          *string `db:"EgressProxyUrl"          dbsecret:"1" json:"egressProxyUrl"`
 	OverrideReasoningEffort *string `db:"OverrideReasoningEffort" json:"overrideReasoningEffort"`
 	LastCheckedAt           *DbTime `db:"LastCheckedAt"           json:"lastCheckedAt"`
 }

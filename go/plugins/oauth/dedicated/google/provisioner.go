@@ -18,6 +18,7 @@ import (
 	"github.com/kaixin1995/AITool/go/internal/domain"
 	"github.com/kaixin1995/AITool/go/internal/netpolicy"
 	"github.com/kaixin1995/AITool/go/internal/routegraph"
+	"github.com/kaixin1995/AITool/go/internal/storage"
 	oauthcore "github.com/kaixin1995/AITool/go/plugins/oauth/core"
 )
 
@@ -353,7 +354,7 @@ func (p *Provisioner) persistRotationValues(ctx context.Context, accountID strin
 	account.LastRefreshAt = &last
 	// The irreversible rotated credential commits first. Site failure must never roll it back.
 	if _, err := p.Writer.ExecContext(safety, `UPDATE GoogleAccounts SET AccessToken=?, RefreshToken=?, TokenExpiresAt=?, LastRefreshAt=? WHERE Id=? COLLATE NOCASE`,
-		accessToken, textArg(account.RefreshToken), domain.FormatDbTime(expiresAt), domain.FormatDbTime(last.Time), accountID); err != nil {
+		storage.SealText(accessToken), storage.SealArg(textArg(account.RefreshToken)), domain.FormatDbTime(expiresAt), domain.FormatDbTime(last.Time), accountID); err != nil {
 		return nil, err
 	}
 	p.invalidate(true, false, true)
@@ -363,7 +364,7 @@ func (p *Provisioner) persistRotationValues(ctx context.Context, accountID strin
 		return nil, err
 	}
 	if site != nil {
-		if _, err := p.Writer.ExecContext(safety, `UPDATE Sites SET ApiKey=? WHERE Id=? COLLATE NOCASE`, accessToken, site.Id); err != nil {
+		if _, err := p.Writer.ExecContext(safety, `UPDATE Sites SET ApiKey=? WHERE Id=? COLLATE NOCASE`, storage.SealText(accessToken), site.Id); err != nil {
 			p.invalidate(true, false, false)
 			return nil, err
 		}
@@ -461,13 +462,13 @@ func (p *Provisioner) provisionCore(ctx context.Context, input ProvisionInput, o
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE GoogleAccounts SET AccessToken=?, RefreshToken=?, TokenExpiresAt=?, LastRefreshAt=?, Email=?, ProjectId=?,
 			SubscriptionTier=?, CreditAmount=?, DisplayName=?, RequiresReauth=?, IsEnabled=?, DisabledByFeatureToggle=? WHERE Id=? COLLATE NOCASE`,
-			textArg(account.AccessToken), textArg(account.RefreshToken), timeArg(account.TokenExpiresAt), timeArg(account.LastRefreshAt), textArg(account.Email),
+			storage.SealArg(textArg(account.AccessToken)), storage.SealArg(textArg(account.RefreshToken)), timeArg(account.TokenExpiresAt), timeArg(account.LastRefreshAt), textArg(account.Email),
 			textArg(account.ProjectId), textArg(account.SubscriptionTier), intArg(account.CreditAmount), account.DisplayName,
 			boolToInt(account.RequiresReauth), boolToInt(account.IsEnabled), boolToInt(account.DisabledByFeatureToggle), account.Id); err != nil {
 			return nil, err
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE Sites SET ApiKey=?, Name=?, IsEnabled=? WHERE Id=? COLLATE NOCASE`,
-			site.ApiKey, site.Name, boolToInt(site.IsEnabled), site.Id); err != nil {
+			storage.SealText(site.ApiKey), site.Name, boolToInt(site.IsEnabled), site.Id); err != nil {
 			return nil, err
 		}
 	} else {
@@ -487,7 +488,7 @@ func (p *Provisioner) provisionCore(ctx context.Context, input ProvisionInput, o
 		if _, err := tx.ExecContext(ctx, `INSERT INTO Sites (Id, Name, BaseUrl, EndpointPathMode, ApiKey, ProtocolType, SupportsOpenAi,
 			SupportsAnthropic, SupportsResponses, IsEnabled, ClientEmulation, CreatedAt, ManagedSource)
 			VALUES (?, ?, ?, 'standard-root', ?, 'Gemini', 0, 0, 0, 1, ?, ?, ?)`,
-			site.Id, site.Name, site.BaseUrl, site.ApiKey, mappingEmulation, domain.FormatDbTime(now), ManagedSource); err != nil {
+			site.Id, site.Name, site.BaseUrl, storage.SealText(site.ApiKey), mappingEmulation, domain.FormatDbTime(now), ManagedSource); err != nil {
 			return nil, err
 		}
 		account = &domain.GoogleAccount{
@@ -500,7 +501,7 @@ func (p *Provisioner) provisionCore(ctx context.Context, input ProvisionInput, o
 			ManuallyDisabled, DisabledByUpstream, IsQuotaCooling, CreatedAt)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, 0, 0, 0, 0, ?)`,
 			account.Id, account.DisplayName, textArg(account.Email), account.AccountKind, textArg(account.ProjectId), textArg(account.SubscriptionTier),
-			intArg(account.CreditAmount), account.AccessToken, textArg(account.RefreshToken), domain.FormatDbTime(input.TokenExpiresAt),
+			intArg(account.CreditAmount), storage.SealArg(account.AccessToken), storage.SealArg(textArg(account.RefreshToken)), domain.FormatDbTime(input.TokenExpiresAt),
 			domain.FormatDbTime(now), site.Id, domain.FormatDbTime(now)); err != nil {
 			return nil, err
 		}
@@ -936,7 +937,7 @@ func accountsByLinkedSite(ctx context.Context, q dbQuerier, linkedSiteID string)
 
 // accountsByRefreshToken RefreshToken 精确匹配（SQL 等值，区分大小写）。
 func accountsByRefreshToken(ctx context.Context, q dbQuerier, refreshToken string) ([]*domain.GoogleAccount, error) {
-	rows, err := q.QueryContext(ctx, accountColumnsSQL+` WHERE RefreshToken=?`, refreshToken)
+	rows, err := q.QueryContext(ctx, accountColumnsSQL+` WHERE RefreshToken=?`, storage.SealText(refreshToken))
 	if err != nil {
 		return nil, err
 	}

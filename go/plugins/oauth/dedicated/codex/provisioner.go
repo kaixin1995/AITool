@@ -26,6 +26,7 @@ import (
 	"github.com/kaixin1995/AITool/go/internal/domain"
 	"github.com/kaixin1995/AITool/go/internal/netpolicy"
 	"github.com/kaixin1995/AITool/go/internal/routegraph"
+	"github.com/kaixin1995/AITool/go/internal/storage"
 	oauthcore "github.com/kaixin1995/AITool/go/plugins/oauth/core"
 )
 
@@ -356,14 +357,14 @@ func (p *Provisioner) provisionCore(ctx context.Context, input ProvisionInput, o
 		if _, err := tx.ExecContext(ctx, `UPDATE CodexAccounts SET AccessToken=?, RefreshToken=?, IdToken=?, TokenExpiresAt=?, LastRefreshAt=?,
 			RequiresReauth=?, IsEnabled=?, DisabledByFeatureToggle=?, AccountId=?, Email=?, PlanType=?, DisplayName=?, IsDisplayNameCustom=?
 			WHERE Id=? COLLATE NOCASE`,
-			strArg(account.AccessToken), strArg(account.RefreshToken), strArg(account.IdToken), timeArgPtrDb(account.TokenExpiresAt), timeArgPtrDb(account.LastRefreshAt),
+			storage.SealArg(strArg(account.AccessToken)), storage.SealArg(strArg(account.RefreshToken)), storage.SealArg(strArg(account.IdToken)), timeArgPtrDb(account.TokenExpiresAt), timeArgPtrDb(account.LastRefreshAt),
 			boolToInt(account.RequiresReauth), boolToInt(account.IsEnabled), boolToInt(account.DisabledByFeatureToggle),
 			strArg(account.AccountId), strArg(account.Email), strArg(account.PlanType), account.DisplayName,
 			boolToInt(account.IsDisplayNameCustom), account.Id); err != nil {
 			return nil, err
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE Sites SET ApiKey=?, Name=?, ExtraHeadersJson=?, ClientEmulation=?, IsEnabled=? WHERE Id=? COLLATE NOCASE`,
-			site.ApiKey, site.Name, strArg(site.ExtraHeadersJson), site.ClientEmulation, boolToInt(site.IsEnabled), site.Id); err != nil {
+			storage.SealText(site.ApiKey), site.Name, storage.SealArg(strArg(site.ExtraHeadersJson)), site.ClientEmulation, boolToInt(site.IsEnabled), site.Id); err != nil {
 			return nil, err
 		}
 	} else {
@@ -387,8 +388,8 @@ func (p *Provisioner) provisionCore(ctx context.Context, input ProvisionInput, o
 		if _, err := tx.ExecContext(ctx, `INSERT INTO Sites (Id, Name, BaseUrl, EndpointPathMode, ApiKey, ProtocolType, SupportsOpenAi,
 			SupportsAnthropic, SupportsResponses, IsEnabled, CreatedAt, ManagedSource, ExtraHeadersJson, ClientEmulation)
 			VALUES (?,?,?,?,?,?,0,0,1,1,?,?,?,?)`,
-			site.Id, site.Name, site.BaseUrl, site.EndpointPathMode, site.ApiKey, site.ProtocolType,
-			timeArgDb(site.CreatedAt), strArg(site.ManagedSource), strArg(site.ExtraHeadersJson), site.ClientEmulation); err != nil {
+			site.Id, site.Name, site.BaseUrl, site.EndpointPathMode, storage.SealText(site.ApiKey), site.ProtocolType,
+			timeArgDb(site.CreatedAt), strArg(site.ManagedSource), storage.SealArg(strArg(site.ExtraHeadersJson)), site.ClientEmulation); err != nil {
 			return nil, err
 		}
 		account = &domain.CodexAccount{
@@ -412,7 +413,7 @@ func (p *Provisioner) provisionCore(ctx context.Context, input ProvisionInput, o
 			DisabledByFeatureToggle, ManuallyDisabled, IsQuotaCooling, CreatedAt)
 			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,1,0,0,0,0,?)`,
 			account.Id, account.DisplayName, boolToInt(account.IsDisplayNameCustom), strArg(account.Email), strArg(account.AccountId),
-			strArg(account.PlanType), *account.AccessToken, *account.RefreshToken, *account.IdToken, timeArgPtrDb(account.TokenExpiresAt),
+			strArg(account.PlanType), storage.SealText(*account.AccessToken), storage.SealText(*account.RefreshToken), storage.SealText(*account.IdToken), timeArgPtrDb(account.TokenExpiresAt),
 			timeArgPtrDb(account.LastRefreshAt), account.LinkedSiteId, timeArgDb(account.CreatedAt)); err != nil {
 			return nil, err
 		}

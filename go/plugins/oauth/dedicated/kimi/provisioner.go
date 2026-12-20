@@ -18,6 +18,7 @@ import (
 	"github.com/kaixin1995/AITool/go/internal/domain"
 	"github.com/kaixin1995/AITool/go/internal/netpolicy"
 	"github.com/kaixin1995/AITool/go/internal/routegraph"
+	"github.com/kaixin1995/AITool/go/internal/storage"
 	oauthcore "github.com/kaixin1995/AITool/go/plugins/oauth/core"
 )
 
@@ -229,7 +230,7 @@ func (p *Provisioner) provisionCore(ctx context.Context, input ProvisionInput, o
 		site.IsEnabled = account.IsEnabled
 		if _, err := tx.ExecContext(ctx, `UPDATE KimiAccounts SET AccessToken=?, RefreshToken=?, TokenType=?, Scope=?, TokenExpiresAt=?, LastRefreshAt=?,
 			Email=?, UserId=?, DeviceId=?, DisplayName=?, IsEnabled=?, RequiresReauth=?, DisabledByFeatureToggle=?, ManuallyDisabled=?, IsDeleted=?, UpdatedAt=? WHERE Id=? COLLATE NOCASE`,
-			textArg(account.AccessToken), textArg(account.RefreshToken), textArg(account.TokenType), textArg(account.Scope),
+			storage.SealArg(textArg(account.AccessToken)), storage.SealArg(textArg(account.RefreshToken)), textArg(account.TokenType), textArg(account.Scope),
 			timeArg(account.TokenExpiresAt), timeArg(account.LastRefreshAt), textArg(account.Email), textArg(account.UserId),
 			textArg(account.DeviceId), account.DisplayName, boolToInt(account.IsEnabled), boolToInt(account.RequiresReauth),
 			boolToInt(account.DisabledByFeatureToggle), boolToInt(account.ManuallyDisabled), boolToInt(account.IsDeleted),
@@ -237,7 +238,7 @@ func (p *Provisioner) provisionCore(ctx context.Context, input ProvisionInput, o
 			return nil, err
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE Sites SET ApiKey=?, Name=?, ExtraHeadersJson=?, ClientEmulation=?, IsEnabled=? WHERE Id=? COLLATE NOCASE`,
-			site.ApiKey, site.Name, site.ExtraHeaders, site.ClientEmulation, boolToInt(site.IsEnabled), site.Id); err != nil {
+			storage.SealText(site.ApiKey), site.Name, storage.SealArg(site.ExtraHeaders), site.ClientEmulation, boolToInt(site.IsEnabled), site.Id); err != nil {
 			return nil, err
 		}
 	} else {
@@ -258,7 +259,7 @@ func (p *Provisioner) provisionCore(ctx context.Context, input ProvisionInput, o
 		if _, err := tx.ExecContext(ctx, `INSERT INTO Sites (Id, Name, BaseUrl, EndpointPathMode, ApiKey, ProtocolType, SupportsOpenAi,
 			SupportsAnthropic, SupportsResponses, IsEnabled, ClientEmulation, ExtraHeadersJson, CreatedAt, ManagedSource)
 			VALUES (?, ?, ?, 'standard-root', ?, 'OpenAI', 1, 0, 0, 1, 'Kimi', ?, ?, ?)`,
-			site.Id, site.Name, site.BaseUrl, site.ApiKey, extraHeaders, domain.FormatDbTime(now), ManagedSource); err != nil {
+			site.Id, site.Name, site.BaseUrl, storage.SealText(site.ApiKey), storage.SealArg(extraHeaders), domain.FormatDbTime(now), ManagedSource); err != nil {
 			return nil, err
 		}
 		tokenType := input.TokenType
@@ -277,7 +278,7 @@ func (p *Provisioner) provisionCore(ctx context.Context, input ProvisionInput, o
 			TokenExpiresAt, LastRefreshAt, LinkedSiteId, IsEnabled, RequiresReauth, ManuallyDisabled, DisabledByFeatureToggle, IsDeleted, CreatedAt, UpdatedAt)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, 0, 0, 0, ?, ?)`,
 			account.Id, account.DisplayName, textArg(account.Email), textArg(account.UserId), textArg(account.DeviceId),
-			account.AccessToken, textArg(account.RefreshToken), textArg(account.TokenType), textArg(account.Scope),
+			storage.SealArg(account.AccessToken), storage.SealArg(textArg(account.RefreshToken)), textArg(account.TokenType), textArg(account.Scope),
 			timeArg(account.TokenExpiresAt), timeArg(account.LastRefreshAt), site.Id,
 			domain.FormatDbTime(now), domain.FormatDbTime(now)); err != nil {
 			return nil, err

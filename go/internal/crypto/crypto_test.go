@@ -323,3 +323,90 @@ func testWriterDB(t *testing.T) *sql.DB {
 	}
 	return b.Writer()
 }
+
+func TestVaultDBSecretSIV(t *testing.T) {
+	dir := t.TempDir()
+	v, err := OpenVault(filepath.Join(dir, ".aitool-master.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 空串保留空串（兼容 SQL col <> ''）
+	if got := v.SealDBSecret(""); got != "" {
+		t.Fatalf("空串加密应保持空串，got=%q", got)
+	}
+	if got, err := v.UnsealDBSecret(""); err != nil || got != "" {
+		t.Fatalf("空串解密应保持空串，got=%q err=%v", got, err)
+	}
+
+	// 确定性与往返
+	pt := "sk-proj-secret-token-中文-123"
+	c1 := v.SealDBSecret(pt)
+	c2 := v.SealDBSecret(pt)
+	if c1 != c2 {
+		t.Fatalf("确定性 SIV 两次加密应一致: %q != %q", c1, c2)
+	}
+	if !strings.HasPrefix(c1, DBSecretPrefix) || strings.Contains(c1, pt) {
+		t.Fatalf("密文格式或泄露异常: %q", c1)
+	}
+	// 幂等性
+	if c3 := v.SealDBSecret(c1); c3 != c1 {
+		t.Fatalf("幂等重复加密应保持不变: %q != %q", c3, c1)
+	}
+	// 解密还原
+	back, err := v.UnsealDBSecret(c1)
+	if err != nil || back != pt {
+		t.Fatalf("解密还原失败: got=%q err=%v", back, err)
+	}
+	// 历史明文直通
+	if leg, err := v.UnsealDBSecret("legacy-plain"); err != nil || leg != "legacy-plain" {
+		t.Fatalf("历史明文应原样返回: got=%q err=%v", leg, err)
+	}
+	// 篡改密文 fail-closed
+	tampered := c1[:len(c1)-2] + "AA"
+	if tampered == c1 {
+		tampered = c1[:len(c1)-2] + "BB"
+	}
+	if _, err := v.UnsealDBSecret(tampered); err == nil {
+		t.Fatal("篡改密文未被拒绝")
+	}
+	// 错误密钥 fail-closed
+	vOther, err := OpenVault(filepath.Join(dir, "other.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := vOther.UnsealDBSecret(c1); err == nil {
+		t.Fatal("错误密钥解密未被拒绝")
+	}
+}
+
+func TestResolveMasterKeyPath(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "aitool.db")
+	credDir := filepath.Join(dir, "creds")
+	if err := os.MkdirAll(credDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	credKey := filepath.Join(credDir, "master.key")
+	if err := os.WriteFile(credKey, make([]byte, 32), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("AI_TOOL_MASTER_KEY_FILE", "/custom/env/master.key")
+	t.Setenv("CREDENTIALS_DIRECTORY", credDir)
+	if got := ResolveMasterKeyPath("/flag/master.key", dbPath); got != "/flag/master.key" {
+		t.Fatalf("flag 优先级应最高: %q", got)
+	}
+	if got := ResolveMasterKeyPath("", dbPath); got != "/custom/env/master.key" {
+		t.Fatalf("env 优先级应次之: %q", got)
+	}
+	t.Setenv("AI_TOOL_MASTER_KEY_FILE", "")
+	if got := ResolveMasterKeyPath("", dbPath); got != credKey {
+		t.Fatalf("CREDENTIALS_DIRECTORY 应生效: got=%q want=%q", got, credKey)
+	}
+	t.Setenv("CREDENTIALS_DIRECTORY", "")
+	wantFallback := filepath.Join(dir, ".aitool-master.key")
+	if got := ResolveMasterKeyPath("", dbPath); got != wantFallback {
+		t.Fatalf("默认回退路径异常: got=%q want=%q", got, wantFallback)
+	}
+}

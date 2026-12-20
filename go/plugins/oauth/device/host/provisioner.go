@@ -335,7 +335,7 @@ func (p *Provisioner) Provision(
 			site.IsEnabled = account.IsEnabled
 			if _, err := tx.ExecContext(ctx,
 				`UPDATE Sites SET Name=?, BaseUrl=?, ApiKey=?, ClientEmulation=?, ExtraHeadersJson=?, IsEnabled=? WHERE Id=?`,
-				site.Name, site.BaseUrl, site.ApiKey, site.ClientEmulation, site.ExtraHeadersJson, boolToInt(site.IsEnabled), site.Id,
+				site.Name, site.BaseUrl, storage.SealText(site.ApiKey), site.ClientEmulation, storage.SealArg(site.ExtraHeadersJson), boolToInt(site.IsEnabled), site.Id,
 			); err != nil {
 				return nil, err
 			}
@@ -446,7 +446,7 @@ func (p *Provisioner) Update(ctx context.Context, accountID string, displayName,
 	if isRename && hasRT {
 		if _, err := p.Writer.ExecContext(ctx,
 			`UPDATE DeviceOAuthAccounts SET DisplayName=?, IsDisplayNameCustom=1, RefreshToken=?, UpdatedAt=? WHERE Id=?`,
-			reqName, reqRT, nowStr, accountID,
+			reqName, storage.SealText(reqRT), nowStr, accountID,
 		); err != nil {
 			return err
 		}
@@ -460,7 +460,7 @@ func (p *Provisioner) Update(ctx context.Context, accountID string, displayName,
 	} else {
 		if _, err := p.Writer.ExecContext(ctx,
 			`UPDATE DeviceOAuthAccounts SET RefreshToken=?, UpdatedAt=? WHERE Id=?`,
-			reqRT, nowStr, accountID,
+			storage.SealText(reqRT), nowStr, accountID,
 		); err != nil {
 			return err
 		}
@@ -468,7 +468,7 @@ func (p *Provisioner) Update(ctx context.Context, accountID string, displayName,
 	if hasRT {
 		if _, err := p.Writer.ExecContext(ctx,
 			`UPDATE DeviceOAuthAccounts SET RequiresReauth=0 WHERE Id=? AND IsEnabled=1 AND RefreshToken=?`,
-			accountID, reqRT,
+			accountID, storage.SealText(reqRT),
 		); err != nil {
 			return err
 		}

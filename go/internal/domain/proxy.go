@@ -39,7 +39,7 @@ func (ProxyRouteRule) TableName() string { return "ProxyRouteRules" }
 type ProxyAccessKey struct {
 	Id                string `db:"Id"               json:"id"`
 	KeyName           string `db:"KeyName"          json:"keyName"`
-	PlainKey          string `db:"PlainKey"         json:"plainKey"` // 历史遗留：启动迁移已清空
+	PlainKey          string `db:"PlainKey"         dbsecret:"1" json:"plainKey"` // 历史遗留：启动迁移已清空
 	AccessKeyHash     string `db:"AccessKeyHash"    json:"accessKeyHash"`
 	MaskedValue       string `db:"MaskedValue"      json:"maskedValue"`
 	IsEnabled         bool   `db:"IsEnabled"        json:"isEnabled"`
