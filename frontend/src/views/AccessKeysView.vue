@@ -21,6 +21,13 @@ const newKeyPlain = ref('')
 const newKeyRoutes = ref<string[]>([])
 const saving = ref(false)
 const deletingKeyId = ref<string | null>(null)
+const revealedKeys = ref<Record<string, string>>({})
+const revealingKeyId = ref<string | null>(null)
+const copyingKeyId = ref<string | null>(null)
+const bindVisible = ref(false)
+const bindKey = ref<AccessKeyItem | null>(null)
+const bindPlainInput = ref('')
+const bindSaving = ref(false)
 const budgetVisible = ref(false)
 const budgetKey = ref<AccessKeyItem | null>(null)
 const budgets = ref<KeyBudget[]>([])
@@ -118,7 +125,10 @@ watch(budgetVisible, visible => {
     budgetLoading.value = false
   }
 }, { flush: 'sync' })
-onBeforeUnmount(() => { budgetRequestSequence++ })
+onBeforeUnmount(() => {
+  budgetRequestSequence++
+  revealedKeys.value = {}
+})
 
 // 可用路由入口列表（供权限选择）
 const routeEntries = ref<string[]>([])
@@ -177,7 +187,7 @@ async function handleCreate(): Promise<void> {
   try {
     const result = await api.createAccessKey(newKeyName.value.trim(), newKeyRoutes.value)
     newKeyPlain.value = result.plainKey
-    message.success('密钥已创建，请立即复制（仅展示一次）')
+    message.success('密钥已创建并加密保存，后续可在列表中随时查看或复制')
     await load()
   } finally { saving.value = false }
 }
@@ -212,6 +222,70 @@ async function copyText(text: string, successMessage = '已复制到剪贴板'):
   }
 }
 
+async function handleToggleReveal(row: AccessKeyItem): Promise<void> {
+  if (revealedKeys.value[row.id]) {
+    const next = { ...revealedKeys.value }
+    delete next[row.id]
+    revealedKeys.value = next
+    return
+  }
+  if (revealingKeyId.value) return
+  revealingKeyId.value = row.id
+  try {
+    const { plainKey } = await api.getAccessKeyPlain(row.id)
+    revealedKeys.value = { ...revealedKeys.value, [row.id]: plainKey }
+  } catch (e) {
+    message.error((e as Error).message)
+  } finally {
+    revealingKeyId.value = null
+  }
+}
+
+async function handleCopyPlain(row: AccessKeyItem): Promise<void> {
+  const cached = revealedKeys.value[row.id]
+  if (cached) {
+    await copyText(cached, '已复制完整密钥')
+    return
+  }
+  if (copyingKeyId.value) return
+  copyingKeyId.value = row.id
+  try {
+    const { plainKey } = await api.getAccessKeyPlain(row.id)
+    await copyText(plainKey, '已复制完整密钥')
+  } catch (e) {
+    message.error((e as Error).message)
+  } finally {
+    copyingKeyId.value = null
+  }
+}
+
+function openBindPlain(row: AccessKeyItem): void {
+  bindKey.value = row
+  bindPlainInput.value = ''
+  bindVisible.value = true
+}
+
+async function handleBindPlain(): Promise<void> {
+  if (!bindKey.value) return
+  const trimmed = bindPlainInput.value.trim()
+  if (!trimmed) {
+    message.warning('请粘贴原密钥')
+    return
+  }
+  bindSaving.value = true
+  try {
+    await api.bindAccessKeyPlain(bindKey.value.id, trimmed)
+    message.success('原密钥校验通过并已加密保存')
+    bindVisible.value = false
+    bindPlainInput.value = ''
+    await load()
+  } catch (e) {
+    message.error((e as Error).message)
+  } finally {
+    bindSaving.value = false
+  }
+}
+
 async function handleToggle(row: AccessKeyItem): Promise<void> {
   await api.toggleAccessKey(row.id)
   row.isEnabled = !row.isEnabled
@@ -221,6 +295,11 @@ async function handleDelete(row: AccessKeyItem): Promise<void> {
   deletingKeyId.value = row.id
   try {
     await api.deleteAccessKey(row.id)
+    if (revealedKeys.value[row.id]) {
+      const next = { ...revealedKeys.value }
+      delete next[row.id]
+      revealedKeys.value = next
+    }
     if (budgetKey.value?.id === row.id) budgetVisible.value = false
     message.success('已删除')
     await load()
@@ -274,13 +353,31 @@ function parseRoutes(val: AccessKeyItem['allowedRouteNames']): string[] {
 
 const columns = computed<DataTableColumns<AccessKeyItem>>(() => [
   { title: '名称', key: 'keyName', width: 120, ellipsis: { tooltip: true } },
-  { title: '密钥', key: 'maskedValue', minWidth: 170, ellipsis: { tooltip: true } },
+  { title: '密钥', key: 'maskedValue', minWidth: 260, render: (r) => {
+    const plain = revealedKeys.value[r.id]
+    if (plain) {
+      return h('code', { class: 'plain-key-text' }, plain)
+    }
+    if (r.hasPlainKey === false) {
+      return h(NSpace, { size: 6, align: 'center', wrap: false }, () => [
+        h('span', { class: 'masked-key-text' }, r.maskedValue),
+        h(NTag, { size: 'tiny', type: 'warning', bordered: false }, () => '旧版仅哈希')
+      ])
+    }
+    return h('span', { class: 'masked-key-text' }, r.maskedValue)
+  } },
   { title: '允许路由', key: 'allowedRouteNames', minWidth: 120, render: (r) => {
     const arr = parseRoutes(r.allowedRouteNames)
     return arr.length > 0 ? h(NTag, { size: 'small', bordered: false }, () => arr.join(', ')) : '全部'
   } },
   { title: '状态', key: 'isEnabled', width: 80, render: (r) => h(NTag, { size: 'small', type: r.isEnabled ? 'success' : 'default', bordered: false }, () => r.isEnabled ? '启用' : '禁用') },
-  { title: '操作', key: 'actions', width: 342, fixed: 'right', render: (row) => h(NSpace, { size: 6, wrap: false }, () => [
+  { title: '操作', key: 'actions', width: 420, fixed: 'right', render: (row) => h(NSpace, { size: 4, wrap: false }, () => [
+    ...(row.hasPlainKey === false
+      ? [h(NButton, { size: 'small', quaternary: true, type: 'warning', onClick: () => openBindPlain(row) }, () => '补录密钥')]
+      : [
+          h(NButton, { size: 'small', quaternary: true, loading: revealingKeyId.value === row.id, onClick: () => handleToggleReveal(row) }, () => revealedKeys.value[row.id] ? '隐藏' : '查看'),
+          h(NButton, { size: 'small', quaternary: true, loading: copyingKeyId.value === row.id, onClick: () => handleCopyPlain(row) }, () => '复制')
+        ]),
     h(NButton, { size: 'small', quaternary: true, disabled: !routeEntriesReady.value, onClick: () => openEditRoutes(row) }, () => '编辑路由'),
     h(NButton, { size: 'small', quaternary: true, disabled: budgetSaving.value || deletingKeyId.value === row.id, onClick: () => openBudgets(row) }, () => '预算'),
     h(NButton, { size: 'small', quaternary: true, onClick: () => handleToggle(row) }, () => row.isEnabled ? '禁用' : '启用'),
@@ -310,13 +407,13 @@ onMounted(load)
       </div>
     </NAlert>
     <NCard>
-      <NDataTable :columns="columns" :data="items" :loading="loading" :row-key="(r: AccessKeyItem) => r.id" :pagination="{ pageSize: 20 }" striped />
+      <NDataTable :columns="columns" :data="items" :loading="loading" :row-key="(r: AccessKeyItem) => r.id" :scroll-x="960" :pagination="{ pageSize: 20 }" striped />
     </NCard>
 
     <NModal v-model:show="showModal" title="新建访问密钥" preset="card" style="width: 480px; max-width: 92vw" :mask-closable="false">
       <NAlert v-if="newKeyPlain" type="success" :show-icon="true" style="margin-bottom: 16px">
         <div class="created-key-alert">
-          <div class="created-key-title">密钥已创建（仅展示一次，请立即复制）：</div>
+          <div class="created-key-title">密钥已创建并加密保存（后续可随时在列表查看或复制）：</div>
           <NInput :value="newKeyPlain" readonly type="textarea" :autosize="{ minRows: 2 }" />
           <NSpace justify="end">
             <NButton size="small" type="primary" secondary @click="copyText(newKeyPlain)">复制</NButton>
@@ -396,10 +493,41 @@ onMounted(load)
         </NSpace>
       </template>
     </NModal>
+    <!-- 补录旧版原密钥弹窗 -->
+    <NModal v-model:show="bindVisible" :title="`补录原密钥 - ${bindKey?.keyName ?? ''}`" preset="card" style="width: 480px; max-width: 92vw" :mask-closable="!bindSaving">
+      <NSpace vertical :size="12">
+        <NAlert type="info" :show-icon="true">
+          该密钥由旧版创建，服务端仅保存了 SHA-256 哈希，无法反推出明文。如果您手头仍保存着原密钥（例如在客户端配置里），粘贴到下方并验证通过后，系统会加密保存以便后续随时查看或复制，不会改变密钥本身。
+        </NAlert>
+        <NForm label-placement="top">
+          <NFormItem label="原密钥">
+            <NInput v-model:value="bindPlainInput" placeholder="粘贴对应的 sk-... 原密钥" @keyup.enter="handleBindPlain" />
+          </NFormItem>
+        </NForm>
+      </NSpace>
+      <template #footer>
+        <NSpace justify="end">
+          <NButton :disabled="bindSaving" @click="bindVisible = false">取消</NButton>
+          <NButton type="primary" :loading="bindSaving" @click="handleBindPlain">校验并加密保存</NButton>
+        </NSpace>
+      </template>
+    </NModal>
   </div>
 </template>
 
 <style scoped>
+.plain-key-text {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  word-break: break-all;
+  user-select: all;
+}
+
+.masked-key-text {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+}
+
 .route-load-error {
   display: flex;
   align-items: center;

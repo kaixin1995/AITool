@@ -25,11 +25,12 @@ import (
 
 // adminHarness 真实管理栈：认证 + 存储 + 元数据缓存 + admin core（真实 JWT 守卫）。
 type adminHarness struct {
-	Kernel *kernel.Kernel
-	URL    string
-	Client *http.Client
-	Cache  *metadata.Cache
-	Token  string
+	Kernel  *kernel.Kernel
+	Backend *sqlite.Backend
+	URL     string
+	Client  *http.Client
+	Cache   *metadata.Cache
+	Token   string
 }
 
 func newAdminHarness(t *testing.T) *adminHarness {
@@ -87,7 +88,7 @@ func newAdminHarness(t *testing.T) *adminHarness {
 	if code != 200 {
 		t.Fatalf("setup 失败: %d %s", code, body)
 	}
-	return &adminHarness{Kernel: k, URL: ts.URL, Client: ts.Client(), Cache: cache,
+	return &adminHarness{Kernel: k, Backend: backend, URL: ts.URL, Client: ts.Client(), Cache: cache,
 		Token: jsonPathString(body, "data", "accessToken")}
 }
 
@@ -229,7 +230,7 @@ func TestAdminSitesCRUD(t *testing.T) {
 	}
 }
 
-// G2.4：AccessKey 管理 + plain 410。
+// G2.4：AccessKey 管理 + 按需读取明文 + 旧版仅哈希补录校验。
 func TestAdminAccessKeys(t *testing.T) {
 	h := newAdminHarness(t)
 	code, body := h.do(t, "POST", "/api/admin/access-keys/create",
@@ -241,22 +242,21 @@ func TestAdminAccessKeys(t *testing.T) {
 	if !strings.HasPrefix(plain, "sk-") {
 		t.Fatalf("明文形态异常: %s", plain)
 	}
-	// 对齐 .NET：create 仅返回 plainKey；keyId 从列表取
 	code, body = h.do(t, "GET", "/api/admin/access-keys", nil)
 	var wrap struct {
 		Data []struct {
-			ID string `json:"id"`
+			ID          string `json:"id"`
+			HasPlainKey bool   `json:"hasPlainKey"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(body, &wrap); err != nil {
 		t.Fatal(err)
 	}
-	if len(wrap.Data) != 1 {
-		t.Fatalf("list 应 1 条: %d %s", code, body)
+	if len(wrap.Data) != 1 || !wrap.Data[0].HasPlainKey {
+		t.Fatalf("list 应 1 条且 hasPlainKey=true: %d %s", code, body)
 	}
 	keyID := wrap.Data[0].ID
 
-	code, body = h.do(t, "GET", "/api/admin/access-keys", nil)
 	if code != 200 || !strings.Contains(string(body), `"allowedRouteNames":["main"]`) {
 		t.Fatalf("list: %d %s", code, body)
 	}
@@ -273,10 +273,67 @@ func TestAdminAccessKeys(t *testing.T) {
 	if code != 200 {
 		t.Fatal("toggle")
 	}
-	code, body = h.do(t, "GET", "/api/admin/access-keys/"+keyID+"/plain", nil)
-	if code != http.StatusGone {
-		t.Fatalf("plain 应 410, got %d %s", code, body)
+
+	// 新建密钥支持按需取回明文且响应头包含 Cache-Control: no-store
+	req, err := http.NewRequest("GET", h.URL+"/api/admin/access-keys/"+keyID+"/plain", nil)
+	if err != nil {
+		t.Fatal(err)
 	}
+	req.Header.Set("Authorization", "Bearer "+h.Token)
+	resp, err := h.Client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("plain 应 200, got %d", resp.StatusCode)
+	}
+	if cc := resp.Header.Get("Cache-Control"); !strings.Contains(cc, "no-store") {
+		t.Fatalf("plain 响应应包含 Cache-Control: no-store, got %q", cc)
+	}
+	var plainWrap struct {
+		Data struct {
+			PlainKey string `json:"plainKey"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&plainWrap); err != nil {
+		t.Fatal(err)
+	}
+	if plainWrap.Data.PlainKey != plain {
+		t.Fatalf("plain 不匹配: got=%q want=%q", plainWrap.Data.PlainKey, plain)
+	}
+
+	// 旧版仅哈希密钥：hasPlainKey=false，plain 返回 410，补录校验不匹配返回 400，匹配后可正常查看
+	legacyID := "legacy-key-0001"
+	legacyPlain := "sk-legacy-bind-test-00001111"
+	legacyHash := metadata.AccessKeyHash(legacyPlain)
+	if _, err := h.Backend.Writer().Exec(
+		`INSERT INTO ProxyAccessKeys (Id, KeyName, PlainKey, AccessKeyHash, MaskedValue, IsEnabled, AllowedRouteNames) VALUES (?, ?, '', ?, ?, 1, '')`,
+		legacyID, "旧密钥", legacyHash, "sk-lega***1111",
+	); err != nil {
+		t.Fatal(err)
+	}
+	code, body = h.do(t, "GET", "/api/admin/access-keys", nil)
+	if code != 200 || !strings.Contains(string(body), `"id":"legacy-key-0001"`) || !strings.Contains(string(body), `"hasPlainKey":false`) {
+		t.Fatalf("list 应标记旧密钥 hasPlainKey=false: %d %s", code, body)
+	}
+	code, body = h.do(t, "GET", "/api/admin/access-keys/"+legacyID+"/plain", nil)
+	if code != http.StatusGone {
+		t.Fatalf("旧密钥 plain 应 410, got %d %s", code, body)
+	}
+	code, body = h.do(t, "POST", "/api/admin/access-keys/bind-plain/"+legacyID, []byte(`{"plainKey":"sk-wrong-key"}`))
+	if code != http.StatusBadRequest || !strings.Contains(string(body), "plain_key_mismatch") {
+		t.Fatalf("错误补录应 400 plain_key_mismatch, got %d %s", code, body)
+	}
+	code, body = h.do(t, "POST", "/api/admin/access-keys/bind-plain/"+legacyID, []byte(`{"plainKey":"`+legacyPlain+`"}`))
+	if code != http.StatusOK || !strings.Contains(string(body), `"hasPlainKey":true`) {
+		t.Fatalf("正确补录应 200, got %d %s", code, body)
+	}
+	code, body = h.do(t, "GET", "/api/admin/access-keys/"+legacyID+"/plain", nil)
+	if code != http.StatusOK || jsonPathString(body, "data", "plainKey") != legacyPlain {
+		t.Fatalf("补录后 plain 应 200 且匹配原密钥, got %d %s", code, body)
+	}
+
 	// 路由候选经 AccessKey 白名单过滤的元数据联动已由 cache.Invalidate 驱动
 	code, _ = h.do(t, "POST", "/api/admin/access-keys/delete/"+keyID, nil)
 	if code != 200 {

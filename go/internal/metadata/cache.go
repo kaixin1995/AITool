@@ -155,6 +155,7 @@ func (c *Cache) GetAccessKeys(ctx context.Context) (map[string]domain.ProxyAcces
 		}
 		m := make(map[string]domain.ProxyAccessKey, len(keys))
 		for _, k := range keys {
+			k.PlainKey = "" // 热路径缓存不保留明文密钥
 			m[strings.ToUpper(k.AccessKeyHash)] = k // 双侧归一大写（.NET ToHexString 存储）
 		}
 		c.mu.Lock()

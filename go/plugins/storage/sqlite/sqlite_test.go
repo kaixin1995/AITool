@@ -106,13 +106,13 @@ func TestInitializeDatabaseOnLegacyDotnetDB(t *testing.T) {
 	if err := b.reader.QueryRow(`SELECT ResponsesUnknownItemPolicy FROM SystemRuntimeSettings WHERE Id=1`).Scan(&policyPtr); err != nil {
 		t.Fatalf("ResponsesUnknownItemPolicy 老库补列缺失或扫描失败: %v", err)
 	}
-	// 明文密钥清洗
+	// PlainKey 启动迁移不再清空（由 dbsecret:"1" + SealPlaintextSecrets 静态加密存储，保留原有行）
 	var postPlain int
 	if err := b.reader.QueryRow(`SELECT COUNT(*) FROM ProxyAccessKeys WHERE PlainKey <> ''`).Scan(&postPlain); err != nil {
 		t.Fatal(err)
 	}
-	if postPlain != 0 {
-		t.Fatalf("PlainKey 未清洗: %d 行仍有明文", postPlain)
+	if postPlain != prePlain {
+		t.Fatalf("PlainKey 不应在启动迁移中被清空: pre=%d post=%d", prePlain, postPlain)
 	}
 	_ = preLogs
 }

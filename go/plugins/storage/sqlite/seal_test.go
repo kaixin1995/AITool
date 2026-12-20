@@ -420,3 +420,67 @@ func BenchmarkSQLiteScan50kPlainVsVault(b *testing.B) {
 		runScan(b, be.Reader())
 	})
 }
+
+func TestProxyAccessKeyPlainSurvivesRestartEncrypted(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "ak.db")
+	vault, err := crypto.OpenVault(filepath.Join(dir, "master.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	prevCodec := storage.ActiveSecretCodec()
+	storage.SetSecretCodec(vault)
+	t.Cleanup(func() { storage.SetSecretCodec(prevCodec) })
+
+	b, err := sqlite.OpenWithVault(dbPath, vault, logging.Discard())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.InitializeDatabase(ctx); err != nil {
+		t.Fatal(err)
+	}
+	plain := "sk-persist-encrypted-1234567890"
+	pak := domain.ProxyAccessKey{
+		Id: "pak-persist-1", KeyName: "persist", PlainKey: plain,
+		AccessKeyHash: "HASH-PERSIST-1", MaskedValue: "sk-pers***7890",
+		IsEnabled: true, AllowedRouteNames: "",
+	}
+	if err := storage.Insert(ctx, b.Writer(), &pak); err != nil {
+		t.Fatal(err)
+	}
+	_ = b.Close()
+
+	// 模拟重启：重新打开、执行 InitializeDatabase（含 startupMigrations）与 SealPlaintextSecrets
+	b2, err := sqlite.OpenWithVault(dbPath, vault, logging.Discard())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b2.Close()
+	if err := b2.InitializeDatabase(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := b2.SealPlaintextSecrets(ctx, vault, false); err != nil {
+		t.Fatal(err)
+	}
+
+	var rawVal string
+	if err := b2.Reader().QueryRowContext(storage.WithRawRead(ctx), `SELECT PlainKey FROM ProxyAccessKeys WHERE Id = ?`, pak.Id).Scan(&rawVal); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(rawVal, storage.DBSecretPrefix) {
+		t.Fatalf("磁盘上 PlainKey 应保持密文前缀, got=%q", rawVal)
+	}
+	if strings.Contains(rawVal, plain) {
+		t.Fatalf("磁盘密文不应包含明文密钥")
+	}
+
+	var got domain.ProxyAccessKey
+	found, err := storage.QueryFirst(ctx, b2.Reader(), &got, `Id = ?`, pak.Id)
+	if err != nil || !found {
+		t.Fatalf("QueryFirst failed: found=%v err=%v", found, err)
+	}
+	if got.PlainKey != plain {
+		t.Fatalf("透明解密结果不匹配: got=%q want=%q", got.PlainKey, plain)
+	}
+}
