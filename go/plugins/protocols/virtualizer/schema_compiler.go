@@ -979,6 +979,9 @@ func compileRequestToolSchemas(root map[string]any, clientProto string) bool {
 					after, _ := marshalNoEscape(compiled)
 					if string(before) != string(after) {
 						tm["parameters"] = compiled
+						if strict, ok := tm["strict"].(bool); ok && strict {
+							delete(tm, "strict")
+						}
 						changed = true
 					}
 				}
@@ -1023,6 +1026,9 @@ func compileRequestToolSchemas(root map[string]any, clientProto string) bool {
 					after, _ := marshalNoEscape(compiled)
 					if string(before) != string(after) {
 						fn["parameters"] = compiled
+						if strict, ok := fn["strict"].(bool); ok && strict {
+							delete(fn, "strict")
+						}
 						changed = true
 					}
 				}
@@ -1040,6 +1046,9 @@ func compileRequestToolSchemas(root map[string]any, clientProto string) bool {
 					after, _ := marshalNoEscape(compiled)
 					if string(before) != string(after) {
 						fn["parameters"] = compiled
+						if strict, ok := fn["strict"].(bool); ok && strict {
+							delete(fn, "strict")
+						}
 						changed = true
 					}
 				}

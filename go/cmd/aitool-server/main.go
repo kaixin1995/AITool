@@ -193,6 +193,17 @@ func main() {
 	vendorSvc := vendorcatalog.NewDefault(".")
 	vendorSvc.SetEmbeddedTemplate(vendorcatalog.DefaultTemplate)
 	circuits := coreproxy.NewCircuitStore(0, 0)
+	if rt, rerr := metaCache.GetRuntimeSettings(context.Background()); rerr == nil && rt != nil {
+		blockDur := 2 * time.Minute
+		if rt.CircuitBreakerRecoveryMinutes > 0 {
+			blockDur = time.Duration(rt.CircuitBreakerRecoveryMinutes) * time.Minute
+		}
+		failThreshold := 5
+		if rt.CircuitBreakerFailureThreshold > 0 {
+			failThreshold = rt.CircuitBreakerFailureThreshold
+		}
+		circuits.UpdateOptions(blockDur, failThreshold)
+	}
 	limiter := coreproxy.NewConcurrencyLimiter()
 	forwarder := coreproxy.NewForwarder()
 	forwarder.Logger = logger

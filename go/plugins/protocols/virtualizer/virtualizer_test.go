@@ -411,3 +411,99 @@ func TestTextBridge_ZeroToolsNonStreamAndFragmentedSSE_AllProtocols(t *testing.T
 		}
 	})
 }
+
+func TestCompileRequestToolSchemas_ClearsStrictOnlyWhenMutated(t *testing.T) {
+	t.Run("Responses", func(t *testing.T) {
+		var root map[string]any
+		raw := `{
+			"model": "gpt-5",
+			"tools": [
+				{
+					"type": "function",
+					"name": "clean_strict",
+					"strict": true,
+					"parameters": {
+						"type": "object",
+						"properties": {"query": {"type": "string"}},
+						"required": ["query"],
+						"additionalProperties": false
+					}
+				},
+				{
+					"type": "function",
+					"name": "mutated_union",
+					"strict": true,
+					"parameters": {
+						"$schema": "https://json-schema.org/draft/2020-12/schema",
+						"oneOf": [
+							{"type": "object", "properties": {"a": {"type": ["string", "null"]}}, "required": ["a"]}
+						]
+					}
+				}
+			]
+		}`
+		if err := unmarshalJSON([]byte(raw), &root); err != nil {
+			t.Fatal(err)
+		}
+		if !compileRequestToolSchemas(root, "Responses") {
+			t.Fatalf("expected schema compiler to report changes")
+		}
+		tools := root["tools"].([]any)
+		cleanTool := tools[0].(map[string]any)
+		if strict, ok := cleanTool["strict"].(bool); !ok || !strict {
+			t.Fatalf("expected clean Responses tool to keep strict=true, got %+v", cleanTool)
+		}
+		mutatedTool := tools[1].(map[string]any)
+		if _, hasStrict := mutatedTool["strict"]; hasStrict {
+			t.Fatalf("expected mutated Responses tool to drop strict, got %+v", mutatedTool)
+		}
+	})
+
+	t.Run("OpenAI_Chat", func(t *testing.T) {
+		var root map[string]any
+		raw := `{
+			"model": "gpt-5",
+			"tools": [
+				{
+					"type": "function",
+					"function": {
+						"name": "clean_strict",
+						"strict": true,
+						"parameters": {
+							"type": "object",
+							"properties": {"query": {"type": "string"}},
+							"required": ["query"],
+							"additionalProperties": false
+						}
+					}
+				},
+				{
+					"type": "function",
+					"function": {
+						"name": "mutated_nullable",
+						"strict": true,
+						"parameters": {
+							"type": "object",
+							"properties": {"note": {"type": ["string", "null"]}}
+						}
+					}
+				}
+			]
+		}`
+		if err := unmarshalJSON([]byte(raw), &root); err != nil {
+			t.Fatal(err)
+		}
+		if !compileRequestToolSchemas(root, "OpenAI") {
+			t.Fatalf("expected schema compiler to report changes")
+		}
+		tools := root["tools"].([]any)
+		cleanFn := tools[0].(map[string]any)["function"].(map[string]any)
+		if strict, ok := cleanFn["strict"].(bool); !ok || !strict {
+			t.Fatalf("expected clean OpenAI Chat tool to keep strict=true, got %+v", cleanFn)
+		}
+		mutatedFn := tools[1].(map[string]any)["function"].(map[string]any)
+		if _, hasStrict := mutatedFn["strict"]; hasStrict {
+			t.Fatalf("expected mutated OpenAI Chat tool to drop strict, got %+v", mutatedFn)
+		}
+	})
+}
