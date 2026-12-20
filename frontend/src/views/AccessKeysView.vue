@@ -24,10 +24,6 @@ const deletingKeyId = ref<string | null>(null)
 const revealedKeys = ref<Record<string, string>>({})
 const revealingKeyId = ref<string | null>(null)
 const copyingKeyId = ref<string | null>(null)
-const bindVisible = ref(false)
-const bindKey = ref<AccessKeyItem | null>(null)
-const bindPlainInput = ref('')
-const bindSaving = ref(false)
 const budgetVisible = ref(false)
 const budgetKey = ref<AccessKeyItem | null>(null)
 const budgets = ref<KeyBudget[]>([])
@@ -259,33 +255,6 @@ async function handleCopyPlain(row: AccessKeyItem): Promise<void> {
   }
 }
 
-function openBindPlain(row: AccessKeyItem): void {
-  bindKey.value = row
-  bindPlainInput.value = ''
-  bindVisible.value = true
-}
-
-async function handleBindPlain(): Promise<void> {
-  if (!bindKey.value) return
-  const trimmed = bindPlainInput.value.trim()
-  if (!trimmed) {
-    message.warning('请粘贴原密钥')
-    return
-  }
-  bindSaving.value = true
-  try {
-    await api.bindAccessKeyPlain(bindKey.value.id, trimmed)
-    message.success('原密钥校验通过并已加密保存')
-    bindVisible.value = false
-    bindPlainInput.value = ''
-    await load()
-  } catch (e) {
-    message.error((e as Error).message)
-  } finally {
-    bindSaving.value = false
-  }
-}
-
 async function handleToggle(row: AccessKeyItem): Promise<void> {
   await api.toggleAccessKey(row.id)
   row.isEnabled = !row.isEnabled
@@ -358,12 +327,6 @@ const columns = computed<DataTableColumns<AccessKeyItem>>(() => [
     if (plain) {
       return h('code', { class: 'plain-key-text' }, plain)
     }
-    if (r.hasPlainKey === false) {
-      return h(NSpace, { size: 6, align: 'center', wrap: false }, () => [
-        h('span', { class: 'masked-key-text' }, r.maskedValue),
-        h(NTag, { size: 'tiny', type: 'warning', bordered: false }, () => '旧版仅哈希')
-      ])
-    }
     return h('span', { class: 'masked-key-text' }, r.maskedValue)
   } },
   { title: '允许路由', key: 'allowedRouteNames', minWidth: 120, render: (r) => {
@@ -371,13 +334,9 @@ const columns = computed<DataTableColumns<AccessKeyItem>>(() => [
     return arr.length > 0 ? h(NTag, { size: 'small', bordered: false }, () => arr.join(', ')) : '全部'
   } },
   { title: '状态', key: 'isEnabled', width: 80, render: (r) => h(NTag, { size: 'small', type: r.isEnabled ? 'success' : 'default', bordered: false }, () => r.isEnabled ? '启用' : '禁用') },
-  { title: '操作', key: 'actions', width: 420, fixed: 'right', render: (row) => h(NSpace, { size: 4, wrap: false }, () => [
-    ...(row.hasPlainKey === false
-      ? [h(NButton, { size: 'small', quaternary: true, type: 'warning', onClick: () => openBindPlain(row) }, () => '补录密钥')]
-      : [
-          h(NButton, { size: 'small', quaternary: true, loading: revealingKeyId.value === row.id, onClick: () => handleToggleReveal(row) }, () => revealedKeys.value[row.id] ? '隐藏' : '查看'),
-          h(NButton, { size: 'small', quaternary: true, loading: copyingKeyId.value === row.id, onClick: () => handleCopyPlain(row) }, () => '复制')
-        ]),
+  { title: '操作', key: 'actions', width: 436, fixed: 'right', render: (row) => h(NSpace, { size: 4, wrap: false }, () => [
+    h(NButton, { size: 'small', quaternary: true, disabled: row.hasPlainKey === false, loading: revealingKeyId.value === row.id, onClick: () => handleToggleReveal(row) }, () => revealedKeys.value[row.id] ? '隐藏' : '查看'),
+    h(NButton, { size: 'small', quaternary: true, disabled: row.hasPlainKey === false, loading: copyingKeyId.value === row.id, onClick: () => handleCopyPlain(row) }, () => '复制密钥'),
     h(NButton, { size: 'small', quaternary: true, disabled: !routeEntriesReady.value, onClick: () => openEditRoutes(row) }, () => '编辑路由'),
     h(NButton, { size: 'small', quaternary: true, disabled: budgetSaving.value || deletingKeyId.value === row.id, onClick: () => openBudgets(row) }, () => '预算'),
     h(NButton, { size: 'small', quaternary: true, onClick: () => handleToggle(row) }, () => row.isEnabled ? '禁用' : '启用'),
@@ -490,25 +449,6 @@ onMounted(load)
         <NSpace justify="end">
           <NButton @click="editRoutesVisible = false">取消</NButton>
           <NButton type="primary" :loading="editSaving" @click="handleSaveRoutes">保存</NButton>
-        </NSpace>
-      </template>
-    </NModal>
-    <!-- 补录旧版原密钥弹窗 -->
-    <NModal v-model:show="bindVisible" :title="`补录原密钥 - ${bindKey?.keyName ?? ''}`" preset="card" style="width: 480px; max-width: 92vw" :mask-closable="!bindSaving">
-      <NSpace vertical :size="12">
-        <NAlert type="info" :show-icon="true">
-          该密钥由旧版创建，服务端仅保存了 SHA-256 哈希，无法反推出明文。如果您手头仍保存着原密钥（例如在客户端配置里），粘贴到下方并验证通过后，系统会加密保存以便后续随时查看或复制，不会改变密钥本身。
-        </NAlert>
-        <NForm label-placement="top">
-          <NFormItem label="原密钥">
-            <NInput v-model:value="bindPlainInput" placeholder="粘贴对应的 sk-... 原密钥" @keyup.enter="handleBindPlain" />
-          </NFormItem>
-        </NForm>
-      </NSpace>
-      <template #footer>
-        <NSpace justify="end">
-          <NButton :disabled="bindSaving" @click="bindVisible = false">取消</NButton>
-          <NButton type="primary" :loading="bindSaving" @click="handleBindPlain">校验并加密保存</NButton>
         </NSpace>
       </template>
     </NModal>

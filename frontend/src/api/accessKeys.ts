@@ -19,11 +19,6 @@ export async function getAccessKeyPlain(keyId: string): Promise<{ plainKey: stri
   return httpGet<{ plainKey: string }>(`/api/admin/access-keys/${keyId}/plain`)
 }
 
-// 旧版仅保留哈希的历史密钥可通过补录原密钥校验哈希后加密保存，后续即可按需查看或复制。
-export async function bindAccessKeyPlain(keyId: string, plainKey: string): Promise<{ hasPlainKey: boolean }> {
-  return httpPost<{ hasPlainKey: boolean }>(`/api/admin/access-keys/bind-plain/${keyId}`, { plainKey })
-}
-
 // 新建密钥（服务端静态加密保存明文，后续可随时按需查看或复制）。
 export async function createAccessKey(keyName: string, allowedRouteNames?: string[]): Promise<{ plainKey: string }> {
   return httpPost<{ plainKey: string }>('/api/admin/access-keys/create', { keyName, allowedRouteNames })

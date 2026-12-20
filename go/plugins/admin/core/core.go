@@ -6,7 +6,6 @@ package core
 
 import (
 	"context"
-	"crypto/subtle"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -918,7 +917,6 @@ func deref(s *string) string {
 func (p *Plugin) mountAccessKeys(r chi.Router) {
 	r.Get("/", p.listAccessKeys)
 	r.Get("/{keyId}/plain", p.accessKeyPlain)
-	r.Post("/bind-plain/{keyId}", p.bindAccessKeyPlain)
 	r.Post("/create", p.createAccessKey)
 	r.Post("/toggle/{keyId}", p.toggleAccessKey)
 	r.Post("/delete/{keyId}", p.deleteAccessKey)
@@ -1000,7 +998,7 @@ func (p *Plugin) createAccessKey(w http.ResponseWriter, r *http.Request) {
 	ok(w, map[string]any{"plainKey": plain, "keyId": k.Id, "keyName": k.KeyName, "isEnabled": k.IsEnabled, "hasPlainKey": true}, "密钥已创建（已加密保存，后续可随时查看或复制）")
 }
 
-// accessKeyPlain 按需返回已加密保存的密钥明文；旧版仅保留哈希且未补录的历史行返回 410 Gone。
+// accessKeyPlain 按需返回已加密保存的密钥明文；旧版未保存密文的历史行返回 410 Gone。
 func (p *Plugin) accessKeyPlain(w http.ResponseWriter, r *http.Request) {
 	keyID := chi.URLParam(r, "keyId")
 	var k domain.ProxyAccessKey
@@ -1014,50 +1012,11 @@ func (p *Plugin) accessKeyPlain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if strings.TrimSpace(k.PlainKey) == "" {
-		fail(w, http.StatusGone, "该历史密钥在旧版创建时未保存密文，无法从哈希反推；若您手头留有原密钥，可点击「补录密钥」校验后加密保存", "plain_key_gone")
+		fail(w, http.StatusGone, "该历史密钥未保存可取回的原文，无法查看或复制；如需使用可新建密钥", "plain_key_gone")
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	ok(w, map[string]any{"plainKey": k.PlainKey}, "")
-}
-
-// bindAccessKeyPlain 校验用户补录的原密钥与既有 AccessKeyHash 一致后，加密持久化以便后续查看/复制。
-func (p *Plugin) bindAccessKeyPlain(w http.ResponseWriter, r *http.Request) {
-	keyID := chi.URLParam(r, "keyId")
-	var in struct {
-		PlainKey string `json:"plainKey"`
-	}
-	if !readBody(w, r, &in) {
-		return
-	}
-	plain := strings.TrimSpace(in.PlainKey)
-	if plain == "" {
-		fail(w, 400, "plainKey 必填", domain.ErrValidation)
-		return
-	}
-	var k domain.ProxyAccessKey
-	found, err := storage.QueryFirst(r.Context(), p.d.Reader, &k, `LOWER(Id) = LOWER(?)`, keyID)
-	if err != nil {
-		fail(w, 500, err.Error(), domain.ErrInternal)
-		return
-	}
-	if !found {
-		fail(w, 404, "密钥不存在", domain.ErrNotFound)
-		return
-	}
-	actualHash := strings.ToUpper(metadata.AccessKeyHash(plain))
-	expectedHash := strings.ToUpper(strings.TrimSpace(k.AccessKeyHash))
-	if len(actualHash) != len(expectedHash) || subtle.ConstantTimeCompare([]byte(actualHash), []byte(expectedHash)) != 1 {
-		fail(w, 400, "输入的密钥与当前记录不匹配，请确认粘贴的是对应的原密钥", "plain_key_mismatch")
-		return
-	}
-	k.PlainKey = plain
-	if err := storage.Update(r.Context(), p.d.Writer, &k, `LOWER(Id) = LOWER(?)`, k.Id); err != nil {
-		fail(w, 500, err.Error(), domain.ErrInternal)
-		return
-	}
-	p.changed()
-	ok(w, map[string]any{"hasPlainKey": true}, "原密钥校验通过并已加密保存")
 }
 
 func (p *Plugin) toggleAccessKey(w http.ResponseWriter, r *http.Request) {

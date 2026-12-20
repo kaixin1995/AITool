@@ -230,7 +230,7 @@ func TestAdminSitesCRUD(t *testing.T) {
 	}
 }
 
-// G2.4：AccessKey 管理 + 按需读取明文 + 旧版仅哈希补录校验。
+// G2.4：AccessKey 管理 + 按需读取明文（旧版仅哈希行返回 410）。
 func TestAdminAccessKeys(t *testing.T) {
 	h := newAdminHarness(t)
 	code, body := h.do(t, "POST", "/api/admin/access-keys/create",
@@ -303,7 +303,7 @@ func TestAdminAccessKeys(t *testing.T) {
 		t.Fatalf("plain 不匹配: got=%q want=%q", plainWrap.Data.PlainKey, plain)
 	}
 
-	// 旧版仅哈希密钥：hasPlainKey=false，plain 返回 410，补录校验不匹配返回 400，匹配后可正常查看
+	// 旧版仅哈希密钥：hasPlainKey=false，plain 返回 410
 	legacyID := "legacy-key-0001"
 	legacyPlain := "sk-legacy-bind-test-00001111"
 	legacyHash := metadata.AccessKeyHash(legacyPlain)
@@ -320,18 +320,6 @@ func TestAdminAccessKeys(t *testing.T) {
 	code, body = h.do(t, "GET", "/api/admin/access-keys/"+legacyID+"/plain", nil)
 	if code != http.StatusGone {
 		t.Fatalf("旧密钥 plain 应 410, got %d %s", code, body)
-	}
-	code, body = h.do(t, "POST", "/api/admin/access-keys/bind-plain/"+legacyID, []byte(`{"plainKey":"sk-wrong-key"}`))
-	if code != http.StatusBadRequest || !strings.Contains(string(body), "plain_key_mismatch") {
-		t.Fatalf("错误补录应 400 plain_key_mismatch, got %d %s", code, body)
-	}
-	code, body = h.do(t, "POST", "/api/admin/access-keys/bind-plain/"+legacyID, []byte(`{"plainKey":"`+legacyPlain+`"}`))
-	if code != http.StatusOK || !strings.Contains(string(body), `"hasPlainKey":true`) {
-		t.Fatalf("正确补录应 200, got %d %s", code, body)
-	}
-	code, body = h.do(t, "GET", "/api/admin/access-keys/"+legacyID+"/plain", nil)
-	if code != http.StatusOK || jsonPathString(body, "data", "plainKey") != legacyPlain {
-		t.Fatalf("补录后 plain 应 200 且匹配原密钥, got %d %s", code, body)
 	}
 
 	// 路由候选经 AccessKey 白名单过滤的元数据联动已由 cache.Invalidate 驱动
