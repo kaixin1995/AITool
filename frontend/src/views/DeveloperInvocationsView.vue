@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { usePine } from '@/composables/usePine'
+
 import { computed, h, onMounted, onUnmounted, provide, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
@@ -47,6 +49,8 @@ import {
   type DeveloperToolTab,
   type ProtocolDiagnosticsPrefill
 } from './developerInvocationsState'
+
+const pine = usePine()
 
 interface DeveloperInvocationAttempt {
   attemptId: string
@@ -578,6 +582,10 @@ onUnmounted(() => {
   <div class="page-container developer-invocations-page">
     <PageHeader title="调试工具" subtitle="调用调试、会话用量和共享工具" />
 
+    <div v-if="pine" class="pine-tools pine-debug-heading">
+      <h3>{{ tabVisible('invocations') ? '诊断与配置' : '工具与配置' }}</h3>
+      <span class="pine-caption">{{ auth.status?.features?.developerEnabled ? '开发者功能已开启' : '开发者功能未开启，仅显示共享工具' }}</span>
+    </div>
     <NCard class="developer-tools-card" :content-style="{ padding: '16px' }">
       <NTabs v-model:value="activeTab" type="line" animated>
         <NTabPane v-if="tabVisible('invocations')" name="invocations" tab="调用调试">

@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { defineComponent } from 'vue'
+import { pineKey } from '@/composables/usePine'
+import { computed, provide, defineComponent } from 'vue'
 import {
   NConfigProvider,
   NMessageProvider,
@@ -27,7 +28,8 @@ const MessageBridge = defineComponent({
   }
 })
 
-const { naiveTheme, themeOverrides } = useTheme()
+const { skin, naiveTheme, themeOverrides } = useTheme()
+provide(pineKey, computed(() => skin.value === 'pine'))
 </script>
 
 <template>

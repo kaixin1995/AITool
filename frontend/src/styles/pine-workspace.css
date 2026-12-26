@@ -1,0 +1,313 @@
+/* Pine-only view controls. The other skins never render these components. */
+.pine-summary {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 1px;
+  margin: 0 0 18px;
+  background: var(--border-color-soft);
+  border: 1px solid var(--border-color-global);
+  border-radius: 14px;
+  box-shadow: var(--card-shadow);
+  overflow: hidden;
+}
+.pine-summary > div {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 4px 10px;
+  background: var(--bg-card);
+  padding: 16px clamp(12px, 1.4vw, 24px);
+}
+.pine-summary dt, .pine-caption, .pine-compose-meta, .pine-tools small {
+  color: var(--text-color-secondary);
+  font-size: 13px;
+  font-weight: 450;
+}
+.pine-summary dd {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 600;
+  letter-spacing: -.035em;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+}
+.pine-summary .good dd { color: var(--status-success-text); }
+.pine-summary .bad dd { color: var(--status-danger-text); }
+.pine-summary .warn dd { color: var(--status-warning-text); }
+.pine-tools, .pine-compose-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 0 0 14px;
+}
+.pine-tools h3 { margin: 0; font-size: 16px; font-weight: 620; color: var(--text-primary); }
+.pine-tools small { margin-left: 6px; font-variant-numeric: tabular-nums; }
+.pine-segments {
+  display: inline-flex;
+  flex-wrap: wrap;
+  padding: 3px;
+  gap: 2px;
+  border: 1px solid var(--border-color-global);
+  border-radius: 10px;
+  background: var(--bg-surface-soft);
+}
+.pine-segments button, .pine-prompts button {
+  border: 0;
+  border-radius: 7px;
+  padding: 6px 12px;
+  background: transparent;
+  color: var(--text-color-secondary);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 550;
+  cursor: pointer;
+}
+.pine-segments button { flex: 1 0 auto; }
+.pine-segments button[aria-pressed='true'] { background: var(--bg-card); color: var(--primary-color); box-shadow: 0 1px 4px #142f2620; }
+.pine-segments button:hover, .pine-prompts button:hover { background: var(--pine-wash); color: var(--primary-color); }
+.pine-avatar {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: var(--pine-wash);
+  color: var(--primary-color);
+  font-size: 16px;
+  font-weight: 650;
+}
+.pine-entry-search { padding: 14px 14px 0; }
+.pine-save-state { display: inline-block; color: var(--primary-color); font-size: 12px; margin-top: 6px; }
+.pine-prompts { display: flex; justify-content: center; flex-wrap: wrap; gap: 8px; pointer-events: auto; }
+.pine-prompts button { border: 1px solid var(--border-color-global); }
+
+/* Higher specificity than the views' scoped styles. Keep native scroll containers intact. */
+html[data-skin='pine'] .app-main .page-container { box-sizing: border-box; min-width: 0; }
+html[data-skin='pine'] .page-header-actions:empty { display: none; }
+html[data-skin='pine'] .page-header-actions .n-space { max-width: 100%; }
+html[data-skin='pine'] .n-input.pine-search { width: min(100%, 320px); }
+html[data-skin='pine'] .n-tabs-nav .n-tabs-tab { font-size: 14px; padding-block: 12px; }
+html[data-skin='pine'] .n-tabs-nav .n-tabs-bar { border-radius: 4px; }
+html[data-skin='pine'] .n-tabs .n-tab-pane { min-width: 0; }
+html[data-skin='pine'] .n-modal.n-card { max-width: calc(100vw - 24px); box-shadow: 0 24px 80px #081a1738; }
+html[data-skin='pine'] .n-modal .n-card-header { border-bottom: 1px solid var(--border-color-soft); padding: 18px 22px !important; }
+html[data-skin='pine'] .n-modal .n-card-header + .n-card__content { padding-top: 20px !important; }
+html[data-skin='pine'] .n-card.n-modal > .n-card__footer { padding: 16px 22px; border-top: 1px solid var(--border-color-soft); }
+html[data-skin='pine'] .n-drawer { max-width: 100vw; }
+html[data-skin='pine'] .n-drawer-body-content-wrapper { background: var(--bg-page); }
+html[data-skin='pine'] :is(.n-empty,.table-empty,.route-empty-state,.inspection-empty-state,.analytics-empty) { padding: 38px 16px; text-align: center; color: var(--text-color-secondary); }
+html[data-skin='pine'] .n-empty .n-empty__icon { color: var(--primary-color); opacity: .65; }
+html[data-skin='pine'] .n-data-table .n-data-table-tr.n-data-table-tr--striped:not(:hover) .n-data-table-td { background: var(--bg-card) !important; }
+html[data-skin='pine'] .n-data-table .n-data-table-tr.n-data-table-tr--checked .n-data-table-td { background: var(--pine-wash) !important; }
+
+/* Resources: site inventory, accounts, allowances, credentials and model library. */
+html[data-skin='pine'] .sites-page .site-bulk-toolbar { flex-wrap: wrap; align-items: center; justify-content: flex-start; gap: 12px; padding: 12px; border-radius: 10px; }
+html[data-skin='pine'] .site-bulk-toolbar .pine-caption { margin-right: auto; }
+html[data-skin='pine'] :is(.site-preview-table-wrap,.catalog-site-card,.site-quota-site,.budget-usage,.route-checkbox-grid,.oauth-model-list,.quota-compare-card,.ag-modal-quota-card,.inspection-card) {
+  border-radius: 12px;
+  border-color: var(--border-color-global);
+  background: var(--bg-card);
+}
+html[data-skin='pine'] :is(.site-protocols-row,.catalog-toolbar,.oauth-model-toolbar,.budget-limits,.site-quota-toolbar,.site-quota-toolbar-actions,.oauth-export-toolbar) { flex-wrap: wrap; gap: 10px; }
+html[data-skin='pine'] :is(.site-form-title,.quota-overview-title,.inspection-title,.catalog-progress-title) { font-weight: 650; color: var(--text-primary); }
+html[data-skin='pine'] :is(.plain-key-text,.masked-key-text,.model-id-code,.remote-model-name) { font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
+html[data-skin='pine'] .oauth-page .page-header-actions { justify-content: flex-start; width: 100%; padding: 12px; background: var(--bg-card); border: 1px solid var(--border-color-global); border-radius: 12px; box-sizing: border-box; }
+html[data-skin='pine'] .oauth-page .oauth-status-filter { margin-right: auto; }
+html[data-skin='pine'] .oauth-page .oauth-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 338px), 1fr)); gap: 16px; margin: 0; }
+html[data-skin='pine'] .oauth-grid .oauth-card { min-height: 0; background: var(--bg-card); padding: 18px; border-radius: 16px; }
+html[data-skin='pine'] .oauth-grid .oauth-card.selected { border-color: var(--primary-color); box-shadow: inset 0 0 0 1px var(--primary-color); }
+html[data-skin='pine'] .oauth-card .oauth-card-header { display: flex; gap: 10px; flex-wrap: wrap; min-height: 0; border-color: var(--border-color-soft); }
+html[data-skin='pine'] .oauth-card .oauth-card-header-main { flex: 1 1 150px; }
+html[data-skin='pine'] .oauth-card :is(.oauth-account-email,.oauth-source-meta,.oauth-window-reset) { color: var(--text-color-secondary); overflow-wrap: anywhere; }
+html[data-skin='pine'] .oauth-card :is(.oauth-ag-traffic-card,.oauth-wb-total-card,.oauth-window,.oauth-wb-group) { background: var(--bg-surface-soft); padding: 12px; border-radius: 10px; border-color: var(--border-color-soft); }
+html[data-skin='pine'] .oauth-card :is(.oauth-window-percent,.oauth-ag-quota-percent,.oauth-wb-bar-stat) { font-variant-numeric: tabular-nums; }
+html[data-skin='pine'] .oauth-card .oauth-card-meta { margin-top: auto; border-color: var(--border-color-soft); padding-top: 14px; }
+html[data-skin='pine'] .oauth-card .oauth-card-actions { gap: 6px; flex-wrap: wrap; }
+html[data-skin='pine'] .oauth-card .oauth-icon-button { width: 32px; height: 32px; border-radius: 8px; }
+html[data-skin='pine'] .oauth-card .oauth-icon-button.primary { color: var(--primary-color); background: var(--pine-wash); }
+html[data-skin='pine'] .oauth-card .oauth-icon-button.danger { color: var(--status-danger-text); background: var(--status-danger-bg); }
+html[data-skin='pine'] .models-page .model-toolbar { flex-wrap: wrap; gap: 12px; padding: 0; border: 0; background: none; }
+html[data-skin='pine'] .models-page .model-search-box { flex: 1 1 230px; min-width: 0; }
+html[data-skin='pine'] .models-page .vendor-group { border: none; box-shadow: none; border-radius: 0; }
+html[data-skin='pine'] .models-page .vendor-group-header { color: var(--text-primary); padding: 10px 0; background: transparent; }
+html[data-skin='pine'] .models-page .vendor-group-title { font-size: 17px; }
+html[data-skin='pine'] .models-page .vendor-group-subtitle { color: var(--text-color-secondary); }
+html[data-skin='pine'] .models-page .vendor-group-count { display: none; }
+html[data-skin='pine'] .models-page .vendor-group-icon { color: var(--primary-color); background: var(--pine-wash); border-radius: 10px; width: 38px; height: 38px; }
+html[data-skin='pine'] .models-page .vendor-model-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 268px), 1fr)); gap: 12px; padding: 4px 0; }
+html[data-skin='pine'] .models-page .model-card { min-height: 0; padding: 16px; gap: 12px; }
+html[data-skin='pine'] .models-page .model-card-actions { margin-top: auto; border-top: 1px solid var(--border-color-soft); padding-top: 12px; flex-wrap: wrap; }
+html[data-skin='pine'] .models-page .model-card-actions > :first-child { margin-right: auto; }
+
+/* Routing workbench */
+@media (min-width: 1100px) {
+  html[data-skin='pine'] .route-management-page :is(.route-layout,.compatibility-layout) { grid-template-columns: clamp(250px, 21vw, 320px) minmax(0, 1fr); gap: 16px; }
+  html[data-skin='pine'] .route-panel-left .entry-list { max-height: 56vh; overflow-y: auto; }
+}
+html[data-skin='pine'] .route-panel .route-panel-header { background: var(--bg-card); flex-wrap: wrap; }
+html[data-skin='pine'] .route-panel-title small { display: inline-block; font-size: 12px; margin-left: 5px; border-radius: 6px; background: var(--pine-wash); color: var(--primary-color); padding: 2px 7px; }
+html[data-skin='pine'] .route-panel .entry-item { border-radius: 9px; padding: 12px; }
+html[data-skin='pine'] .route-panel .entry-item.active { box-shadow: inset 3px 0 var(--primary-color); }
+html[data-skin='pine'] .route-panel .queue-card-header { background: var(--bg-card); color: var(--text-color-secondary); }
+html[data-skin='pine'] .route-panel .priority-num { background: var(--pine-wash); color: var(--primary-color); border-radius: 9px; }
+html[data-skin='pine'] .route-panel .route-item:not(.dragging):hover { background: var(--bg-surface-soft); }
+html[data-skin='pine'] :is(.account-pool-row,.pool-actions,.route-entry-actions,.availability-actions,.rules-header) { flex-wrap: wrap; }
+html[data-skin='pine'] .account-pool-row { padding: 18px; gap: 12px; }
+html[data-skin='pine'] .account-pool-row .pool-main { min-width: 0; overflow-wrap: anywhere; }
+html[data-skin='pine'] .compatibility-page .profile-item { border-radius: 10px; padding: 12px; }
+html[data-skin='pine'] :is(.pool-readonly-notice,.rules-tip,.editor-hint) { background: var(--pine-wash); color: var(--primary-color); border-color: var(--border-color-global); }
+
+/* Chat work area, prompt starters, reasoning and attempts */
+html[data-skin='pine'] .chat-page { height: auto; overflow: visible; }
+html[data-skin='pine'] .chat-page :is(.chat-admin-shell,.chat-admin-stage,.chat-admin-page) { height: auto; min-width: 0; overflow: visible; }
+html[data-skin='pine'] .chat-page .chat-admin-page { min-height: 0; }
+html[data-skin='pine'] .chat-admin-main .chat-card > .n-card__content { padding: 0 !important; }
+html[data-skin='pine'] .chat-admin-main .chat-toolbar { gap: 12px 18px; align-items: flex-end; padding: 16px; }
+html[data-skin='pine'] .chat-toolbar :is(.chat-toolbar-toggle-group,.chat-toolbar-actions) { height: auto; min-height: 34px; flex-wrap: wrap; }
+html[data-skin='pine'] .chat-admin-main .chat-toolbar-field-target { min-width: 0; flex: 1 1 100%; }
+html[data-skin='pine'] .chat-admin-main .chat-toolbar-actions { margin-left: auto; }
+html[data-skin='pine'] .chat-admin-main .chat-messages { min-height: 276px; padding: 18px; }
+html[data-skin='pine'] .chat-messages .chat-empty { inset: 0; gap: 10px; padding: 14px; text-align: center; font-size: 13px; }
+html[data-skin='pine'] .chat-empty svg { background: var(--pine-wash); color: var(--primary-color); padding: 14px; width: 34px; height: 34px; border-radius: 20px; }
+html[data-skin='pine'] .chat-empty strong { color: var(--text-primary); font-size: 18px; }
+html[data-skin='pine'] .chat-msg .chat-bubble { padding: 12px 16px; box-shadow: none; line-height: 1.7; }
+html[data-skin='pine'] .chat-card .n-card__footer { padding: 0 16px 14px; }
+html[data-skin='pine'] .chat-card .chat-input-area { padding-top: 0; }
+html[data-skin='pine'] .chat-input-wrapper .chat-send-btn { min-height: 40px; align-self: flex-end; }
+html[data-skin='pine'] .chat-input-wrapper .chat-input { min-width: 0; }
+html[data-skin='pine'] .chat-admin-side .chat-attempt-card { background: var(--bg-surface-soft); border-color: var(--border-color-global); }
+html[data-skin='pine'] .chat-admin-side .chat-attempt-detail-toggle { color: var(--primary-color); }
+html[data-skin='pine'] .chat-admin-side .chat-side-empty { padding: 14px; background: var(--bg-surface-soft); border-radius: 10px; }
+@media (min-width: 1200px) {
+  html[data-skin='pine'] .chat-page .chat-admin-page { grid-template-columns: minmax(0, 1.9fr) minmax(290px, 1fr); height: max(640px, calc(100dvh - 222px)); }
+}
+@media (max-width: 1199.98px) {
+  html[data-skin='pine'] .chat-page .chat-admin-main { height: max(660px, 78dvh); }
+  html[data-skin='pine'] .chat-admin-side .chat-side-card { min-height: 140px; max-height: 420px; }
+}
+
+/* Monitoring, logs, charts and developer tools */
+html[data-skin='pine'] :is(.analytics-filter-grid,.usage-logs-filter-grid) { grid-template-columns: repeat(auto-fit, minmax(min(100%, 185px), 1fr)); gap: 14px; }
+html[data-skin='pine'] :is(.analytics-filter-field,.filter-field):has(.pine-segments) { grid-column: span 2; }
+html[data-skin='pine'] :is(.analytics-filter,.analytics-panel,.analytics-analysis-chart-card,.model-group-card,.health-site-card,.trace-card,.trace-code-panel,.context-snapshot-card,.detail-summary-card,.trace-attempt-card) {
+  background: var(--bg-card); border: 1px solid var(--border-color-global); border-radius: 14px; box-shadow: var(--card-shadow);
+}
+html[data-skin='pine'] :is(.analytics-panel-header,.model-group-header,.trace-card-toggle,.inspection-table-head,.detection-table-head,.health-detail-panel,.trace-meta-chip,.chat-attempt-token-chip) { background: var(--bg-surface-soft); color: var(--text-primary); border-color: var(--border-color-soft); }
+html[data-skin='pine'] :is(.analytics-panel-title,.model-display-name,.form-section-title,.trace-card-title-row,.pane-title) { color: var(--text-primary); font-weight: 650; }
+html[data-skin='pine'] :is(.usage-logs-table,.health-overview-table,.history-table,.site-preview-table) th { background: var(--bg-surface-soft); color: var(--text-color-secondary); font-size: 12px; }
+html[data-skin='pine'] :is(.usage-logs-table,.health-overview-table,.history-table,.site-preview-table) td { font-variant-numeric: tabular-nums; border-color: var(--border-color-soft); }
+html[data-skin='pine'] .usage-logs-table tbody tr:hover td { background: var(--pine-wash); }
+html[data-skin='pine'] .usage-logs-page .usage-page-number.active { color: var(--bg-card); background: var(--primary-color); border-color: var(--primary-color); }
+html[data-skin='pine'] .usage-logs-page .usage-logs-filter-toggle { color: var(--text-primary); }
+html[data-skin='pine'] .usage-logs-page .usage-logs-cost-card { background: var(--pine-wash); }
+html[data-skin='pine'] .usage-logs-page .usage-logs-cost-value { color: var(--primary-color); }
+html[data-skin='pine'] :is(.trace-pre,.chat-attempt-detail-pre,.simulator-pre,.site-json-preview,.migration-preview,.chat-side-pre) { background: var(--bg-surface-soft); color: var(--text-primary); border-color: var(--border-color-global); font: 12px/1.7 ui-monospace, Consolas, monospace; }
+html[data-skin='pine'] :is(.trace-page-header,.trace-toolbar,.detection-toolbar,.detection-toolbar-actions,.health-form-row,.task-card-header,.trace-panel-header,.trace-basic-grid,.trace-pagination-bar,.model-group-actions) { flex-wrap: wrap; gap: 12px; }
+html[data-skin='pine'] .developer-tools-card .trace-overview-card { background: var(--bg-surface-soft); border: 1px solid var(--border-color-soft); border-radius: 12px; }
+html[data-skin='pine'] .trace-overview-card-primary .trace-overview-value { color: var(--primary-color); }
+html[data-skin='pine'] .trace-overview-card-danger .trace-overview-value { color: var(--status-danger-text); }
+html[data-skin='pine'] .trace-overview-card-warning .trace-overview-value { color: var(--status-warning-text); }
+html[data-skin='pine'] .trace-card .trace-code-panel-danger { border-color: var(--status-danger-text); }
+html[data-skin='pine'] .model-health-page .form-card, html[data-skin='pine'] .task-card { border: 1px solid var(--border-color-global); }
+html[data-skin='pine'] :is(.health-field,.detection-toolbar-left,.task-form-grid > *, .trace-page-header > *, .trace-toolbar > *) { min-width: 0; max-width: 100%; }
+html[data-skin='pine'] .model-group-card.pinned { border-color: var(--primary-color); }
+html[data-skin='pine'] .detection-table .detection-row:hover { background: var(--pine-wash); }
+
+/* Settings: section rail at desktop widths, horizontal tabs on small screens. */
+html[data-skin='pine'] .settings-stack .settings-card { border-radius: 14px; }
+html[data-skin='pine'] .settings-card .settings-card-title { padding-bottom: 14px; border-bottom: 1px solid var(--border-color-soft); font-weight: 650; }
+html[data-skin='pine'] .settings-page .settings-grid { gap: 10px 22px; }
+html[data-skin='pine'] .settings-grid :is(.n-form-item,.n-form-item-blank,.n-input,.n-input-number,.n-select) { max-width: 100%; min-width: 0; }
+html[data-skin='pine'] .settings-page .tab-save-bar { display: flex; justify-content: flex-end; border-top: 1px solid var(--border-color-soft); padding-top: 14px; }
+html[data-skin='pine'] .settings-stack .danger-card { border-color: var(--status-danger-text); }
+html[data-skin='pine'] .settings-stack .danger-title { color: var(--status-danger-text); }
+@media (min-width: 1150px) {
+  html[data-skin='pine'] .settings-tabs > .n-tabs-nav { align-self: flex-start; padding: 10px; width: 174px; background: var(--bg-card); border: 1px solid var(--border-color-global); border-radius: 14px; }
+  html[data-skin='pine'] .settings-tabs > .n-tabs-nav .n-tabs-tab { justify-content: flex-start; border-radius: 8px; padding: 12px 16px; }
+  html[data-skin='pine'] .settings-tabs > .n-tabs-nav .n-tabs-tab--active { background: var(--pine-wash); }
+  html[data-skin='pine'] .settings-tabs > .n-tabs-nav .n-tabs-bar { display: none; }
+}
+@media (max-width: 1099px) {
+  html[data-skin='pine'] .route-management-page :is(.route-layout,.compatibility-layout) { grid-template-columns: minmax(0, 1fr); }
+  html[data-skin='pine'] .route-panel .entry-list { max-height: 280px; overflow-y: auto; }
+}
+@media (max-width: 800px) {
+  .pine-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .pine-summary dd { font-size: 20px; }
+  html[data-skin='pine'] :is(.usage-logs-summary-grid,.trace-overview-grid,.analytics-kpi-grid) { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  html[data-skin='pine'] :is(.usage-logs-cost-card,.analytics-kpi-tokens-card) { grid-column: 1 / -1; }
+  html[data-skin='pine'] .usage-logs-table :is(th,td):first-child { position: static; }
+  html[data-skin='pine'] :is(.analytics-grid,.analytics-analysis-chart-grid,.trace-detail-grid,.trace-attempt-body-grid,.task-form-grid,.clear-logs-grid,.simulator-panel-grid,.simulator-config-grid,.quota-compare-grid) { grid-template-columns: minmax(0, 1fr); }
+  html[data-skin='pine'] :is(.route-panel,.model-health-page) :is(.route-add-box,.health-form-row) { grid-template-columns: minmax(0, 1fr); }
+  html[data-skin='pine'] :is(.usage-logs-filter-header,.usage-logs-filter-header-actions,.usage-logs-pagination,.usage-logs-pagination-wrap,.model-group-header,.account-pool-row,.settings-switch-inline,.site-import-actions,.stability-actions) { flex-wrap: wrap; }
+  html[data-skin='pine'] .settings-page .settings-grid > .n-form-item { width: 100%; }
+}
+@media (max-width: 540px) {
+  html[data-skin='pine'] :is(.analytics-filter-field,.filter-field):has(.pine-segments) { grid-column: 1/-1; }
+  html[data-skin='pine'] :is(.analytics-filter-grid,.usage-logs-filter-grid) { grid-template-columns: minmax(0, 1fr); }
+  html[data-skin='pine'] :is(.analytics-filter-body,.model-group-header,.route-panel-header,.route-add-box,.route-create-box) { padding: 12px; }
+  html[data-skin='pine'] .page-header .page-header-actions { gap: 6px; }
+  html[data-skin='pine'] .page-header-actions .n-button { padding-inline: 10px; }
+  html[data-skin='pine'] .oauth-page .page-header-actions .n-select { flex: 1 1 120px; min-width: 0; }
+  html[data-skin='pine'] .n-input.pine-search { width: 100%; }
+  html[data-skin='pine'] .model-toolbar .model-search-box { flex-basis: 100%; }
+  html[data-skin='pine'] .chat-toolbar .chat-toolbar-field-target { flex: 0 0 auto; }
+  html[data-skin='pine'] .chat-admin-main .chat-toolbar-actions { margin: 0; }
+  html[data-skin='pine'] .chat-page .chat-admin-main { height: auto; min-height: 0; }
+  html[data-skin='pine'] .chat-admin-main .chat-messages { min-height: 320px; max-height: 56dvh; flex: 1 1 auto; }
+  html[data-skin='pine'] .chat-input-wrapper .chat-send-btn { width: 100%; }
+  html[data-skin='pine'] .chat-admin-main .chat-card { height: auto; }
+  html[data-skin='pine'] .pine-segments button { padding-inline: 8px; }
+}
+
+/* Login and first-run setup share the same illustration and form width. */
+html[data-skin='pine'] .login-container { height: auto; min-height: 100dvh; gap: clamp(36px, 7vw, 120px); }
+html[data-skin='pine'] .login-container .login-card { width: min(100%, 410px); padding: 12px; }
+html[data-skin='pine'] .login-card .login-header { text-align: left; }
+.pine-welcome { color: #f5faf5; width: min(40vw, 480px); }
+.pine-wordmark { display: flex; align-items: center; gap: 8px; color: #c8edbf; font-size: 21px; font-weight: 650; }
+.pine-welcome h1 { font-size: clamp(30px, 3vw, 46px); margin: 28px 0 8px; letter-spacing: -.025em; }
+.pine-welcome p { color: #bed6c9; font-size: 15px; }
+.pine-ridges { display: block; margin-top: 28px; width: 100%; border-radius: 0 0 18px 18px; }
+.pine-warning { color: var(--status-warning-text); font-size: 13px; }
+html[data-skin='pine'] .pricing-panel .pricing-vendor-chip.active { background: var(--pine-wash); color: var(--primary-color); border-color: var(--primary-color); }
+html[data-skin='pine'] .pricing-panel .pricing-input:focus { background: var(--bg-input); border-color: var(--primary-color); }
+html[data-skin='pine'] .pricing-panel .pricing-table th { background: var(--bg-surface-soft); color: var(--text-color-secondary); }
+html[data-skin='pine'] .models-page .vendor-summary-card .vendor-summary-header { background: var(--bg-surface-soft); border-color: var(--border-color-soft); }
+html[data-skin='pine'] .models-page .vendor-summary-card .vendor-summary-name { color: var(--text-primary); }
+html[data-skin='pine'] .models-page .vendor-summary-card .vendor-summary-meta { color: var(--text-color-secondary); }
+html[data-skin='pine'] .route-panel .availability-popover { flex-wrap: wrap; }
+html[data-skin='pine'] .route-panel .availability-hint { white-space: normal; }
+html[data-skin='pine'] .route-panel .route-add-box { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+html[data-skin='pine'] .route-panel .route-add-field { min-width: 0; }
+html[data-skin='pine'] .route-panel .candidate-mode-field { max-width: none; }
+@media (max-width: 840px) {
+  html[data-skin='pine'] .login-container { flex-direction: column; gap: 22px; }
+  .pine-welcome { width: auto; }
+  .pine-welcome :is(h1,p,.pine-ridges) { display: none; }
+}
+@media (max-width: 640px) {
+  html[data-skin='pine'] .route-panel .route-add-box { grid-template-columns: minmax(0,1fr); }
+  html[data-skin='pine'] .route-panel .route-item { grid-template-columns: auto auto minmax(0,1fr) auto; gap: 8px; padding: 14px 10px; }
+  html[data-skin='pine'] .route-item .availability-trigger { grid-column: 1 / 3; }
+  html[data-skin='pine'] .route-item .route-actions { grid-column: 3 / -1; justify-content: flex-end; flex-wrap: wrap; }
+  html[data-skin='pine'] .route-item .time-range-fields { flex-wrap: wrap; }
+  html[data-skin='pine'] .n-modal :is(.n-form-item-blank,.n-select,.n-input,.n-input-number) { min-width: 0; max-width: 100%; }
+  html[data-skin='pine'] :is(.vendor-definition-grid,.vendor-rule-row,.usage-logs-custom-range-row,.analytics-custom-range-row) { grid-template-columns: minmax(0,1fr); }
+  html[data-skin='pine'] :is(.n-modal .n-card-header__main,.n-modal .n-form-item-label,.n-drawer-header__main) { overflow-wrap: anywhere; white-space: normal; }
+}
+
+/* Fixed action columns can cover the entire data area on compact screens. */
+html[data-skin='pine'] :is(.keys-page,.sites-page,.diagnostic-dumps-tab) .n-data-table { container-type: inline-size; }
+@container (max-width: 760px) {
+  html[data-skin='pine'] .n-data-table :is(.n-data-table-th--fixed-right,.n-data-table-td--fixed-right) {
+    position: static !important;
+    box-shadow: none;
+  }
+  html[data-skin='pine'] .n-data-table :is(.n-data-table-th--fixed-right,.n-data-table-td--fixed-right)::before { display: none; }
+}

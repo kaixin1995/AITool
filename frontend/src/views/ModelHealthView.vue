@@ -1,10 +1,14 @@
 <script setup lang="ts">
+import { usePine } from '@/composables/usePine'
+
 import { computed, onMounted, ref, watch } from 'vue'
 import { NButton, NCard, NEmpty, NInput, NPopconfirm, NSelect, useMessage } from 'naive-ui'
 import * as api from '@/api/modelHealth'
 import type { ModelHealthMonitoredModel, ModelHealthDashboard, ModelHealthTimelineSegment } from '@/api/modelHealth'
 import PageHeader from '@/components/PageHeader.vue'
 import { modelHealthSuccessColor } from './modelHealthState'
+
+const pine = usePine()
 
 const props = withDefaults(defineProps<{ embedded?: boolean }>(), { embedded: false })
 const message = useMessage()
@@ -142,6 +146,7 @@ onMounted(load)
   <div :class="{ 'page-container': !props.embedded, 'model-health-page': true }">
     <PageHeader v-if="!props.embedded" title="模型健康看板" subtitle="监控指定模型在各站点的健康状态和检测历史" />
 
+    <div v-if="pine" class="pine-tools"><h3>模型监控</h3><span class="pine-caption">已监控 {{ monitored.length }} 个模型 · 可添加 {{ availableModels.length }} 个</span></div>
     <NCard class="form-card health-add-card" :bordered="false">
       <div class="form-section-title">添加监控模型</div>
       <div class="health-form-row add-monitor-row">
@@ -179,7 +184,7 @@ onMounted(load)
 
     <div v-if="!loading && monitored.length === 0" class="table-wrapper">
       <div class="table-empty">
-        <div class="table-empty-icon">💊</div>
+        <div v-if="!pine" class="table-empty-icon">💊</div>
         <div class="table-empty-text">暂未配置监控模型，请在上方选择模型添加</div>
       </div>
     </div>

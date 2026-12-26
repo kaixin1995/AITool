@@ -46,7 +46,7 @@ import { getUsageSourceLabel, usageSourceOptions } from './usageSource'
 import { useCurrency } from '@/composables/useCurrency'
 import { getModelPricing } from '@/api/models'
 
-const { isDark } = useTheme()
+const { isDark, skin } = useTheme()
 const { currency, usdToCny, isCny, formatTotalCost, setUsdToCny } = useCurrency()
 
 /** 图表数值用的 4 位小数（成本金额常用毫厘级精度）。 */
@@ -484,12 +484,12 @@ const analysisMetricCards = computed<AnalysisMetricCard[]>(() => {
   ]
 })
 
-const PRIMARY = '#3b82f6'
-const SUCCESS = '#10b981'
-const WARNING = '#f59e0b'
-const DANGER = '#ef4444'
-const CACHED = '#6366f1'
-const CYAN = '#06b6d4'
+function chartColors() {
+  if (skin.value !== 'pine') return ['#3b82f6', '#10b981', '#f59e0b', '#ef4444', '#6366f1', '#06b6d4']
+  return isDark.value
+    ? ['#86dfbc', '#bad97d', '#f2bd70', '#ff9688', '#c4acec', '#81c2e2']
+    : ['#11654f', '#7c9937', '#bf791d', '#bd493a', '#8162ac', '#3688ad']
+}
 
 type TooltipItem = {
   axisValueLabel?: string
@@ -534,6 +534,7 @@ function bindChartClick(
 }
 
 function renderCharts(): void {
+  const [PRIMARY, SUCCESS, WARNING, DANGER, CACHED, CYAN] = chartColors()
   const d = dashboard.value
   if (!d) return
 
@@ -806,16 +807,34 @@ function renderCharts(): void {
   }
 
   if (isDark.value) {
-    const overrides = darkChartOverrides()
-    ;(Object.keys(charts.value) as ChartKey[]).forEach((key) => {
-      charts.value[key]?.setOption(overrides, false)
-    })
+    for (const key of Object.keys(charts.value) as ChartKey[]) {
+      if (key === 'analysisOverview' || key === 'analysisMetrics') continue
+      const chart = charts.value[key]
+      if (chart) applyDarkAxes(chart)
+    }
   }
 
   renderAnalysisCharts()
 }
 
+// ECharts 按索引合并轴样式；只传一个对象会漏掉双轴图的右轴。
+function applyDarkAxes(chart: ECharts): void {
+  const axes = chart.getOption().yAxis
+  if (!Array.isArray(axes) || !axes.length) return
+  const overrides = darkChartOverrides()
+  chart.setOption({ ...overrides, yAxis: axes.map(() => overrides.yAxis) })
+}
+
 function renderAnalysisCharts(): void {
+  drawBreakdown()
+  // 细分维度切换也会以 notMerge 重建图表，必须在重建后应用主题。
+  if (!isDark.value || !activeAnalysisHasData.value) return
+  if (charts.value.analysisOverview) applyDarkAxes(charts.value.analysisOverview)
+  if (charts.value.analysisMetrics) applyDarkAxes(charts.value.analysisMetrics)
+}
+
+function drawBreakdown(): void {
+  const [PRIMARY, SUCCESS, WARNING, DANGER, CACHED, CYAN] = chartColors()
   if (!dashboard.value || !activeAnalysisHasData.value) return
 
   const overviewChart = initChart('analysisOverview')
@@ -850,6 +869,7 @@ function renderAnalysisCharts(): void {
       },
       series: [{
         type: 'sankey',
+        label: { color: isDark.value ? '#dbeae4' : '#40564f' },
         left: 12,
         right: 12,
         top: 12,
@@ -1003,9 +1023,12 @@ watch(rangeType, (value) => {
   if (shouldAutoLoadAnalytics(value)) void load()
 })
 watch([bucketType, protocolType, modelName, source, siteId, accessKeyId], () => { void load() })
-watch(isDark, () => {
-  if (dashboard.value?.summary.totalRequests) renderCharts()
-})
+watch([isDark, skin], () => {
+  // ECharts merges options by default. Drop the old axes and text colors on theme changes.
+  if (!dashboard.value?.summary.totalRequests) return
+  for (const key of Object.keys(charts.value) as ChartKey[]) disposeChart(key)
+  renderCharts()
+}, { flush: 'post' })
 watch(activeAnalysisDimension, async () => {
   await nextTick()
   renderAnalysisCharts()
@@ -1038,7 +1061,10 @@ watch(activeAnalysisDimension, async () => {
           <div class="analytics-filter-grid">
             <label class="analytics-filter-field">
               <span class="form-label">时间范围</span>
-              <NSelect v-model:value="rangeType" :options="rangeOptions" />
+              <div v-if="skin === 'pine'" class="pine-segments" role="group" aria-label="分析时间范围">
+                <button v-for="opt in rangeOptions" :key="String(opt.value)" type="button" :aria-pressed="rangeType === opt.value" @click="rangeType = String(opt.value)">{{ opt.value === 'custom' ? '自定义' : opt.label }}</button>
+              </div>
+              <NSelect v-else v-model:value="rangeType" :options="rangeOptions" />
             </label>
             <label class="analytics-filter-field">
               <span class="form-label">统计粒度</span>

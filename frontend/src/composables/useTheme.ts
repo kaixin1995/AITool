@@ -1,7 +1,8 @@
+import { pineTheme } from './pineTheme'
 import { computed, ref, watch } from 'vue'
 import { darkTheme, type GlobalThemeOverrides } from 'naive-ui'
 
-export type SkinMode = 'classic' | 'modern' | 'cpa'
+export type SkinMode = 'classic' | 'modern' | 'cpa' | 'pine'
 
 const THEME_KEY = 'aitool.theme'
 const SKIN_KEY = 'aitool.skin'
@@ -18,7 +19,7 @@ function loadInitialTheme(): boolean {
 
 function loadInitialSkin(): SkinMode {
   const stored = localStorage.getItem(SKIN_KEY)
-  if (stored === 'modern' || stored === 'classic' || stored === 'cpa') {
+  if (stored === 'modern' || stored === 'classic' || stored === 'cpa' || stored === 'pine') {
     return stored
   }
   return 'modern'
@@ -267,6 +268,8 @@ export function useTheme() {
   const naiveTheme = computed(() => (isDark.value ? darkTheme : null))
   const effectiveOverrides = computed(() => {
     switch (skin.value) {
+      case 'pine':
+        return pineTheme(isDark.value)
       case 'cpa':
         return isDark.value ? cpaDarkOverrides : cpaThemeOverrides
       case 'classic':
@@ -286,7 +289,7 @@ export function useTheme() {
   }
 
   function toggleSkin(): void {
-    const skins: SkinMode[] = ['modern', 'classic', 'cpa']
+    const skins: SkinMode[] = ['modern', 'classic', 'cpa', 'pine']
     const nextIdx = (skins.indexOf(skin.value) + 1) % skins.length
     skin.value = skins[nextIdx]
   }

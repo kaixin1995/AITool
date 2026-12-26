@@ -1,8 +1,12 @@
 <script setup lang="ts">
+import { usePine } from '@/composables/usePine'
+
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { NCard, NSelect, NInput, NButton, NSwitch, useMessage, type SelectOption } from 'naive-ui'
 import * as chatApi from '@/api/chat'
 import type { ChatModelTarget, ChatAttemptResult, ChatSendResult } from '@/api/chat'
+
+const pine = usePine()
 
 interface Message { role: 'user' | 'assistant'; content: string; reasoning?: string; error?: boolean; createdAt: number; streaming?: boolean; reasoningEnabled?: boolean; durationMs?: number }
 
@@ -289,8 +293,15 @@ onUnmounted(() => {
 
           <div ref="messagesContainer" class="chat-messages">
             <div v-if="messages.length === 0" class="chat-empty">
-              <div class="chat-empty-icon">💬</div>
-              <div>选择站点模型后输入问题开始对话</div>
+              <template v-if="pine">
+                <svg viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 8h28v21H16l-8 6v-6H6zM13 16h14M13 22h9"/></svg>
+                <strong>{{ targets.length ? '测试一次模型响应' : '暂无可用站点模型' }}</strong>
+                <span>{{ targets.length ? '选择站点模型，输入问题或使用示例。' : '请先配置站点和模型映射，再刷新候选。' }}</span>
+                <div v-if="targets.length && !input" class="pine-prompts">
+                  <button v-for="prompt in ['用一句话介绍你自己。', '请用 JSON 返回三个城市名。']" :key="prompt" type="button" @click="input = prompt">{{ prompt }}</button>
+                </div>
+              </template>
+              <template v-else><div class="chat-empty-icon">💬</div><div>选择站点模型后输入问题开始对话</div></template>
             </div>
             <div v-for="(msg, idx) in messages" :key="idx" :class="['chat-msg', msg.role]">
               <div :class="['chat-bubble', msg.role === 'user' ? 'chat-bubble-user' : msg.error ? 'chat-bubble-error' : 'chat-bubble-ai']">
@@ -302,6 +313,7 @@ onUnmounted(() => {
 
           <template #footer>
             <div class="chat-input-area">
+              <div v-if="pine" class="pine-compose-meta"><span>{{ enableStreaming ? '流式响应' : '完整响应' }} · {{ enableReasoning ? '开启思考' : '标准模式' }}</span><span>{{ input.length }} 字符</span></div>
               <div class="chat-input-wrapper">
                 <NInput
                   v-model:value="input"

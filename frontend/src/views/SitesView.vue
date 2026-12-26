@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { usePine } from '@/composables/usePine'
+import PineSummary from '@/components/PineSummary.vue'
+
 import { computed, h, onBeforeUnmount, onMounted, reactive, ref, watch, type VNode } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
@@ -26,6 +29,8 @@ import {
   buildVendorPresetOptions,
   findVendorPreset
 } from './siteVendorPresets'
+
+const pine = usePine()
 
 const message = useMessage()
 const dialog = useDialog()
@@ -61,7 +66,18 @@ watch(() => route.hash, () => {
 const proxyFeatureEnabled = computed(() => auth.status?.features?.developerTabs?.proxyProfiles ?? true)
 const loading = ref(false)
 const sites = ref<SiteListItem[]>([])
+const siteKeyword = ref('')
+const visibleSites = computed(() => {
+  const term = siteKeyword.value.trim().toLowerCase()
+  if (!pine.value || !term) return sites.value
+  return sites.value.filter(s => [s.name, s.baseUrl, s.protocolType].some(v => v?.toLowerCase().includes(term)))
+})
 const checkedRowKeys = ref<Array<string | number>>([])
+const hasHiddenSelection = computed(() => {
+  if (!pine.value || !checkedRowKeys.value.length) return false
+  const ids = new Set(visibleSites.value.map(s => s.id))
+  return checkedRowKeys.value.some(id => !ids.has(String(id)))
+})
 const proxyProfiles = ref<ProxyProfile[]>([])
 
 async function loadProxyProfiles(): Promise<void> {
@@ -216,6 +232,7 @@ async function handleSave(): Promise<void> {
       message.success('站点已更新')
     } else {
       await sitesApi.createSite(form)
+      siteKeyword.value = ''
       message.success('站点已创建')
     }
     showModal.value = false
@@ -253,6 +270,10 @@ function handleDeleteWithConfirm(row: SiteListItem): void {
 async function handleBulkDelete(): Promise<void> {
   if (checkedRowKeys.value.length === 0) {
     message.warning('请先选择要删除的站点')
+    return
+  }
+  if (hasHiddenSelection.value) {
+    message.warning('有选中站点不在当前结果内，请清除筛选或重新选择')
     return
   }
   const ids = checkedRowKeys.value.map(String)
@@ -998,13 +1019,21 @@ onBeforeUnmount(handleCatalogClosed)
       </template>
     </PageHeader>
 
+    <PineSummary v-if="pine && !loading" :items="[
+      ['全部站点', sites.length], ['已启用', sites.filter(s => s.isEnabled).length, 'good'],
+      ['已停用', sites.filter(s => !s.isEnabled).length], ['站点密钥', sites.reduce((n, s) => n + (s.keyCount ?? 0), 0)]
+    ]" />
     <NCard>
       <NTabs v-model:value="activeTab" type="line">
         <NTabPane name="sites" tab="站点列表">
           <div class="site-bulk-toolbar">
+            <NInput v-if="pine" v-model:value="siteKeyword" class="pine-search" placeholder="搜索站点、地址或协议" clearable />
+            <span v-if="pine" class="pine-caption">匹配 {{ visibleSites.length }} 个站点</span>
+            <span v-if="hasHiddenSelection" role="status" class="pine-warning">有选中项被筛选隐藏，已暂停批量删除</span>
+            <NButton v-if="pine && checkedRowKeys.length" size="small" @click="checkedRowKeys = []">清除选择</NButton>
             <NPopconfirm @positive-click="handleBulkDelete">
               <template #trigger>
-                <NButton size="small" type="error" secondary :disabled="checkedRowKeys.length === 0">批量删除（{{ checkedRowKeys.length }}）</NButton>
+                <NButton size="small" type="error" secondary :disabled="checkedRowKeys.length === 0 || hasHiddenSelection">批量删除（{{ checkedRowKeys.length }}）</NButton>
               </template>
               确认批量删除选中的 {{ checkedRowKeys.length }} 个站点？关联映射和路由规则会一并清理。
             </NPopconfirm>
@@ -1012,7 +1041,7 @@ onBeforeUnmount(handleCatalogClosed)
           <NDataTable
             v-model:checked-row-keys="checkedRowKeys"
             :columns="columns"
-            :data="sites"
+            :data="visibleSites"
             :loading="loading"
             :row-key="(row: SiteListItem) => row.id"
             :pagination="{ pageSize: 20 }"
@@ -1070,8 +1099,9 @@ onBeforeUnmount(handleCatalogClosed)
             v-model:value="form.apiKey"
             type="password"
             show-password-on="click"
-            :placeholder="apiKeyPlaceholder"
+            :placeholder="pine ? '请输入站点密钥' : apiKeyPlaceholder"
           />
+          <template v-if="pine" #feedback><span class="pine-caption">{{ apiKeyPlaceholder }}</span></template>
         </NFormItem>
         <NFormItem>
           <template #label>

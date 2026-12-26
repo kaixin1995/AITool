@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { usePine } from '@/composables/usePine'
+import PineSummary from '@/components/PineSummary.vue'
+
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { NCard, NButton, NTag, NEmpty, NInput, NProgress, useMessage } from 'naive-ui'
 import * as api from '@/api/detection'
@@ -17,6 +20,8 @@ import {
   togglePinDetectionModel,
   type DetectionModelOrderPrefs
 } from './detectionState'
+
+const pine = usePine()
 
 interface DetectionProgressState extends ProbeProgress {
   successCount: number
@@ -55,6 +60,13 @@ const filteredGroups = computed(() => {
   )
 })
 
+const detectionTotals = computed(() => filteredGroups.value.reduce((totals, group) => {
+  const { success, fail } = getGroupStatusSummary(group)
+  totals.success += success
+  totals.fail += fail
+  totals.other += group.sites.length - success - fail
+  return totals
+}, { success: 0, fail: 0, other: 0 }))
 const visibleModelIds = computed(() => filteredGroups.value.map(g => g.modelLibraryItemId))
 
 function getGroupStatusSummary(group: DetectionModelGroup): { success: number; fail: number } {
@@ -323,6 +335,10 @@ onBeforeUnmount(() => {
       </template>
     </PageHeader>
 
+    <PineSummary v-if="pine && !loading" :items="[
+      ['筛选后模型', filteredGroups.length], ['成功映射', detectionTotals.success, 'good'],
+      ['失败映射', detectionTotals.fail, 'bad'], ['待检及其他', detectionTotals.other]
+    ]" />
     <NCard size="small" class="detection-toolbar-card">
       <div class="detection-toolbar">
         <div class="detection-toolbar-left">

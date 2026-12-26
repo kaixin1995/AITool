@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { usePine } from '@/composables/usePine'
+import PineSummary from '@/components/PineSummary.vue'
+
 import { computed, h, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { NCard, NButton, NSpace, NDataTable, NTag, NModal, NForm, NFormItem, NInput, NInputNumber, NSelect, NPopconfirm, NAlert, NCheckbox, NCheckboxGroup, NEmpty, useMessage, type DataTableColumns } from 'naive-ui'
 import PageHeader from '@/components/PageHeader.vue'
@@ -6,6 +9,8 @@ import * as api from '@/api/accessKeys'
 import * as routesApi from '@/api/routes'
 import type { AccessKeyItem } from '@/api/accessKeys'
 import { httpGet, httpPost } from '@/api/http'
+
+const pine = usePine()
 
 type BudgetPeriod = 'day' | 'week' | 'month'
 interface KeyBudget { keyId: string; period: BudgetPeriod; tokenLimit: number; costLimitUsd: number }
@@ -15,6 +20,11 @@ interface BudgetConfiguration { revision: string; budgets: KeyBudget[]; [key: st
 const message = useMessage()
 const loading = ref(false)
 const items = ref<AccessKeyItem[]>([])
+const keySearch = ref('')
+const visibleKeys = computed(() => {
+  const term = keySearch.value.trim().toLowerCase()
+  return pine.value && term ? items.value.filter(k => k.keyName.toLowerCase().includes(term)) : items.value
+})
 const showModal = ref(false)
 const newKeyName = ref('')
 const newKeyPlain = ref('')
@@ -121,9 +131,17 @@ watch(budgetVisible, visible => {
     budgetLoading.value = false
   }
 }, { flush: 'sync' })
+// 搜索或切换皮肤后恢复掩码，迟到的明文响应也不能重新展示。
+let revealVersion = 0
+function maskKeys(): void {
+  revealVersion++
+  revealedKeys.value = {}
+  revealingKeyId.value = null
+}
+watch([pine, keySearch], maskKeys, { flush: 'sync' })
 onBeforeUnmount(() => {
   budgetRequestSequence++
-  revealedKeys.value = {}
+  maskKeys()
 })
 
 // 可用路由入口列表（供权限选择）
@@ -182,6 +200,7 @@ async function handleCreate(): Promise<void> {
   saving.value = true
   try {
     const result = await api.createAccessKey(newKeyName.value.trim(), newKeyRoutes.value)
+    keySearch.value = ''
     newKeyPlain.value = result.plainKey
     message.success('密钥已创建并加密保存，后续可在列表中随时查看或复制')
     await load()
@@ -226,14 +245,16 @@ async function handleToggleReveal(row: AccessKeyItem): Promise<void> {
     return
   }
   if (revealingKeyId.value) return
+  const version = revealVersion
   revealingKeyId.value = row.id
   try {
     const { plainKey } = await api.getAccessKeyPlain(row.id)
+    if (version !== revealVersion || !items.value.some(k => k.id === row.id)) return
     revealedKeys.value = { ...revealedKeys.value, [row.id]: plainKey }
   } catch (e) {
     message.error((e as Error).message)
   } finally {
-    revealingKeyId.value = null
+    if (version === revealVersion) revealingKeyId.value = null
   }
 }
 
@@ -348,7 +369,7 @@ onMounted(load)
 </script>
 
 <template>
-  <div class="page-container">
+  <div class="page-container keys-page">
     <PageHeader title="访问密钥管理" subtitle="管理代理访问密钥、路由权限与每日 / 每周 / 每月用量预算">
       <template #actions>
         <NButton type="primary" :disabled="!routeEntriesReady" @click="openCreate">新建密钥</NButton>
@@ -365,8 +386,15 @@ onMounted(load)
         <NButton size="small" :loading="routeEntriesLoading" @click="loadRouteEntries">重试</NButton>
       </div>
     </NAlert>
+    <PineSummary v-if="pine && !loading" :items="[
+      ['访问密钥', items.length], ['启用中', items.filter(k => k.isEnabled).length, 'good'],
+      ['已停用', items.filter(k => !k.isEnabled).length], ['无可用明文', items.filter(k => k.hasPlainKey === false).length, 'warn']
+    ]" />
     <NCard>
-      <NDataTable :columns="columns" :data="items" :loading="loading" :row-key="(r: AccessKeyItem) => r.id" :scroll-x="960" :pagination="{ pageSize: 20 }" striped />
+      <div v-if="pine" class="pine-tools">
+        <h3>密钥与权限</h3><NInput v-model:value="keySearch" class="pine-search" placeholder="按密钥名称查找" clearable />
+      </div>
+      <NDataTable :columns="columns" :data="visibleKeys" :loading="loading" :row-key="(r: AccessKeyItem) => r.id" :scroll-x="960" :pagination="{ pageSize: 20 }" striped />
     </NCard>
 
     <NModal v-model:show="showModal" title="新建访问密钥" preset="card" style="width: 480px; max-width: 92vw" :mask-closable="false">

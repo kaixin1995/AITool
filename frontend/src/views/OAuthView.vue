@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { usePine } from '@/composables/usePine'
+import PineSummary from '@/components/PineSummary.vue'
+
 import { computed, h, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { NAlert, NCard, NButton, NButtonGroup, NDropdown, NSpace, NTag, NEmpty, NSpin, NModal, NInput, NPopconfirm, NPopover, NProgress, NCheckbox, NTabs, NTabPane, NSelect, NDataTable, useMessage } from 'naive-ui'
@@ -70,6 +73,8 @@ import {
   inspectionActionLabel,
   isInspectionDisabledError
 } from './accountInspectionState'
+
+const pine = usePine()
 
 // 统一账号视图：Codex、Google（Antigravity）、Kimi (Moonshot AI) 与 xAI (Grok) 账号合入同一列表，用 provider 区分厂商。
 type ProviderKind = 'codex' | 'antigravity' | 'kimi' | 'xai' | (string & {})
@@ -475,9 +480,14 @@ const providerFilterSelectOptions = computed(() => providerFilterOptions.value.m
   value: option.key
 })))
 
-const filteredAccounts = computed(() => providerFilter.value === 'all'
-  ? statusFilteredAccounts.value
-  : statusFilteredAccounts.value.filter(acc => acc.provider === providerFilter.value))
+const accountKeyword = ref('')
+const filteredAccounts = computed(() => {
+  const rows = providerFilter.value === 'all' ? statusFilteredAccounts.value
+    : statusFilteredAccounts.value.filter(acc => acc.provider === providerFilter.value)
+  const term = accountKeyword.value.trim().toLowerCase()
+  if (!pine.value || !term) return rows
+  return rows.filter(acc => [acc.displayName, acc.email, acc.planType].some(v => v?.toLowerCase().includes(term)))
+})
 
 const renderProviderFilterLabel: SelectRenderLabel = (option, selected) => {
   const label = 'label' in option && typeof option.label === 'string' ? option.label : ''
@@ -2240,7 +2250,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="page-container">
+  <div class="page-container oauth-page">
     <PageHeader title="OAuth 管理" subtitle="管理 OAuth 登录账号、凭证导入、额度、巡检与自动禁用">
       <template #actions>
         <template v-if="!exportMode">
@@ -2285,11 +2295,22 @@ onUnmounted(() => {
       <NTabs v-model:value="activeTab" type="line" animated>
         <NTabPane name="accounts" tab="账号额度">
           <div v-if="exportMode" class="oauth-export-toolbar">
-            <strong>已选中 {{ selectedExportAccountIds.length }} 个账号</strong>
+            <strong>已选中 {{ selectedExportAccountIds.length }} 个账号
+            <span v-if="pine && accountKeyword.trim()" class="pine-caption">当前筛选：{{ accountKeyword }}</span></strong>
             <NButton size="small" type="warning" :loading="exportLoading" :disabled="selectedExportAccountIds.length === 0" @click="handleExportCredentials">下载凭证 JSON</NButton>
             <NButton size="small" secondary @click="cancelExportCredentials">取消</NButton>
           </div>
           <NAlert v-if="networkError" type="warning">{{ networkError }} <NButton size="tiny" @click="loadNetwork">重试</NButton></NAlert>
+          <template v-if="pine && !featureDisabled && !exportMode && !loading">
+            <PineSummary :items="[
+              ['全部账号', accounts.length], ['已启用', accounts.filter(a => a.isEnabled).length, 'good'],
+              ['额度冷却', accounts.filter(a => a.isQuotaCooling).length, 'warn'], ['需重新授权', accounts.filter(a => a.requiresReauth).length, 'bad']
+            ]" />
+            <div v-if="accounts.length" class="pine-tools">
+              <h3>账号列表 <small>{{ filteredAccounts.length }} / {{ accounts.length }}</small></h3>
+              <NInput v-model:value="accountKeyword" class="pine-search" clearable placeholder="搜索账号、邮箱或套餐" />
+            </div>
+          </template>
           <div class="oauth-stack">
             <NEmpty v-if="featureDisabled" description="OAuth 功能未开启，请在系统设置中开启" />
             <NEmpty v-else-if="accounts.length === 0" description="暂无 OAuth 账号，可使用右上角 OAuth 登录或导入凭证" />
@@ -2325,6 +2346,7 @@ onUnmounted(() => {
                   @update:checked="(checked: boolean) => toggleExportAccount(acc.id, checked)"
                 />
                 <div class="oauth-card-header">
+                  <span v-if="pine" class="pine-avatar" aria-hidden="true">{{ (acc.displayName || acc.provider).slice(0, 1).toUpperCase() }}</span>
                   <div class="oauth-card-header-main">
                     <div class="oauth-account-name">
                       <span :style="acc.requiresReauth ? { color: '#e5484d' } : undefined">{{ acc.displayName }}</span>

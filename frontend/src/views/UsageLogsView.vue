@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { usePine } from '@/composables/usePine'
+
 import { computed, h, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import {
   NButton,
@@ -32,6 +34,8 @@ import {
   formatUsageLogModel
 } from './usageLogsState'
 import { usageSourceOptions as sourceOptions } from './usageSource'
+
+const pine = usePine()
 
 const message = useMessage()
 const { currency, symbol, formatCost, formatTotalCost, setUsdToCny } = useCurrency()
@@ -426,7 +430,7 @@ onUnmounted(() => {
           :aria-expanded="filtersExpanded"
           @click="filtersExpanded = !filtersExpanded"
         >
-          <span>筛选与汇总</span>
+          <span>{{ pine ? '筛选条件' : '筛选与汇总' }}</span>
           <span>{{ filtersExpanded ? '收起' : '展开' }}</span>
         </button>
         <div class="usage-logs-filter-header-actions">
@@ -439,7 +443,10 @@ onUnmounted(() => {
         <div class="usage-logs-filter-grid">
           <label class="filter-field">
             <span>时间范围</span>
-            <NSelect v-model:value="query.rangeType" :options="rangeOptions" size="small" />
+            <div v-if="pine" class="pine-segments" role="group" aria-label="日志时间范围">
+              <button v-for="opt in rangeOptions" :key="String(opt.value)" type="button" :aria-pressed="query.rangeType === opt.value" @click="query.rangeType = String(opt.value)">{{ opt.value === 'custom' ? '自定义' : opt.label }}</button>
+            </div>
+            <NSelect v-else v-model:value="query.rangeType" :options="rangeOptions" size="small" />
           </label>
           <label class="filter-field">
             <span>站点</span>
@@ -482,7 +489,7 @@ onUnmounted(() => {
       </div>
     </NCard>
 
-    <div class="usage-logs-summary-grid" :class="{ 'is-collapsed': !filtersExpanded }">
+    <div class="usage-logs-summary-grid" :class="{ 'is-collapsed': !pine && !filtersExpanded }">
       <NCard size="small" class="usage-logs-stat-card"><NStatistic label="总请求" :value="formatNumber(summary.totalRequests)" /></NCard>
       <NCard size="small" class="usage-logs-stat-card"><NStatistic label="成功率" :value="formatPercent(summary.successRate)" /></NCard>
       <NCard size="small" class="usage-logs-stat-card"><NStatistic label="总 Tokens" :value="formatMetricNumber(summary.totalTokens)" /></NCard>
@@ -494,6 +501,9 @@ onUnmounted(() => {
     </div>
 
     <NSpin :show="loading">
+      <div v-if="pine" class="pine-tools"><h3>请求明细 <small>{{ formatNumber(totalCount) }}</small></h3>
+        <span class="pine-caption">{{ autoRefresh ? '自动刷新 · 每 5 秒' : '手动刷新' }}</span>
+      </div>
       <div class="table-wrapper usage-logs-table-wrapper">
         <table class="table usage-logs-table">
           <thead>
@@ -517,7 +527,7 @@ onUnmounted(() => {
             <tr v-if="items.length === 0 && !loading">
               <td colspan="13">
                 <div class="table-empty">
-                  <div class="table-empty-icon">📋</div>
+                  <div v-if="!pine" class="table-empty-icon">📋</div>
                   <div class="table-empty-text">暂无调用日志</div>
                 </div>
               </td>
@@ -586,7 +596,7 @@ onUnmounted(() => {
       </div>
     </div>
 
-    <NDrawer v-model:show="detailVisible" width="520" placement="right">
+    <NDrawer v-model:show="detailVisible" :width="pine ? 'min(640px, 100vw)' : '520'" placement="right">
       <NDrawerContent title="请求链路详情" closable>
         <div v-if="detailLoading" class="detail-placeholder">加载中...</div>
         <template v-else-if="requestDetail">

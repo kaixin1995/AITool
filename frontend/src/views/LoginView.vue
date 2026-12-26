@@ -1,10 +1,12 @@
 <script setup lang="ts">
+import { usePine } from '@/composables/usePine'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { NCard, NForm, NFormItem, NInput, NButton, NAlert, useMessage } from 'naive-ui'
 import * as authApi from '@/api/auth'
 import { useAuthStore } from '@/stores/auth'
 
+const pine = usePine()
 const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
@@ -117,9 +119,20 @@ async function handleSubmit(): Promise<void> {
 
 <template>
   <div class="login-container">
+    <div v-if="pine" class="pine-welcome">
+      <div class="pine-wordmark"><svg width="34" height="34" viewBox="0 0 26 26" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M5 12 13 4l8 8M4 18l9-9 9 9M7 21l6-6 6 6"/></svg>AI Tool</div>
+      <h1>智能网关工作台</h1>
+      <p>管理站点与模型，配置路由，查看每一次调用。</p>
+      <svg class="pine-ridges" viewBox="0 0 480 200" aria-hidden="true">
+        <circle cx="355" cy="48" r="31" fill="#f3ce89" />
+        <path d="M0 114 Q70 49 183 103 T369 98 T480 76 V200 H0Z" fill="#507e6c" />
+        <path d="M0 140 Q78 182 214 124 T480 135 V200 H0Z" fill="#26594b" />
+        <path v-for="n in 9" :key="n" :transform="'translate(0 ' + n * 5 + ')'" fill="none" d="M0 139 Q90 100 200 144 T480 110" stroke="#9dc6ae" opacity=".48" />
+      </svg>
+    </div>
     <NCard class="login-card" :bordered="false" size="large">
       <div class="login-header">
-        <h2 class="login-title">AI Tool 管理后台</h2>
+        <h2 class="login-title">{{ pine ? (isSetupMode ? '初始化工作台' : '登录工作台') : 'AI Tool 管理后台' }}</h2>
         <p class="login-subtitle">{{ isSetupMode ? '首次使用，请设置管理密码' : '请输入管理密码登录' }}</p>
       </div>
 

@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { createRenderer, defineComponent, nextTick, ssrContextKey, type Ref } from 'vue'
+import { createRenderer, defineComponent, nextTick, ref, ssrContextKey, type Ref } from 'vue'
+import { pineKey } from '@/composables/usePine'
 import RoutesView from '../RoutesView.vue'
 import * as api from '@/api/routes'
 import type { RouteRuleItem } from '@/api/routes'
@@ -27,6 +28,9 @@ interface EditorSetup {
   rules: Ref<RouteRuleItem[]>
   selectedEntryName: Ref<string | null>
   entryNameInput: Ref<string>
+  entrySearch: Ref<string>
+  visibleEntries: Ref<Array<{ entryName: string }>>
+  queueReady: Ref<boolean>
   selectedSiteInstanceKey: Ref<string | null>
   availabilityDraft: Ref<{ key: string; mode: string; ranges: Array<{ start: string; end: string }> } | null>
   availabilityDirty: Ref<boolean>
@@ -68,7 +72,7 @@ async function flushAsync(): Promise<void> {
   await nextTick()
 }
 
-async function mountEditor(): Promise<EditorSetup> {
+async function mountEditor(pine = false): Promise<EditorSetup> {
   let editor!: EditorSetup
   const component = RoutesView as unknown as {
     setup(props: { embedded: boolean }, context: { expose: () => void }): EditorSetup
@@ -80,6 +84,7 @@ async function mountEditor(): Promise<EditorSetup> {
     }
   }))
   app.provide(ssrContextKey, {})
+  app.provide(pineKey, ref(pine))
   app.mount({})
   await flushAsync()
   return editor
@@ -110,6 +115,32 @@ beforeEach(() => {
   vi.mocked(api.saveRouteRules).mockResolvedValue({ message: 'saved' })
   vi.mocked(api.deleteRouteEntry).mockResolvedValue()
   vi.mocked(api.setRouteEntryEnabled).mockResolvedValue()
+})
+
+describe('松墨路由编辑区', () => {
+  it('新建成功后清除旧搜索，显示新入口', async () => {
+    const editor = await mountEditor(true)
+    editor.entrySearch.value = 'backup'
+    expect(editor.visibleEntries.value.map(e => e.entryName)).toEqual(['backup'])
+    vi.mocked(api.createRouteEntry).mockResolvedValueOnce()
+    vi.mocked(api.getRouteEntries).mockResolvedValueOnce([{ entryName: 'new', candidateCount: 0 }])
+    vi.mocked(api.getRouteRules).mockResolvedValueOnce([])
+    editor.entryNameInput.value = 'new'
+    editor.createEntry()
+    await flushAsync()
+    expect(editor.visibleEntries.value.map(e => e.entryName)).toContain(editor.selectedEntryName.value)
+    expect(editor.selectedEntryName.value).toBe('new')
+    expect(editor.queueReady.value).toBe(true)
+  })
+
+  it('切换入口后不能把上一入口的规则当成当前队列', async () => {
+    const editor = await mountEditor(true)
+    expect(editor.queueReady.value).toBe(true)
+    editor.changeEntry('backup')
+    expect(editor.queueReady.value).toBe(false)
+    await flushAsync()
+    expect(editor.queueReady.value).toBe(true)
+  })
 })
 
 describe('RoutesView availability draft protection', () => {

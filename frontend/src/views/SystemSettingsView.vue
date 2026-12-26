@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { usePine } from '@/composables/usePine'
+
+import { computed, onMounted, onScopeDispose, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   NCard, NForm, NFormItem, NInput, NInputNumber, NSwitch, NButton, NSpace,
@@ -14,6 +16,8 @@ import { validateSystemSettingsNumbers } from './systemSettingsState'
 import { useAuthStore } from '@/stores/auth'
 import { useCurrency } from '@/composables/useCurrency'
 import { httpGet, httpPost } from '@/api/http'
+
+const pine = usePine()
 
 type SettingsTab = 'general' | 'proxy' | 'detection' | 'developer' | 'security' | 'logs'
 
@@ -455,13 +459,19 @@ onMounted(() => {
   void loadStability()
   void loadTlsStatus()
 })
+
+const settingsMedia = window.matchMedia('(min-width: 1150px)')
+const wideSettings = ref(settingsMedia.matches)
+function syncSettingsLayout() { wideSettings.value = settingsMedia.matches }
+settingsMedia.addEventListener('change', syncSettingsLayout)
+onScopeDispose(() => settingsMedia.removeEventListener('change', syncSettingsLayout))
 </script>
 
 <template>
   <div class="page-container settings-page">
     <PageHeader title="系统设置" subtitle="按类别管理显示偏好、代理转发、检测与 OAuth、开发者开关、HTTPS 安全与日志维护" />
     <NSpin :show="loading">
-      <NTabs v-model:value="activeTab" type="line" animated class="settings-tabs" @update:value="handleTabChange">
+      <NTabs v-model:value="activeTab" :placement="pine && wideSettings ? 'left' : 'top'" type="line" animated class="settings-tabs" @update:value="handleTabChange">
         <!-- 1. 常规与 AI -->
         <NTabPane name="general" tab="常规与 AI">
           <div class="settings-stack">

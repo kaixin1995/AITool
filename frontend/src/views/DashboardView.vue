@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { NCard, NEmpty, NSpin, NTag } from 'naive-ui'
 import { getDashboardStats, type DashboardStats } from '@/api/dashboard'
+import { navIconPaths } from '@/components/navIcons'
 import { useTheme } from '@/composables/useTheme'
 
 const router = useRouter()
@@ -101,6 +102,64 @@ onMounted(loadStats)
         </template>
         <NEmpty v-else-if="!loading" :description="error || '暂无数据'" />
       </NSpin>
+    </template>
+
+    <template v-else-if="skin === 'pine'">
+      <div class="pine-home">
+        <header class="pine-intro">
+          <div><h1>网关概览</h1><p>查看资源与连接信息，快速进入常用操作。</p></div>
+          <button type="button" :disabled="loading" @click="loadStats">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0 0 5M20 4v6h-6"/></svg>刷新
+          </button>
+        </header>
+        <NSpin :show="loading">
+          <div v-if="stats" class="pine-overview">
+            <div class="pine-metrics">
+              <button v-for="card in statCards" :key="card.route" type="button" @click="go(card.route, card.query, card.hash)">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="navIconPaths[card.route]"/></svg>
+                {{ card.label }}<strong>{{ card.value.toLocaleString() }}</strong>
+              </button>
+            </div>
+            <div class="pine-columns">
+              <section class="pine-service">
+                <div class="pine-landscape">
+                  <svg viewBox="0 0 600 185" preserveAspectRatio="xMaxYMax meet" aria-hidden="true">
+                    <circle cx="489" cy="61" r="29" fill="#f3ce89"/>
+                    <path fill="#598779" d="M0 151Q126 110 228 135T421 95T600 60V185H0Z"/>
+                    <path fill="#366a5b" d="M0 140Q115 100 270 137T496 123T600 89V185H0Z"/>
+                    <path fill="#215044" d="M0 166Q80 129 237 156T480 150T600 116V185H0Z"/>
+                    <g fill="none" stroke="#bedacc" stroke-width="1" opacity=".55">
+                      <path v-for="i in 6" :key="i" :transform="`translate(0 ${i * 4})`" d="M322 183Q379 147 474 154T617 114"/>
+                    </g>
+                  </svg>
+                  <h2>服务连接</h2>
+                  <strong>{{ stats.coreStatusText || '暂无状态' }}</strong>
+                </div>
+                <dl>
+                  <div><dt>服务地址</dt><dd>{{ stats.coreBaseUrl || '未配置' }}</dd></div>
+                  <div><dt>连接方式</dt><dd>{{ stats.coreSyncStatusText || '暂无信息' }}</dd></div>
+                  <div><dt>模型映射</dt><dd>{{ stats.mappingCount }}</dd></div>
+                </dl>
+                <p v-if="stats.coreSyncDetailText">{{ stats.coreSyncDetailText }}</p>
+              </section>
+              <section class="pine-shortcuts">
+                <h2>快捷操作</h2>
+                <button v-for="action in quickActions" :key="action.route" type="button" @click="go(action.route, action.query, action.hash)">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="navIconPaths[action.route]"/></svg>
+                  <span>{{ action.label }}<small>{{ action.desc }}</small></span><span aria-hidden="true">↗</span>
+                </button>
+              </section>
+            </div>
+            <div class="pine-links">
+              <button v-for="(label, key) in { chat: '对话测试', analytics: '用量分析', 'developer-invocations': '调试追踪' }" :key="key" type="button" @click="go(key)">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="navIconPaths[key]"/></svg>{{ label }}
+              </button>
+            </div>
+          </div>
+          <NEmpty v-else-if="!loading" :description="error || '暂无数据'" />
+          <div v-else class="pine-loading" aria-label="正在加载资源" />
+        </NSpin>
+      </div>
     </template>
 
     <!-- CPA 风格工作台 -->

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { usePine } from '@/composables/usePine'
+
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ApiError } from '@/api/http'
@@ -35,6 +37,8 @@ import {
   moveCandidate
 } from './routes/routeEditorState'
 
+const pine = usePine()
+
 interface TimeRange {
   start: string
   end: string
@@ -55,6 +59,11 @@ const candidateModeOptions = [
 const dialog = useDialog()
 const message = useMessage()
 const entries = ref<RouteEntry[]>([])
+const entrySearch = ref('')
+const visibleEntries = computed(() => {
+  const term = entrySearch.value.trim().toLowerCase()
+  return !pine.value || !term ? entries.value : entries.value.filter(e => [e.entryName, e.displayName].some(v => v?.toLowerCase().includes(term)))
+})
 const selectedEntryName = ref<string | null>(null)
 const rules = ref<RouteRuleItem[]>([])
 const siteInstances = ref<SiteInstanceItem[]>([])
@@ -106,6 +115,13 @@ const availabilityDirty = computed(() => {
 })
 const canModifyQueue = computed(() => canEdit.value && !availabilityDirty.value)
 const hasUnsavedChanges = computed(() => dirty.value || availabilityDirty.value)
+const queueReady = computed(() => !!selectedEntryName.value && loadedRulesEntryName.value === selectedEntryName.value)
+const queueStatus = computed(() => {
+  if (loading.value) return '正在加载候选…'
+  if (!queueReady.value) return '候选队列未加载'
+  if (saving.value) return '正在保存…'
+  return hasUnsavedChanges.value ? '有未保存的更改' : '自动保存已开启'
+})
 const referenceTargetOptions = computed(() => referenceTargets.value
   .filter((target) => target.entryName.toLowerCase().includes(candidateSearch.value.trim().toLowerCase()))
   .map((target) => ({
@@ -329,6 +345,7 @@ async function createEntryNow(entryName: string): Promise<void> {
   creatingEntry.value = true
   try {
     await api.createRouteEntry(entryName)
+    entrySearch.value = ''
     entryNameInput.value = ''
     await loadEntries(entryName)
     await loadSelectedEntry(selectedEntryName.value)
@@ -373,6 +390,7 @@ async function deleteCurrentEntry(confirmReferenced = false, expectedEntryName =
   deletingEntry.value = true
   try {
     await api.deleteRouteEntry(entryName, confirmReferenced)
+    entrySearch.value = ''
     // 删除失败或引用冲突二次确认取消时必须保留草稿，仅在服务端确认删除成功后才清空草稿与状态
     rules.value = []
     availabilityDraft.value = null
@@ -604,7 +622,7 @@ onMounted(() => {
       <section class="route-panel route-panel-left">
         <div class="route-panel-header">
           <div>
-            <h5 class="route-panel-title">主入口</h5>
+            <h5 class="route-panel-title">主入口 <small v-if="pine">{{ entries.length }}</small></h5>
             <div class="route-panel-subtitle">管理对外暴露的本地路由入口</div>
           </div>
         </div>
@@ -623,10 +641,14 @@ onMounted(() => {
           </div>
         </div>
 
+        <div v-if="pine && entries.length" class="pine-entry-search">
+          <NInput v-model:value="entrySearch" placeholder="查找路由入口" clearable size="small" />
+          <p v-if="!visibleEntries.length" class="pine-caption">未找到匹配的入口</p>
+        </div>
         <div v-if="entries.length === 0" class="route-empty-state">暂无主入口，请先创建</div>
         <div v-else class="entry-list">
           <button
-            v-for="entry in entries"
+            v-for="entry in visibleEntries"
             :key="entry.entryName"
             type="button"
             class="entry-item"
@@ -642,7 +664,8 @@ onMounted(() => {
       <section class="route-panel route-panel-right">
         <div class="route-panel-header route-panel-header-stack">
           <div>
-            <h5 class="route-panel-title">候选实例队列</h5>
+            <h5 class="route-panel-title">候选实例队列 <small v-if="pine && queueReady">{{ rules.length }}</small></h5>
+            <span v-if="pine && selectedEntryName" class="pine-save-state" role="status">{{ queueStatus }}</span>
             <div class="route-panel-subtitle">
               <template v-if="selectedEntry">当前主入口：{{ selectedEntry.displayName || selectedEntry.entryName }}</template>
               <template v-else>请选择或创建一个主入口</template>
@@ -709,7 +732,8 @@ onMounted(() => {
             {{ referenceTargetsError || '引用入口作为一个候选组，按目标入口当前队列依次尝试；不支持自身引用或嵌套引用。不可选原因显示在选项中。' }}
           </div>
 
-          <div class="queue-card">
+          <div v-if="pine && !queueReady" class="route-empty-state">{{ loading ? '正在加载候选…' : '加载失败，请重新选择入口或刷新页面' }}</div>
+          <div v-else class="queue-card">
             <div class="queue-card-header">{{ availabilityDirty ? '时间规则尚未确定：请先点击「确定」保存或「取消」放弃，再修改候选队列。' : '拖拽调整顺序，修改后立即保存生效' }}</div>
             <div class="queue-card-body">
               <div v-if="!loading && rules.length === 0" class="route-empty-state">当前主入口暂无候选实例</div>

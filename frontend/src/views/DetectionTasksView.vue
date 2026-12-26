@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { usePine } from '@/composables/usePine'
+
 import { computed, onMounted, reactive, ref } from 'vue'
 import { NCard, NButton, NSpace, NTag, NForm, NFormItem, NInput, NInputNumber, NSelect, NPopconfirm, NEmpty, NTooltip, useMessage, type SelectOption } from 'naive-ui'
 import PageHeader from '@/components/PageHeader.vue'
@@ -9,6 +11,8 @@ import type { DetectionTargetOption } from '@/api/detectionTasks'
 import { formatDetectionDateTime } from './detectionState'
 
 /** 「全部站点模型」哨兵值。 */
+const pine = usePine()
+
 const ALL_TARGETS_VALUE = '__all__'
 
 const props = withDefaults(defineProps<{ embedded?: boolean }>(), { embedded: false })
@@ -132,8 +136,9 @@ onMounted(load)
       </NForm>
     </NCard>
 
+    <div v-if="pine" class="pine-tools"><h3>巡检计划</h3><span class="pine-caption">已启用 {{ tasks.filter(t => t.isEnabled).length }} / {{ tasks.length }}</span></div>
     <div class="task-card-list">
-      <NEmpty v-if="!loading && tasks.length === 0" description="⏰ 暂无检测任务，请在上方创建" />
+      <NEmpty v-if="!loading && tasks.length === 0" :description="pine ? '暂无巡检计划，请在上方创建' : '⏰ 暂无检测任务，请在上方创建'" />
       <NCard v-for="task in tasks" :key="task.id" class="task-card" size="small">
         <template #header>
           <div class="task-card-header">

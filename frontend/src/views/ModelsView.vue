@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { usePine } from '@/composables/usePine'
+import PineSummary from '@/components/PineSummary.vue'
+
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
@@ -20,6 +23,8 @@ import {
 
 export type ModelsTab = 'gallery' | 'rules' | 'pricing'
 
+const pine = usePine()
+
 const message = useMessage()
 const route = useRoute()
 const router = useRouter()
@@ -27,6 +32,7 @@ const loading = ref(false)
 const vendorGroups = ref<modelsApi.ModelVendorGroup[]>([])
 const profileOptions = ref<{ label: string; value: string }[]>([])
 const modelSearch = ref('')
+const modelScope = ref<'all' | 'enabled' | 'unmapped'>('all')
 
 function getModelsTabFromUrl(): ModelsTab {
   const hash = route.hash.replace(/^#/, '').toLowerCase()
@@ -155,6 +161,8 @@ const filteredVendorGroups = computed(() => {
     .map((group) => ({
       ...group,
       models: group.models.filter((model) => {
+        if (pine.value && modelScope.value === 'enabled' && !model.isEnabled) return false
+        if (pine.value && modelScope.value === 'unmapped' && model.siteCount > 0) return false
         if (!keyword) return true
         return `${model.modelName} ${group.vendorName}`.toLowerCase().includes(keyword)
       })
@@ -316,6 +324,10 @@ async function handleSave(): Promise<void> {
       message.success('模型已更新')
     } else {
       await modelsApi.createModel(payload)
+      if (pine.value) {
+        modelSearch.value = ''
+        modelScope.value = 'all'
+      }
       message.success('模型已创建')
     }
     showModal.value = false
@@ -542,7 +554,14 @@ onMounted(() => {
     <NCard class="models-tab-card" :content-style="{ padding: '0' }">
       <NTabs v-model:value="activeTab" type="line" class="models-tabs" pane-class="models-tab-pane">
         <NTabPane name="gallery" tab="模型分组">
+          <PineSummary v-if="pine && !loading" :items="[
+            ['厂商分组', vendorGroups.length], ['模型总数', allModels.length],
+            ['已启用', allModels.filter(m => m.isEnabled).length, 'good'], ['未关联站点', allModels.filter(m => !m.siteCount).length, 'warn']
+          ]" />
           <div class="model-toolbar">
+            <div v-if="pine" class="pine-segments" role="group" aria-label="模型筛选">
+              <button v-for="(label, key) in { all: '全部', enabled: '已启用', unmapped: '未关联' }" :key="key" type="button" :aria-pressed="modelScope === key" @click="modelScope = key">{{ label }}</button>
+            </div>
             <div class="model-search-box">
               <NInput v-model:value="modelSearch" placeholder="搜索模型名称或厂商名" clearable />
             </div>
