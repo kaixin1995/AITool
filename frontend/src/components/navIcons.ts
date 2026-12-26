@@ -13,3 +13,23 @@ export const navIconPaths: Record<string, string> = {
   'usage-logs': 'M6 3h12v18H6z M9 8h6 M9 12h6 M9 16h4',
   'system-settings': 'M4 6h16 M4 12h16 M4 18h16 M8 4v4 M16 10v4 M10 16v4'
 }
+
+// Pine uses its own 24-unit rounded line set; CPA keeps the original paths.
+export const pineIcons: Record<string, string> = {
+  dashboard: 'M3 5a2 2 0 0 1 2-2h5v10H3zM3 17h7v4H5a2 2 0 0 1-2-2zM14 3h5a2 2 0 0 1 2 2v3h-7zM14 12h7v7a2 2 0 0 1-2 2h-5z',
+  analytics: 'M4 19V12a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v7M10 19V5a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v14M16 19v-9a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v9M3 20h18',
+  chat: 'M8 18.5 3.5 21l.8-5A9 8 0 1 1 8 18.5ZM8 10h8m-8 3.5h5',
+  sites: 'M5 3.5h14a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2ZM5 13.5h14a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2ZM7 7h1M7 17h1',
+  oauth: 'M15 7.5a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM3 20v-1a5 5 0 0 1 5-5h4m2 3 2.5 2.5L22 14',
+  models: 'm12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5',
+  routes: 'M5 16V8m0 8a2.5 2.5 0 1 0 0 5 2.5 2.5 0 1 0 0-5ZM5 8a2.5 2.5 0 1 0 0-5 2.5 2.5 0 1 0 0 5ZM5 15c0-4 13 0 13-7m0 0a2.5 2.5 0 1 0 0-5 2.5 2.5 0 1 0 0 5Z',
+  'access-keys': 'M10 13a6 6 0 1 1 3 2l-2 2H8v3H4v-4zM16.5 7.5h.01',
+  detection: 'M3 8V5a2 2 0 0 1 2-2h3m8 0h3a2 2 0 0 1 2 2v3m0 8v3a2 2 0 0 1-2 2h-3m-8 0H5a2 2 0 0 1-2-2v-3m5-4 3 3 5-6',
+  'model-health': 'M2 12h5l3-8 4 16 3-8h5',
+  'developer-invocations': 'M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM7 9l3 3-3 3m6 0h4',
+  'usage-logs': 'M6 3h8l5 5v11a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM14 3v5h5M8 12h7m-7 4h5',
+  'system-settings': 'M3 7h3m6 0h9M3 17h9m6 0h3M12 7a3 3 0 1 1-6 0 3 3 0 1 1 6 0ZM18 17a3 3 0 1 1-6 0 3 3 0 1 1 6 0Z',
+  panel: 'M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM9 4v16',
+  palette: 'M12 3a9 9 0 1 0 0 18c3 0-.5-3.5 2-5 1.5-1 7 1 7-5 0-4-4-8-9-8ZM7 12h.5M10 8h.5M15 8h.5M17 12h.5',
+  search: 'M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0ZM16 16l5 5'
+}

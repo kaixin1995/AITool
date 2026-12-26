@@ -981,9 +981,9 @@ onScopeDispose(() => settingsMedia.removeEventListener('change', syncSettingsLay
   justify-content: center;
   width: 16px;
   height: 16px;
-  border: 1.5px solid #6c757d;
+  border: 1.5px solid var(--text-color-secondary);
   border-radius: 50%;
-  color: #6c757d;
+  color: var(--text-color-secondary);
   font-size: 11px;
   font-weight: 700;
   line-height: 1;
@@ -1005,7 +1005,7 @@ onScopeDispose(() => settingsMedia.removeEventListener('change', syncSettingsLay
 }
 
 .danger-title {
-  color: #dc3545;
+  color: var(--status-danger-text);
 }
 
 .danger-card {

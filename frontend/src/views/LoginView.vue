@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PineMark from '@/components/PineMark.vue'
 import { usePine } from '@/composables/usePine'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -120,14 +121,14 @@ async function handleSubmit(): Promise<void> {
 <template>
   <div class="login-container">
     <div v-if="pine" class="pine-welcome">
-      <div class="pine-wordmark"><svg width="34" height="34" viewBox="0 0 26 26" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M5 12 13 4l8 8M4 18l9-9 9 9M7 21l6-6 6 6"/></svg>AI Tool</div>
+      <div class="pine-wordmark"><PineMark />AI Tool</div>
       <h1>智能网关工作台</h1>
       <p>管理站点与模型，配置路由，查看每一次调用。</p>
       <svg class="pine-ridges" viewBox="0 0 480 200" aria-hidden="true">
-        <circle cx="355" cy="48" r="31" fill="#f3ce89" />
-        <path d="M0 114 Q70 49 183 103 T369 98 T480 76 V200 H0Z" fill="#507e6c" />
-        <path d="M0 140 Q78 182 214 124 T480 135 V200 H0Z" fill="#26594b" />
-        <path v-for="n in 9" :key="n" :transform="'translate(0 ' + n * 5 + ')'" fill="none" d="M0 139 Q90 100 200 144 T480 110" stroke="#9dc6ae" opacity=".48" />
+        <circle cx="355" cy="48" r="31" fill="#fff3c8" />
+        <path d="M0 114 Q70 49 183 103 T369 98 T480 76 V200 H0Z" fill="#a6dbff" />
+        <path d="M0 140 Q78 182 214 124 T480 135 V200 H0Z" fill="#66aff4" />
+        <path v-for="n in 9" :key="n" :transform="'translate(0 ' + n * 5 + ')'" fill="none" d="M0 139 Q90 100 200 144 T480 110" stroke="#f2fbff" opacity=".48" />
       </svg>
     </div>
     <NCard class="login-card" :bordered="false" size="large">
@@ -227,9 +228,9 @@ async function handleSubmit(): Promise<void> {
 }
 .captcha-img-btn {
   padding: 0;
-  border: 1px solid #cbd5e1;
+  border: 1px solid var(--border-color-global);
   border-radius: 8px;
-  background: #f1f5f9;
+  background: var(--bg-surface-soft);
   cursor: pointer;
   flex-shrink: 0;
   width: 132px;
@@ -240,7 +241,7 @@ async function handleSubmit(): Promise<void> {
   overflow: hidden;
 }
 .captcha-img-btn:hover {
-  border-color: #6366f1;
+  border-color: var(--primary-color, #6366f1);
 }
 .captcha-img {
   display: block;
@@ -249,6 +250,6 @@ async function handleSubmit(): Promise<void> {
 }
 .captcha-fallback {
   font-size: 12px;
-  color: #475569;
+  color: var(--text-color-secondary);
 }
 </style>

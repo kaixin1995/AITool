@@ -416,7 +416,7 @@ async function handleConfirmApply(): Promise<void> {
 .ai-model-selector-bar {
   padding: 12px;
   background: var(--bg-card, #f8fafc);
-  border: 1px solid var(--border-color, #e2e8f0);
+  border: 1px solid var(--border-color-global);
   border-radius: 8px;
 }
 
@@ -435,7 +435,7 @@ async function handleConfirmApply(): Promise<void> {
 .selector-label {
   font-size: 11px;
   font-weight: 600;
-  color: var(--text-muted, #64748b);
+  color: var(--text-color-secondary);
 }
 
 .context-snapshot-card {
@@ -486,9 +486,9 @@ async function handleConfirmApply(): Promise<void> {
   padding: 6px 8px;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 11px;
-  background: rgba(0, 0, 0, 0.05);
+  background: var(--status-danger-bg);
   border-radius: 4px;
-  color: #dc2626;
+  color: var(--status-danger-text);
   white-space: pre-wrap;
   word-break: break-all;
   max-height: 120px;
@@ -501,7 +501,7 @@ async function handleConfirmApply(): Promise<void> {
   gap: 12px;
   padding: 14px;
   background: var(--bg-card, #ffffff);
-  border: 1px solid var(--border-color, #e2e8f0);
+  border: 1px solid var(--border-color-global);
   border-radius: 8px;
 }
 
@@ -529,6 +529,14 @@ async function handleConfirmApply(): Promise<void> {
   overflow-y: auto;
 }
 
+[data-theme='dark'] .reasoning-title {
+  color: #c084fc;
+}
+
+[data-theme='dark'] .reasoning-text {
+  color: #e9d5ff;
+}
+
 .result-summary-box {
   padding: 10px;
   background: rgba(16, 185, 129, 0.08);
@@ -550,7 +558,7 @@ async function handleConfirmApply(): Promise<void> {
 .summary-text {
   margin: 0;
   font-size: 13px;
-  color: var(--text-color, #1e293b);
+  color: var(--text-primary);
   line-height: 1.5;
 }
 
@@ -563,25 +571,19 @@ async function handleConfirmApply(): Promise<void> {
 .section-title {
   font-size: 12px;
   font-weight: 700;
-  color: var(--text-color, #334155);
+  color: var(--text-primary);
 }
 
 .section-content {
   font-size: 12px;
   line-height: 1.6;
-  /* --text-color 变量并不存在（恒走回退值），改用主题感知的主文字色 */
-  color: var(--text-primary, #475569);
+  color: var(--text-primary);
 }
 
 .rules-section {
   padding: 10px;
-  background: #f1f5f9;
+  background: var(--bg-surface-soft);
   border-radius: 6px;
-}
-
-/* 应用以 data-theme 属性切换暗色（html 上无 .dark 类），:global(.dark) 选择器永不命中 */
-[data-theme='dark'] .rules-section {
-  background: #1e293b;
 }
 
 .rules-header {
@@ -594,16 +596,12 @@ async function handleConfirmApply(): Promise<void> {
 .rules-title {
   font-size: 12px;
   font-weight: 700;
-  color: #0284c7;
-}
-
-[data-theme='dark'] .rules-title {
-  color: #7DD3FC;
+  color: var(--status-info-text);
 }
 
 .rules-count {
   font-size: 11px;
-  color: #64748b;
+  color: var(--text-color-secondary);
 }
 
 .rules-list {
@@ -617,15 +615,10 @@ async function handleConfirmApply(): Promise<void> {
   align-items: center;
   gap: 8px;
   padding: 6px 10px;
-  background: #ffffff;
-  border: 1px solid #e2e8f0;
+  background: var(--bg-card);
+  border: 1px solid var(--border-color-global);
   border-radius: 4px;
   font-size: 12px;
-}
-
-[data-theme='dark'] .rule-chip {
-  background: #0f172a;
-  border-color: #334155;
 }
 
 [data-theme='dark'] .rule-detail code {
@@ -646,7 +639,7 @@ async function handleConfirmApply(): Promise<void> {
 .result-actions-bar {
   margin-top: 8px;
   padding-top: 12px;
-  border-top: 1px solid var(--border-color, #e2e8f0);
+  border-top: 1px solid var(--border-color-global);
 }
 
 .empty-hint {

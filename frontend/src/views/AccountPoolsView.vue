@@ -553,7 +553,7 @@ onMounted(load)
   width: 16px;
   height: 16px;
   margin-left: 8px;
-  border: 1px solid var(--border-color);
+  border: 1px solid var(--border-color-global);
   border-radius: 50%;
   color: var(--text-color-secondary);
   font-size: 11px;
@@ -581,7 +581,7 @@ onMounted(load)
   justify-content: space-between;
   gap: 12px;
   padding: 10px 12px;
-  border: 1px solid var(--border-color);
+  border: 1px solid var(--border-color-global);
   border-radius: 6px;
 }
 

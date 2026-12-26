@@ -953,7 +953,7 @@ onMounted(() => {
 
         <div class="vendor-preview-card">
           <div class="vendor-preview-label">标题预览</div>
-          <div class="vendor-preview-header" :style="{ background: editingVendor.headerBackground || '#f8fafc' }">
+          <div class="vendor-preview-header" :style="{ '--vendor-preview-bg': editingVendor.headerBackground || 'var(--bg-surface-soft)' }">
             <div class="vendor-preview-icon" :class="{ 'vendor-group-icon-fallback': !editingVendorIcon }">
               <span v-if="editingVendorIcon" v-html="editingVendorIcon" />
               <span v-else>{{ (editingVendor.vendorName || '未').slice(0, 1) }}</span>
@@ -1075,14 +1075,14 @@ onMounted(() => {
   padding: 18px 22px;
   /* 厂商目录的浅色背景经 CSS 变量注入，仅亮色主题使用；暗色主题由下方 [data-theme] 规则整体覆盖 */
   background: var(--vendor-header-bg, linear-gradient(135deg, rgba(99, 148, 255, 0.10), rgba(99, 148, 255, 0.03)));
-  color: #1f2937;
-  border-bottom: 1px solid rgba(15, 23, 42, 0.06);
+  color: var(--text-primary);
+  border-bottom: 1px solid var(--border-color-soft);
 }
 
 /* 暗色主题：忽略厂商目录的浅色 headerBackground（刺眼白块），统一用暗色渐变 */
 [data-theme='dark'] .vendor-group-header {
   color: var(--text-primary);
-  background: linear-gradient(135deg, rgba(99, 148, 255, 0.16), rgba(99, 148, 255, 0.05));
+  background: linear-gradient(135deg, rgba(99, 148, 255, 0.14), rgba(99, 148, 255, 0.04));
   border-bottom-color: var(--border-color-global);
 }
 
@@ -1097,9 +1097,9 @@ onMounted(() => {
 [data-theme='dark'] .vendor-group-header .vendor-group-icon {
   background: rgba(255, 255, 255, 0.08);
   border-color: var(--border-color-global);
+  color: var(--text-primary);
 }
 
-[data-theme='dark'] .vendor-group-header .vendor-group-icon :deep(svg),
 [data-theme='dark'] .vendor-group-header .vendor-group-icon-fallback {
   color: var(--text-primary);
 }
@@ -1120,18 +1120,18 @@ onMounted(() => {
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  border: 1px solid rgba(15, 23, 42, 0.06);
+  border: 1px solid var(--border-color-soft);
 }
 
 .vendor-group-icon :deep(svg) {
   width: 24px;
   height: 24px;
-  color: #111827;
+  color: var(--text-primary);
 }
 
 .vendor-group-icon-fallback span {
   font-weight: 700;
-  color: #111827;
+  color: var(--text-primary);
 }
 
 [data-theme='dark'] .vendor-group-header .vendor-group-icon-fallback span {
@@ -1142,11 +1142,12 @@ onMounted(() => {
   margin: 0;
   font-size: 20px;
   font-weight: 700;
+  color: var(--text-primary);
 }
 
 .vendor-group-subtitle {
   margin-top: 4px;
-  color: #475569;
+  color: var(--text-color-secondary);
   font-size: 13px;
 }
 
@@ -1276,19 +1277,18 @@ onMounted(() => {
 .vendor-summary-card .vendor-summary-header {
   padding: 14px 18px;
   align-items: center;
-  color: #1f2937;
+  color: var(--text-primary);
   background: var(--vendor-header-bg, linear-gradient(135deg, rgba(99, 148, 255, 0.10), rgba(99, 148, 255, 0.03)));
-  border-bottom: 1px solid rgba(15, 23, 42, 0.06);
+  border-bottom: 1px solid var(--border-color-soft);
 }
 
 [data-theme='dark'] .vendor-summary-card .vendor-summary-header {
   color: var(--text-primary);
-  background: linear-gradient(135deg, rgba(99, 148, 255, 0.16), rgba(99, 148, 255, 0.05));
+  background: linear-gradient(135deg, rgba(99, 148, 255, 0.14), rgba(99, 148, 255, 0.04));
   border-bottom-color: var(--border-color-global);
 }
 
 [data-theme='dark'] .vendor-summary-card .vendor-summary-name,
-[data-theme='dark'] .vendor-summary-card .vendor-group-icon :deep(svg),
 [data-theme='dark'] .vendor-summary-card .vendor-group-icon-fallback {
   color: var(--text-primary);
 }
@@ -1300,6 +1300,7 @@ onMounted(() => {
 [data-theme='dark'] .vendor-summary-card .vendor-group-icon {
   background: rgba(255, 255, 255, 0.08);
   border-color: var(--border-color-global);
+  color: var(--text-primary);
 }
 
 .vendor-summary-actions {
@@ -1318,11 +1319,11 @@ onMounted(() => {
 }
 
 .vendor-summary-card .vendor-summary-name {
-  color: #1f2937;
+  color: var(--text-primary);
 }
 
 .vendor-summary-card .vendor-summary-meta {
-  color: #475569;
+  color: var(--text-color-secondary);
 }
 
 .vendor-summary-body {
@@ -1421,6 +1422,11 @@ onMounted(() => {
   min-height: 72px;
   padding: 14px 16px;
   border-radius: 12px;
+  background: var(--vendor-preview-bg, var(--bg-surface-soft));
+}
+
+[data-theme='dark'] .vendor-preview-header {
+  background: linear-gradient(135deg, rgba(99, 148, 255, 0.14), rgba(99, 148, 255, 0.04));
 }
 
 .vendor-preview-icon {
@@ -1430,18 +1436,20 @@ onMounted(() => {
   flex-shrink: 0;
   align-items: center;
   justify-content: center;
-  border: 1px solid rgba(15, 23, 42, 0.06);
+  border: 1px solid var(--border-color-soft);
   border-radius: 12px;
   background: rgba(255, 255, 255, 0.7);
+  color: var(--text-primary);
 }
 
 .vendor-preview-icon :deep(svg) {
   width: 24px;
   height: 24px;
+  color: inherit;
 }
 
 .vendor-preview-name {
-  color: #1f2937;
+  color: var(--text-primary);
   font-weight: 600;
 }
 
@@ -1449,9 +1457,6 @@ onMounted(() => {
 [data-theme='dark'] .vendor-preview-icon {
   background: rgba(255, 255, 255, 0.08);
   border-color: var(--border-color-global);
-}
-
-[data-theme='dark'] .vendor-preview-icon :deep(svg) {
   color: var(--text-primary);
 }
 

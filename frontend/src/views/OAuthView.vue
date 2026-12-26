@@ -356,11 +356,77 @@ const accountTableRows = computed<AccountTableRow[]>(() => filteredAccounts.valu
   raw: acc
 })))
 
+const STATIC_PROVIDER_ORDER: Record<string, number> = {
+  codex: 0,
+  antigravity: 1,
+  kimi: 2,
+  xai: 3
+}
+
+function compareAccountsByProviderAndName(a: UnifiedAccount, b: UnifiedAccount): number {
+  const oa = STATIC_PROVIDER_ORDER[a.provider] ?? 100
+  const ob = STATIC_PROVIDER_ORDER[b.provider] ?? 100
+  if (oa !== ob) return oa - ob
+  const pa = providerLabel(a)
+  const pb = providerLabel(b)
+  return pa.localeCompare(pb, 'zh-CN', { numeric: true, sensitivity: 'base' })
+    || a.provider.localeCompare(b.provider)
+    || a.displayName.localeCompare(b.displayName, 'zh-CN', { numeric: true, sensitivity: 'base' })
+    || a.id.localeCompare(b.id)
+}
+
+const deleteConfirmAccount = ref<UnifiedAccount | null>(null)
+const deleteConfirmVisible = computed({
+  get: () => deleteConfirmAccount.value !== null,
+  set: (v: boolean) => { if (!v) deleteConfirmAccount.value = null }
+})
+const deleteConfirmLoading = ref(false)
+
+async function confirmDeleteAccount(): Promise<void> {
+  const target = deleteConfirmAccount.value
+  if (!target || deleteConfirmLoading.value) return
+  deleteConfirmLoading.value = true
+  try {
+    await handleDelete(target)
+    deleteConfirmAccount.value = null
+  } finally {
+    deleteConfirmLoading.value = false
+  }
+}
+
+function buildRowMoreOptions(row: AccountTableRow) {
+  const operable = canOperateAccount(row.raw.provider)
+  const needsReauth = row.raw.provider === 'codex' && row.raw.requiresReauth
+  const opts: Array<{ key: string; label?: string; type?: 'divider'; disabled?: boolean; props?: Record<string, unknown> }> = []
+  if (needsReauth) {
+    opts.push({ key: 'edit', label: '编辑账号', disabled: !canUseVendorCatalog.value || !operable })
+  }
+  if (row.canFetchModels) {
+    opts.push({ key: 'models', label: '拉取模型' })
+  }
+  opts.push({ key: 'toggle', label: row.isEnabled ? '禁用账号' : '启用账号', disabled: !operable })
+  opts.push({ key: 'divider-danger', type: 'divider' })
+  opts.push({
+    key: 'delete',
+    label: '删除账号',
+    disabled: !operable,
+    props: { style: { color: 'var(--status-danger-text, #d03050)' } }
+  })
+  return opts
+}
+
+function handleRowMoreSelect(row: AccountTableRow, key: string | number): void {
+  if (key === 'edit') openEdit(row.raw)
+  else if (key === 'models') void openFetchModels(row.raw)
+  else if (key === 'toggle') void handleToggle(row.raw)
+  else if (key === 'delete') deleteConfirmAccount.value = row.raw
+}
+
 const baseAccountTableColumns = [
   {
     title: '名称',
     key: 'name',
-    minWidth: 190,
+    width: 215,
     render(row: AccountTableRow) {
       const nodes = [h('div', { class: 'oauth-table-name', title: row.name, style: row.raw.requiresReauth ? { color: '#e5484d' } : undefined }, row.name)]
       const subText = [row.plan, row.email].filter(Boolean).join(' · ')
@@ -371,35 +437,26 @@ const baseAccountTableColumns = [
     }
   },
   {
-    title: '创建时间',
-    key: 'createdAt',
-    width: 150,
-    ellipsis: { tooltip: true },
-    render(row: AccountTableRow) {
-      return h('span', { class: 'oauth-table-nowrap oauth-table-token', title: row.createdAt || '—' }, row.createdAt || '—')
-    }
-  },
-  {
     title: '厂商',
     key: 'providerLabel',
-    width: 110,
+    width: 158,
     render(row: AccountTableRow) {
-      return h(NTag, { size: 'small', bordered: false, type: row.providerTag }, { default: () => row.providerLabel })
+      return h(NTag, { class: 'oauth-table-provider-tag', size: 'small', bordered: false, type: row.providerTag, title: row.providerLabel }, { default: () => row.providerLabel })
     }
   },
   {
     title: '状态',
     key: 'statusLabel',
-    width: 88,
+    width: 84,
     render(row: AccountTableRow) {
       return h(NTag, { size: 'small', bordered: false, type: row.statusTag }, { default: () => row.statusLabel })
     }
   },
   {
-    // 额度窗口：有百分比的显示进度条；无百分比的（积分资源包等）直接显示文本，不画伪造满条。
+    // 额度窗口：唯一弹性列，承接宽屏剩余空间；有百分比的显示进度条，无百分比的直接显示文本。
     title: '额度窗口',
     key: 'windows',
-    minWidth: 260,
+    minWidth: 320,
     render(row: AccountTableRow) {
       if (row.windows.length === 0) return h('span', { class: 'oauth-table-sub' }, '—')
       return h('div', { class: 'oauth-table-windows' }, {
@@ -421,8 +478,8 @@ const baseAccountTableColumns = [
                 percentage: remaining,
                 status: quotaColor(remaining),
                 showIndicator: false,
-                height: 10,
-                borderRadius: 3
+                height: 8,
+                borderRadius: 999
               }),
               h('span', { class: 'oauth-table-window-pct' }, pctText),
             ]
@@ -434,13 +491,23 @@ const baseAccountTableColumns = [
   {
     title: '账户网络',
     key: 'network',
-    minWidth: 170,
+    width: 155,
+    ellipsis: { tooltip: true },
     render(row: AccountTableRow) { return networkLabel(row.raw) }
+  },
+  {
+    title: '创建时间',
+    key: 'createdAt',
+    width: 168,
+    ellipsis: { tooltip: true },
+    render(row: AccountTableRow) {
+      return h('span', { class: 'oauth-table-nowrap oauth-table-token', title: row.createdAt || '—' }, row.createdAt || '—')
+    }
   },
   {
     title: 'Token 到期',
     key: 'tokenExpiry',
-    width: 125,
+    width: 126,
     render(row: AccountTableRow) {
       return h('span', { class: 'oauth-table-nowrap oauth-table-token' }, row.tokenExpiry || '—')
     }
@@ -448,23 +515,25 @@ const baseAccountTableColumns = [
   {
     title: '操作',
     key: 'actions',
-    width: 280,
+    width: 174,
+    fixed: 'right' as const,
     render(row: AccountTableRow) {
+      const operable = canOperateAccount(row.raw.provider)
+      const needsReauth = row.raw.provider === 'codex' && row.raw.requiresReauth
       const buttons = [
-        h(NButton, { size: 'tiny', secondary: true, disabled: !canOperateAccount(row.raw.provider), onClick: () => handleRefreshQuota(row.raw) }, { default: () => '刷新' }),
-        h(NButton, { size: 'tiny', secondary: true, disabled: !canUseVendorCatalog.value || !canOperateAccount(row.raw.provider), onClick: () => openEdit(row.raw) }, { default: () => '编辑' })
+        h(NButton, { size: 'tiny', secondary: true, disabled: !operable, onClick: () => handleRefreshQuota(row.raw) }, { default: () => '刷新' }),
+        needsReauth
+          ? h(NButton, { size: 'tiny', secondary: true, type: 'primary', disabled: !operable, onClick: () => openCodexReauthorization(row.raw) }, { default: () => '重登' })
+          : h(NButton, { size: 'tiny', secondary: true, disabled: !canUseVendorCatalog.value || !canOperateAccount(row.raw.provider), onClick: () => openEdit(row.raw) }, { default: () => '编辑' }),
+        h(NDropdown, {
+          trigger: 'click',
+          placement: 'bottom-end',
+          options: buildRowMoreOptions(row),
+          onSelect: (key: string | number) => handleRowMoreSelect(row, key)
+        }, {
+          default: () => h(NButton, { size: 'tiny', quaternary: true }, { default: () => '更多 ▾' })
+        })
       ]
-      if (row.raw.provider === 'codex' && row.raw.requiresReauth) {
-        buttons.push(h(NButton, { size: 'tiny', secondary: true, type: 'primary', disabled: !canOperateAccount(row.raw.provider), onClick: () => openCodexReauthorization(row.raw) }, { default: () => '重新登录' }))
-      }
-      if (row.canFetchModels) {
-        buttons.push(h(NButton, { size: 'tiny', secondary: true, onClick: () => openFetchModels(row.raw) }, { default: () => '模型' }))
-      }
-      buttons.push(h(NButton, { size: 'tiny', secondary: true, disabled: !canOperateAccount(row.raw.provider), onClick: () => handleToggle(row.raw) }, { default: () => (row.isEnabled ? '禁用' : '启用') }))
-      buttons.push(h(NPopconfirm, { onPositiveClick: () => handleDelete(row.raw) }, {
-        trigger: () => h(NButton, { size: 'tiny', secondary: true, type: 'error', disabled: !canOperateAccount(row.raw.provider) }, { default: () => '删除' }),
-        default: () => '确认删除该账号？'
-      }))
       return h('div', { class: 'oauth-table-actions' }, { default: () => buttons })
     }
   }
@@ -821,11 +890,7 @@ async function loadAccountsRequest(showError: boolean): Promise<void> {
       } as unknown as UnifiedAccount))
     : []
 
-  accounts.value = [...codexAccounts, ...googleAccounts, ...kimiAccounts, ...xaiAccounts, ...deviceAccounts].sort(
-    (a, b) => a.displayName.localeCompare(b.displayName, 'zh-CN', { numeric: true, sensitivity: 'base' })
-      || a.provider.localeCompare(b.provider)
-      || a.id.localeCompare(b.id)
-  )
+  accounts.value = [...codexAccounts, ...googleAccounts, ...kimiAccounts, ...xaiAccounts, ...deviceAccounts].sort(compareAccountsByProviderAndName)
   void Promise.allSettled(codexAccounts.map(async account => {
     try {
       const periods = await api.getCodexQuotaPeriods(account.id)
@@ -2327,8 +2392,8 @@ onUnmounted(() => {
                 :row-key="(row: AccountTableRow) => row.id"
                 size="small"
                 :bordered="false"
-                :max-height="640"
-                :scroll-x="1380"
+                :max-height="680"
+                :scroll-x="networkReady ? 1400 : 1245"
               />
               <div v-else class="oauth-grid" :class="{ 'export-mode': exportMode }">
               <article
@@ -3262,6 +3327,19 @@ onUnmounted(() => {
         </NSpace>
       </template>
     </NModal>
+
+    <!-- 表格「更多」菜单删除二次确认弹窗 -->
+    <NModal v-model:show="deleteConfirmVisible" title="确认删除账号" preset="card" style="width: 420px; max-width: 92vw">
+      <p style="margin: 0; color: var(--text-primary)">
+        确认删除账号「<strong>{{ deleteConfirmAccount?.displayName }}</strong>」？删除后将无法恢复。
+      </p>
+      <template #footer>
+        <NSpace justify="end">
+          <NButton :disabled="deleteConfirmLoading" @click="deleteConfirmVisible = false">取消</NButton>
+          <NButton type="error" :loading="deleteConfirmLoading" @click="confirmDeleteAccount">确认删除</NButton>
+        </NSpace>
+      </template>
+    </NModal>
   </div>
 </template>
 
@@ -3460,15 +3538,15 @@ onUnmounted(() => {
   font-weight: 600;
 }
 
-:global([data-theme='dark']) .oauth-token-expired { color: #f87171; }
-:global([data-theme='dark']) .oauth-token-warning { color: #f87171; }
+[data-theme='dark'] .oauth-token-expired { color: #f87171; }
+[data-theme='dark'] .oauth-token-warning { color: #f87171; }
 
 .oauth-user-code {
-  color: #18a058;
+  color: var(--status-success-text, #18a058);
   font-size: 1.15em;
 }
 
-:global([data-theme='dark']) .oauth-user-code { color: #4ade80; }
+[data-theme='dark'] .oauth-user-code { color: #4ade80; }
 
 .reset-credit-list-title {
   margin: 0 0 8px;
@@ -3715,12 +3793,34 @@ onUnmounted(() => {
 }
 
 .oauth-card:hover {
-  border-color: color-mix(in srgb, var(--primary-color, #3b82f6) 42%, var(--border-color-global));
-  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.1);
+  border-color: color-mix(in srgb, var(--primary-color, #3b82f6) 36%, var(--border-color-global));
+  box-shadow: 0 6px 20px rgba(15, 23, 42, 0.08);
 }
 
 .oauth-card.disabled {
-  opacity: 0.64;
+  background: color-mix(in srgb, var(--bg-surface-soft) 72%, var(--bg-card));
+  border-color: var(--border-color-soft);
+}
+
+.oauth-card.disabled .oauth-account-name,
+.oauth-card.disabled .oauth-window-label,
+.oauth-card.disabled .oauth-window-percent {
+  color: var(--text-color-secondary);
+}
+
+.oauth-card.disabled .oauth-windows-container,
+.oauth-card.disabled .oauth-ag-panel,
+.oauth-card.disabled .oauth-wb-panel {
+  opacity: 0.85;
+}
+
+.oauth-card.disabled .oauth-window,
+.oauth-card.disabled .oauth-ag-quota-list,
+.oauth-card.disabled .oauth-ag-traffic-card,
+.oauth-card.disabled .oauth-wb-group,
+.oauth-card.disabled .oauth-wb-total-card {
+  background: var(--bg-card);
+  border-color: var(--border-color-soft);
 }
 
 .export-mode .oauth-card {
@@ -3824,10 +3924,11 @@ onUnmounted(() => {
 
 .oauth-plan {
   flex-shrink: 0;
-  padding: 3px 10px;
-  border-radius: 12px;
-  background: color-mix(in srgb, var(--status-warning-text) 16%, transparent);
-  color: var(--status-warning-text);
+  padding: 2px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--border-color-global);
+  background: var(--bg-surface-soft);
+  color: var(--text-color-secondary);
   font-size: 11px;
   font-weight: 500;
 }
@@ -3856,66 +3957,67 @@ onUnmounted(() => {
   font-weight: 600;
 }
 
-:global([data-theme='dark']) .oauth-token-expiry.oauth-token-expired { color: #f87171; }
-:global([data-theme='dark']) .oauth-token-expiry.oauth-token-warning { color: #f87171; }
-:global([data-theme='dark']) .oauth-token-expiry { color: rgba(255, 255, 255, 0.5); }
+[data-theme='dark'] .oauth-token-expiry.oauth-token-expired { color: #f87171; }
+[data-theme='dark'] .oauth-token-expiry.oauth-token-warning { color: #f87171; }
+[data-theme='dark'] .oauth-token-expiry { color: var(--text-color-secondary); }
 
 .oauth-windows-container {
   /* 额度内容占用卡片中间的剩余空间，超出时只在此区域滚动。 */
   flex: 1 1 auto;
-  max-height: 220px;
+  max-height: 256px;
   min-height: 60px;
-  margin: 16px 0;
+  margin: 14px 0;
   overflow-y: auto;
-  padding-right: 6px;
+  padding-right: 2px;
   scrollbar-color: var(--border-color-global) transparent;
   scrollbar-width: thin;
-  /* 各窗口行共享同一套列轨道（行内 subgrid 对齐）：
-     标签列 fit-content 按卡片内最长标签取宽，进度条紧跟其后 8px 开始，
-     消灭短标签（如「5 小时限额」）和进度条之间的大片留白。 */
-  display: grid;
-  grid-template-columns: fit-content(180px) 1fr 44px;
-  column-gap: 8px;
-  align-content: start;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }
 
 /* Codex 的额度窗口完整展开；仅其他厂商的多资源包内容在中间区域滚动。 */
 .oauth-card-codex .oauth-windows-container {
   max-height: none;
   overflow: visible;
+  padding-right: 0;
 }
 
 .oauth-window {
   display: grid;
-  grid-column: 1 / -1;
-  grid-template-columns: subgrid;
+  grid-template-columns: 74px minmax(0, 1fr) auto;
   align-items: center;
+  column-gap: 10px;
   row-gap: 6px;
-  padding: 10px 0 12px;
-  border-bottom: 1px solid var(--border-color-soft);
+  padding: 12px 14px;
+  border: 1px solid var(--border-color-soft);
+  border-radius: 10px;
+  background: var(--bg-surface-soft);
+  box-sizing: border-box;
 }
 
-.oauth-window:last-child {
-  border-bottom: none;
+.oauth-window :deep(.n-progress-graph-line-rail) {
+  background: color-mix(in srgb, var(--border-color-global) 75%, transparent);
 }
 
 .oauth-window-label {
   min-width: 0;
-  overflow: visible;
-  /* 右对齐：短标签直接贴住自己的进度条，不留空档（左缘参差由列轨道吸收） */
-  color: var(--text-color-secondary);
-  font-size: 13px;
-  text-align: right;
+  color: var(--text-primary);
+  font-size: 12.5px;
+  font-weight: 500;
+  text-align: left;
   overflow-wrap: anywhere;
   word-break: break-word;
 }
 
 .oauth-window-percent {
-  min-width: 44px;
+  min-width: 38px;
   color: var(--text-primary);
   font-size: 13px;
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
   text-align: right;
+  white-space: nowrap;
 }
 
 .oauth-window-no-bar {
@@ -3924,7 +4026,7 @@ onUnmounted(() => {
 }
 
 .oauth-window-reset {
-  grid-column: 2 / 4;
+  grid-column: 1 / -1;
   min-width: 0;
   overflow: hidden;
   color: var(--text-color-secondary);
@@ -3935,7 +4037,7 @@ onUnmounted(() => {
 }
 
 .oauth-period-trigger, .oauth-period-unavailable {
-  grid-column: 2 / 4;
+  grid-column: 1 / -1;
   min-width: 0;
   font-size: 11px;
   line-height: 1.5;
@@ -4066,30 +4168,35 @@ onUnmounted(() => {
 .oauth-icon-button.danger { color: var(--status-danger-text, #e03131); }
 
 /* 暗色模式下确保图标按钮在深色背景上清晰可见 */
-:global([data-theme='dark']) .oauth-icon-button.primary { color: #60a5fa; }
-:global([data-theme='dark']) .oauth-icon-button.info { color: #38bdf8; }
-:global([data-theme='dark']) .oauth-icon-button.danger { color: #f87171; }
+[data-theme='dark'] .oauth-icon-button.primary { color: #60a5fa; }
+[data-theme='dark'] .oauth-icon-button.info { color: #38bdf8; }
+[data-theme='dark'] .oauth-icon-button.danger { color: #f87171; }
 
-:global([data-theme='dark']) .oauth-card {
+[data-theme='dark'] .oauth-card {
   border-color: var(--border-color-global);
   background: var(--bg-card);
 }
 
-:global([data-theme='dark']) .oauth-card-header,
-:global([data-theme='dark']) .oauth-card-meta {
-  border-color: var(--border-color-global);
+[data-theme='dark'] .oauth-card.disabled {
+  background: color-mix(in srgb, var(--bg-page) 45%, var(--bg-card));
+  border-color: var(--border-color-soft);
 }
 
-:global([data-theme='dark']) .oauth-account-name {
+[data-theme='dark'] .oauth-card-header,
+[data-theme='dark'] .oauth-card-meta {
+  border-color: var(--border-color-soft);
+}
+
+[data-theme='dark'] .oauth-account-name {
   color: var(--text-primary);
 }
 
-:global([data-theme='dark']) .oauth-window-placeholder {
+[data-theme='dark'] .oauth-window-placeholder {
   border-color: var(--border-color-global);
   background: var(--bg-input);
 }
 
-:global([data-theme='dark']) .oauth-export-toolbar {
+[data-theme='dark'] .oauth-export-toolbar {
   border-color: color-mix(in srgb, var(--status-warning-text) 35%, transparent);
   background: var(--status-warning-bg);
   color: var(--status-warning-text);
@@ -4109,8 +4216,8 @@ onUnmounted(() => {
 .oauth-ag-panel {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  margin: 0 0 8px;
+  gap: 10px;
+  margin: 0 0 10px;
   min-width: 0;
 }
 
@@ -4210,8 +4317,8 @@ onUnmounted(() => {
 .oauth-ag-quota-list {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 7px 11px;
+  gap: 10px;
+  padding: 10px 12px;
   border-radius: 10px;
   background: var(--bg-surface-soft);
   border: 1px solid var(--border-color-global);
@@ -4577,7 +4684,7 @@ onUnmounted(() => {
   font-weight: 600;
 }
 
-:global([data-theme='dark']) .oauth-ag-cost-pill {
+[data-theme='dark'] .oauth-ag-cost-pill {
   background: color-mix(in srgb, #818cf8 18%, transparent);
   color: #a5b4fc;
 }
@@ -4596,14 +4703,14 @@ onUnmounted(() => {
 .oauth-wb-panel {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  margin: 0 0 8px;
+  gap: 10px;
+  margin: 0 0 10px;
   min-width: 0;
 }
 
 .oauth-wb-group,
 .oauth-wb-total-card {
-  padding: 8px 11px;
+  padding: 10px 12px;
   border-radius: 10px;
   background: var(--bg-surface-soft);
   border: 1px solid var(--border-color-global);
@@ -4612,7 +4719,12 @@ onUnmounted(() => {
 .oauth-wb-group {
   display: flex;
   flex-direction: column;
-  gap: 9px;
+  gap: 10px;
+}
+
+.oauth-wb-bar + .oauth-wb-bar {
+  padding-top: 10px;
+  border-top: 1px solid var(--border-color-soft);
 }
 
 .oauth-wb-total-card {
@@ -4710,7 +4822,7 @@ onUnmounted(() => {
   opacity: 0.85;
 }
 
-:global([data-theme='dark']) .oauth-wb-total-card {
+[data-theme='dark'] .oauth-wb-total-card {
   background: color-mix(in srgb, #818cf8 10%, var(--bg-surface-soft));
   border-color: color-mix(in srgb, #818cf8 28%, var(--border-color-global));
 }
@@ -4794,13 +4906,21 @@ onUnmounted(() => {
   white-space: nowrap;
 }
 .oauth-table-email { font-size: 11px; }
-/* 网格三列（标签｜条｜百分比）：标签列取组内最宽（fit-content 上限 150px），
+.oauth-table-provider-tag {
+  max-width: 100%;
+}
+.oauth-table-provider-tag .n-tag__content {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 网格三列（标签｜条｜百分比）：标签列取组内最宽（fit-content 上限 136px），
    上下窗口行的进度条与百分比随之纵向对齐成列，不再跟着各自标签宽度左右漂移 */
 .oauth-table-windows {
   display: grid;
-  grid-template-columns: fit-content(150px) minmax(100px, 1fr) auto;
+  grid-template-columns: fit-content(136px) minmax(110px, 1fr) auto;
   align-items: center;
-  gap: 4px 6px;
+  gap: 5px 8px;
 }
 /* 行容器只做语义分组：display:contents 让「文字/条/百分比」直接成为网格项；
    纯文本行用整行跨列（grid-column: 1 / -1）实现分行并使用整格宽度，带进度条行仍钉死各自列纵向对齐 */
@@ -4836,11 +4956,11 @@ onUnmounted(() => {
 }
 .oauth-table-window-bar .n-progress-graph-line-rail,
 .oauth-table-window-bar .n-progress-graph-line-fill {
-  height: 14px !important;
-  border-radius: 3px;
+  height: 8px !important;
+  border-radius: 999px;
 }
 .oauth-table-window-bar .n-progress-graph-line-rail {
-  background: var(--bg-page, #f3f3f3);
+  background: var(--border-color-soft, #e5eaf3);
 }
 .oauth-table-window-pct {
   flex-shrink: 0;
@@ -4872,15 +4992,15 @@ onUnmounted(() => {
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
-/* 操作按钮——两排紧凑栅格，弱化边框 */
+/* 操作按钮——单行精简展示（主操作 + 更多下拉） */
 .oauth-table-actions {
-  display: grid;
-  grid-template-columns: repeat(3, auto);
-  gap: 4px 6px;
-  justify-content: start;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
 }
 .oauth-table-actions .n-button {
-  --n-height: 22px;
+  --n-height: 24px;
   font-size: 12px;
   padding: 0 8px;
   border-radius: 4px;

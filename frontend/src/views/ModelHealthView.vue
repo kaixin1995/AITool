@@ -119,7 +119,7 @@ function overviewSlots(model: ModelHealthMonitoredModel): Array<{ status: string
 }
 
 function segmentStyle(segment: ModelHealthTimelineSegment): Record<string, string> {
-  if (segment.count <= 0) return { background: '#e2e8f0' }
+  if (segment.count <= 0) return { background: 'var(--border-color-global)' }
   const successRate = Math.max(0, Math.min(100, (segment.successCount * 100) / segment.count))
   if (successRate <= 0) return { background: 'var(--danger, #d03050)' }
   if (successRate >= 100) return { background: 'var(--success, #18a058)' }
@@ -473,7 +473,7 @@ onMounted(load)
 }
 
 .health-status-bar-item.empty {
-  background: #e2e8f0;
+  background: var(--border-color-global);
 }
 
 .health-actions-heading {
@@ -494,19 +494,19 @@ onMounted(load)
 }
 
 .health-action-btn.detail {
-  background: #eff6ff;
-  color: var(--primary, #2563eb);
-  border-color: rgba(59, 130, 246, 0.18);
+  background: var(--status-info-bg);
+  color: var(--status-info-text);
+  border-color: transparent;
 }
 
 .health-action-btn.remove {
-  background: #fff5f5;
-  color: var(--danger, #d03050);
-  border-color: rgba(239, 68, 68, 0.16);
+  background: var(--status-danger-bg);
+  color: var(--status-danger-text);
+  border-color: transparent;
 }
 
 .health-detail-row > td {
-  background: #fbfdff;
+  background: var(--bg-surface-soft);
   padding-top: 0;
 }
 
@@ -536,11 +536,11 @@ onMounted(load)
   white-space: nowrap;
 }
 
-.health-badge.neutral { background: #f1f5f9; color: #334155; }
+.health-badge.neutral { background: var(--bg-surface-soft); color: var(--text-color-secondary); }
 .health-badge.success { background: #18a058; color: #fff; }
 .health-badge.danger { background: #d03050; color: #fff; }
-.health-badge.success-soft { background: #e8f7ea; color: #166534; }
-.health-badge.danger-soft { background: #fee2e2; color: #b91c1c; }
+.health-badge.success-soft { background: var(--status-success-bg); color: var(--status-success-text); }
+.health-badge.danger-soft { background: var(--status-danger-bg); color: var(--status-danger-text); }
 
 .health-site-card {
   margin-bottom: 16px;
@@ -591,7 +591,7 @@ onMounted(load)
 .health-rate-track {
   height: 8px;
   border-radius: 999px;
-  background: #e2e8f0;
+  background: var(--border-color-global);
   overflow: hidden;
 }
 

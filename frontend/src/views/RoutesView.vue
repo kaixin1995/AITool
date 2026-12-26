@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { pineIcons } from '@/components/navIcons'
 import { usePine } from '@/composables/usePine'
 
 import { computed, onMounted, ref } from 'vue'
@@ -68,6 +69,8 @@ const selectedEntryName = ref<string | null>(null)
 const rules = ref<RouteRuleItem[]>([])
 const siteInstances = ref<SiteInstanceItem[]>([])
 const entryNameInput = ref('')
+const showCreateEntry = ref(false)
+const showAddCandidate = ref(false)
 const candidateSearch = ref('')
 const selectedSiteInstanceKey = ref<string | null>(null)
 const loading = ref(false)
@@ -346,6 +349,7 @@ async function createEntryNow(entryName: string): Promise<void> {
   try {
     await api.createRouteEntry(entryName)
     entrySearch.value = ''
+    showCreateEntry.value = false
     entryNameInput.value = ''
     await loadEntries(entryName)
     await loadSelectedEntry(selectedEntryName.value)
@@ -623,11 +627,14 @@ onMounted(() => {
         <div class="route-panel-header">
           <div>
             <h5 class="route-panel-title">主入口 <small v-if="pine">{{ entries.length }}</small></h5>
-            <div class="route-panel-subtitle">管理对外暴露的本地路由入口</div>
+            <div v-if="!pine" class="route-panel-subtitle">管理对外暴露的本地路由入口</div>
           </div>
+          <NButton v-if="pine && entries.length" size="small" type="primary" secondary :aria-expanded="showCreateEntry" @click="showCreateEntry = !showCreateEntry">
+            {{ showCreateEntry ? '收起' : '＋ 新建' }}
+          </NButton>
         </div>
 
-        <div class="route-create-box">
+        <div v-if="!pine || !entries.length || showCreateEntry" class="route-create-box">
           <label class="route-field-label" for="route-entry-name">新建主入口</label>
           <div class="entry-create-row">
             <NInput
@@ -642,7 +649,9 @@ onMounted(() => {
         </div>
 
         <div v-if="pine && entries.length" class="pine-entry-search">
-          <NInput v-model:value="entrySearch" placeholder="查找路由入口" clearable size="small" />
+          <NInput v-model:value="entrySearch" placeholder="搜索入口" clearable :input-props="{ 'aria-label': '搜索路由入口' }">
+            <template #prefix><svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path :d="pineIcons.search" /></svg></template>
+          </NInput>
           <p v-if="!visibleEntries.length" class="pine-caption">未找到匹配的入口</p>
         </div>
         <div v-if="entries.length === 0" class="route-empty-state">暂无主入口，请先创建</div>
@@ -652,10 +661,15 @@ onMounted(() => {
             :key="entry.entryName"
             type="button"
             class="entry-item"
+            :aria-pressed="entry.entryName === selectedEntryName"
             :class="{ active: entry.entryName === selectedEntryName }"
             @click="changeEntry(entry.entryName)"
           >
-            <span class="entry-name">{{ entry.displayName || entry.entryName }}</span>
+            <svg v-if="pine || entry.managedByPoolId" class="sky-route-icon" :class="{ 'pool-icon': entry.managedByPoolId }" width="17" height="17" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path :d="entry.managedByPoolId ? pineIcons.models : 'M4 12h16m-6-6 6 6-6 6'" />
+            </svg>
+            <span class="entry-name" :title="entry.displayName || entry.entryName">{{ entry.displayName || entry.entryName }}</span>
+            <span v-if="entry.managedByPoolId" class="pool-label">号池</span>
             <span class="entry-count">{{ entry.isDisabled ? '已禁用 · ' : '' }}{{ entry.candidateCount }} 个候选</span>
           </button>
         </div>
@@ -664,7 +678,11 @@ onMounted(() => {
       <section class="route-panel route-panel-right">
         <div class="route-panel-header route-panel-header-stack">
           <div>
-            <h5 class="route-panel-title">候选实例队列 <small v-if="pine && queueReady">{{ rules.length }}</small></h5>
+            <h5 class="route-panel-title queue-title">
+              候选实例队列
+              <small v-if="pine && queueReady">{{ rules.length }}</small>
+              <span v-if="isPoolManaged" class="pool-label">号池托管</span>
+            </h5>
             <span v-if="pine && selectedEntryName" class="pine-save-state" role="status">{{ queueStatus }}</span>
             <div class="route-panel-subtitle">
               <template v-if="selectedEntry">当前主入口：{{ selectedEntry.displayName || selectedEntry.entryName }}</template>
@@ -672,8 +690,11 @@ onMounted(() => {
             </div>
           </div>
           <div v-if="selectedEntryName" class="route-entry-actions">
+            <NButton v-if="pine && !isPoolManaged && rules.length && queueReady" size="small" type="primary" :aria-expanded="showAddCandidate" @click="showAddCandidate = !showAddCandidate">
+              {{ showAddCandidate ? '收起添加' : '＋ 添加候选' }}
+            </NButton>
             <NPopconfirm @positive-click="toggleCurrentEntry">
-              <template #trigger><NButton size="small" :type="selectedEntry?.isDisabled ? 'primary' : 'warning'" secondary :loading="togglingEntry" :disabled="!canEdit">{{ selectedEntry?.isDisabled ? '启用当前主入口' : '禁用当前主入口' }}</NButton></template>
+              <template #trigger><NButton size="small" :type="selectedEntry?.isDisabled ? 'primary' : 'warning'" secondary :loading="togglingEntry" :disabled="!canEdit">{{ pine ? (selectedEntry?.isDisabled ? '启用入口' : '禁用入口') : (selectedEntry?.isDisabled ? '启用当前主入口' : '禁用当前主入口') }}</NButton></template>
               {{ selectedEntry?.isDisabled ? '启用后可通过此入口发起新请求。' : '禁用后新请求及其他入口对此入口的引用将不可用；已开始的请求不受影响。其他入口若直接映射同一上游模型，仍可调用。' }}
             </NPopconfirm>
             <NPopconfirm
@@ -682,7 +703,7 @@ onMounted(() => {
               @positive-click="() => deleteCurrentEntry()"
             >
               <template #trigger>
-                <NButton size="small" type="error" secondary :disabled="!canEdit || isPoolManaged || creatingEntry">删除当前主入口</NButton>
+                <NButton size="small" type="error" secondary :disabled="!canEdit || isPoolManaged || creatingEntry">{{ pine ? '删除入口' : '删除当前主入口' }}</NButton>
               </template>
               {{ getDeleteEntryConfirmation(hasUnsavedChanges) }}
             </NPopconfirm>
@@ -695,7 +716,7 @@ onMounted(() => {
             <span>号池生成的候选可在此排序和启停；成员及模型范围在号池管理。配额排序或会话亲和开启时，实际调用顺序可能不同。</span>
             <NButton size="small" secondary @click="openPoolManagement">前往号池管理</NButton>
           </div>
-          <div v-if="!isPoolManaged" class="route-add-box">
+          <div v-if="!isPoolManaged && (!pine || showAddCandidate || !rules.length)" class="route-add-box">
             <label class="route-add-field candidate-mode-field">
               <span class="route-field-label">候选类型</span>
               <NSelect v-model:value="candidateMode" :options="candidateModeOptions" :disabled="!canModifyQueue" />
@@ -728,7 +749,7 @@ onMounted(() => {
             <NButton type="primary" secondary :disabled="!canModifyQueue" @click="addSelectedCandidate">追加到队列末尾</NButton>
             <NButton secondary :loading="refreshingPool" :disabled="saving || loading || deletingEntry" @click="refreshCandidates">刷新候选池</NButton>
           </div>
-          <div v-if="!isPoolManaged && candidateMode === 'RouteEntry'" class="reference-hint">
+          <div v-if="!isPoolManaged && candidateMode === 'RouteEntry' && (!pine || showAddCandidate || !rules.length)" class="reference-hint">
             {{ referenceTargetsError || '引用入口作为一个候选组，按目标入口当前队列依次尝试；不支持自身引用或嵌套引用。不可选原因显示在选项中。' }}
           </div>
 
@@ -961,6 +982,37 @@ onMounted(() => {
   font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.queue-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.entry-item .pool-icon { color: #7955c9; flex-shrink: 0; }
+[data-theme='dark'] .entry-item .pool-icon { color: #c1a7ff; }
+.entry-item .pool-label { margin-left: auto; }
+
+.pool-label {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 3px;
+  padding: 0 6px;
+  border-radius: 6px;
+  background: #f0eaff;
+  color: #6742b7;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 22px;
+  white-space: nowrap;
+}
+
+[data-theme='dark'] .pool-label {
+  background: #39335f;
+  color: #d9c8ff;
 }
 
 .entry-count {

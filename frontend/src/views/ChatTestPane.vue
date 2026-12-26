@@ -571,22 +571,22 @@ onUnmounted(() => {
 }
 
 .chat-bubble-ai {
-  background: #f8fafc;
-  color: #1f2937;
-  border: 1px solid #e5e7eb;
+  background: var(--bg-surface-soft);
+  color: var(--text-primary);
+  border: 1px solid var(--border-color-global);
   border-bottom-left-radius: 4px;
 }
 
 .chat-bubble-error {
-  background: #fff1f2;
-  color: #be123c;
-  border: 1px solid #fecdd3;
+  background: var(--status-danger-bg);
+  color: var(--status-danger-text);
+  border: 1px solid var(--status-danger-text);
   border-bottom-left-radius: 4px;
 }
 
 .chat-bubble-meta {
   margin-top: 6px;
-  color: rgba(100, 116, 139, 0.9);
+  color: var(--text-color-secondary);
   font-size: 11px;
 }
 
@@ -695,8 +695,9 @@ onUnmounted(() => {
   line-height: 1.65;
   max-height: 260px;
   overflow: auto;
-  background: #f8fafc;
-  border: 1px solid #e5e7eb;
+  background: var(--bg-surface-soft);
+  color: var(--text-primary);
+  border: 1px solid var(--border-color-global);
   border-radius: 10px;
   padding: 12px;
 }
@@ -708,10 +709,10 @@ onUnmounted(() => {
 }
 
 .chat-attempt-card {
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--border-color-global);
   border-radius: 10px;
   padding: 12px;
-  background: #fff;
+  background: var(--bg-card);
   min-width: 0;
 }
 
@@ -724,14 +725,14 @@ onUnmounted(() => {
 }
 
 .chat-attempt-title {
-  color: #0f172a;
+  color: var(--text-primary);
   font-size: 14px;
   font-weight: 600;
   word-break: break-word;
 }
 
 .chat-attempt-meta {
-  color: #64748b;
+  color: var(--text-color-secondary);
   font-size: 12px;
   line-height: 1.7;
   overflow-wrap: anywhere;
@@ -751,13 +752,13 @@ onUnmounted(() => {
 }
 
 .chat-attempt-status-success {
-  background: #dcfce7;
-  color: #166534;
+  background: var(--status-success-bg);
+  color: var(--status-success-text);
 }
 
 .chat-attempt-status-fail {
-  background: #fee2e2;
-  color: #b91c1c;
+  background: var(--status-danger-bg);
+  color: var(--status-danger-text);
 }
 
 .chat-attempt-tokens {
@@ -772,15 +773,15 @@ onUnmounted(() => {
   align-items: center;
   padding: 4px 8px;
   border-radius: 999px;
-  background: #f1f5f9;
-  color: #334155;
+  background: var(--bg-surface-soft);
+  color: var(--text-color-secondary);
   font-size: 12px;
 }
 
 .chat-attempt-error {
   margin-top: 8px;
-  color: #b91c1c;
-  background: #fff1f2;
+  color: var(--status-danger-text);
+  background: var(--status-danger-bg);
   border-radius: 8px;
   padding: 8px 10px;
   font-size: 12px;
@@ -793,7 +794,7 @@ onUnmounted(() => {
   padding: 0;
   border: 0;
   background: transparent;
-  color: #6366f1;
+  color: var(--primary-color, #6366f1);
   cursor: pointer;
   font-size: 12px;
 }
@@ -813,7 +814,7 @@ onUnmounted(() => {
 
 .chat-attempt-detail-title {
   margin: 6px 0;
-  color: #64748b;
+  color: var(--text-color-secondary);
   font-size: 12px;
   font-weight: 600;
 }
@@ -826,8 +827,9 @@ onUnmounted(() => {
   line-height: 1.5;
   max-height: 200px;
   overflow: auto;
-  background: #f8fafc;
-  border: 1px solid #e5e7eb;
+  background: var(--bg-surface-soft);
+  color: var(--text-primary);
+  border: 1px solid var(--border-color-global);
   border-radius: 6px;
   padding: 8px;
 }

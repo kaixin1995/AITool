@@ -2,7 +2,7 @@ import { pineTheme } from './pineTheme'
 import { computed, ref, watch } from 'vue'
 import { darkTheme, type GlobalThemeOverrides } from 'naive-ui'
 
-export type SkinMode = 'classic' | 'modern' | 'cpa' | 'pine'
+export type SkinMode = 'modern' | 'cpa' | 'pine'
 
 const THEME_KEY = 'aitool.theme'
 const SKIN_KEY = 'aitool.skin'
@@ -19,67 +19,13 @@ function loadInitialTheme(): boolean {
 
 function loadInitialSkin(): SkinMode {
   const stored = localStorage.getItem(SKIN_KEY)
-  if (stored === 'modern' || stored === 'classic' || stored === 'cpa' || stored === 'pine') {
+  if (stored === 'modern' || stored === 'cpa' || stored === 'pine') {
     return stored
   }
   return 'modern'
 }
 
-// 1. 经典原版主题覆盖 (Classic)
-const classicThemeOverrides: GlobalThemeOverrides = {
-  common: {
-    primaryColor: '#6C9EFF',
-    primaryColorHover: '#5A8EF5',
-    primaryColorPressed: '#4A7DE0',
-    primaryColorSuppl: '#6C9EFF',
-    infoColor: '#60A5FA',
-    infoColorHover: '#3B82F6',
-    successColor: '#34D399',
-    successColorHover: '#16A34A',
-    warningColor: '#FBBF24',
-    warningColorHover: '#D97706',
-    errorColor: '#F87171',
-    errorColorHover: '#DC2626',
-    borderRadius: '12px',
-    borderRadiusSmall: '8px',
-    bodyColor: '#F8FAFC',
-    cardColor: '#FFFFFF',
-    modalColor: '#FFFFFF',
-    popoverColor: '#FFFFFF',
-    textColorBase: '#1E293B',
-    textColor1: '#1E293B',
-    textColor2: '#64748B',
-    textColor3: '#94A3B8',
-    borderColor: '#E2E8F0',
-    dividerColor: '#F1F5F9'
-  },
-  Card: {
-    boxShadow: '0 1px 3px rgba(0, 0, 0, 0.05), 0 1px 2px rgba(0, 0, 0, 0.03)',
-    borderRadius: '12px',
-    paddingMedium: '20px'
-  },
-  Menu: {
-    itemColorActive: '#EEF4FF',
-    itemColorActiveHover: '#EEF4FF',
-    itemColorActiveCollapsed: '#EEF4FF',
-    itemTextColorActive: '#6C9EFF',
-    itemTextColorActiveHover: '#6C9EFF',
-    itemTextColorHorizontalActive: '#6C9EFF',
-    itemIconColorActive: '#6C9EFF',
-    itemIconColorActiveHover: '#6C9EFF',
-    borderRadius: '8px'
-  },
-  Button: {
-    borderRadiusMedium: '8px',
-    borderRadiusSmall: '6px',
-    heightMedium: '36px',
-    heightSmall: '30px',
-    heightTiny: '24px',
-    fontSizeMedium: '13.5px'
-  }
-}
-
-// 2. 现代化 AI 科技质感皮肤覆盖 (Modern)
+// 1. 现代化 AI 科技质感皮肤覆盖 (Modern)
 const modernThemeOverrides: GlobalThemeOverrides = {
   common: {
     primaryColor: '#6366F1', // Indigo
@@ -163,48 +109,6 @@ const cpaDarkOverrides: GlobalThemeOverrides = {
   Radio: { boxShadow: 'inset 0 0 0 1px #77869a', boxShadowDisabled: 'inset 0 0 0 1px #465267', buttonBorderColor: '#77869a' }
 }
 
-// 经典暗色
-const classicDarkOverrides: GlobalThemeOverrides = {
-  common: {
-    primaryColor: '#6C9EFF',
-    primaryColorHover: '#85B0FF',
-    primaryColorPressed: '#5A8EE8',
-    primaryColorSuppl: '#6C9EFF',
-    bodyColor: '#101014',
-    cardColor: '#18181C',
-    modalColor: '#1F1F24',
-    popoverColor: '#1F1F24',
-    tableColor: '#18181C',
-    tableHeaderColor: '#202026',
-    inputColor: '#1F1F24',
-    inputColorDisabled: '#1A1A1F',
-    actionColor: '#202026',
-    hoverColor: '#25252B',
-    borderColor: '#2D2D33',
-    dividerColor: '#25252B',
-    textColorBase: 'rgba(255, 255, 255, 0.82)',
-    textColor1: 'rgba(255, 255, 255, 0.82)',
-    textColor2: 'rgba(255, 255, 255, 0.65)',
-    textColor3: 'rgba(255, 255, 255, 0.45)'
-  },
-  Card: {
-    color: '#18181C',
-    colorModal: '#1F1F24',
-    colorPopover: '#1F1F24'
-  },
-  // Checkbox/Radio 的边框直接取 common.borderColor（与弹窗/表格背景同色系），
-  // 未选中态是透明底+纯边框，不单独提亮边框会整体隐形。
-  Checkbox: {
-    border: '1px solid rgba(255, 255, 255, 0.28)',
-    borderDisabled: '1px solid rgba(255, 255, 255, 0.15)'
-  },
-  Radio: {
-    boxShadow: 'inset 0 0 0 1px rgba(255, 255, 255, 0.28)',
-    boxShadowDisabled: 'inset 0 0 0 1px rgba(255, 255, 255, 0.15)',
-    buttonBorderColor: 'rgba(255, 255, 255, 0.28)'
-  }
-}
-
 // 现代质感暗色
 const modernDarkOverrides: GlobalThemeOverrides = {
   common: {
@@ -272,8 +176,6 @@ export function useTheme() {
         return pineTheme(isDark.value)
       case 'cpa':
         return isDark.value ? cpaDarkOverrides : cpaThemeOverrides
-      case 'classic':
-        return isDark.value ? { ...classicThemeOverrides, ...classicDarkOverrides } : classicThemeOverrides
       case 'modern':
       default:
         return isDark.value ? { ...modernThemeOverrides, ...modernDarkOverrides } : modernThemeOverrides
@@ -289,7 +191,7 @@ export function useTheme() {
   }
 
   function toggleSkin(): void {
-    const skins: SkinMode[] = ['modern', 'classic', 'cpa', 'pine']
+    const skins: SkinMode[] = ['modern', 'cpa', 'pine']
     const nextIdx = (skins.indexOf(skin.value) + 1) % skins.length
     skin.value = skins[nextIdx]
   }

@@ -739,11 +739,7 @@ onBeforeUnmount(() => {
 }
 
 .model-group-card.pinned :deep(.n-card-header) {
-  background: rgba(59, 130, 246, 0.05);
-}
-
-[data-theme='dark'] .model-group-card.pinned :deep(.n-card-header) {
-  background: rgba(59, 130, 246, 0.1);
+  background: var(--status-info-bg);
 }
 
 .model-group-card.dragging {
@@ -871,16 +867,10 @@ onBeforeUnmount(() => {
 .model-id-code,
 .remote-model-name {
   border-radius: 6px;
-  background: rgba(59, 130, 246, 0.08);
-  color: #2563eb;
+  background: var(--status-info-bg);
+  color: var(--status-info-text);
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 12px;
-}
-
-[data-theme='dark'] .model-id-code,
-[data-theme='dark'] .remote-model-name {
-  background: rgba(96, 165, 250, 0.14);
-  color: #93c5fd;
 }
 
 .model-id-code {

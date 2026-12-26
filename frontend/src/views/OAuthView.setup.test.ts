@@ -333,6 +333,29 @@ describe('OAuth account table creation time', () => {
     expect((createdAtColumn?.render?.(withCreatedAt!) as { children?: unknown } | undefined)?.children).toBe('2025/6/15 16:30:00')
     expect((createdAtColumn?.render?.(withoutCreatedAt!) as { children?: unknown } | undefined)?.children).toBe('—')
   })
+
+  it('groups accounts by provider before sorting by name and keeps name column bounded', async () => {
+    const base = { email: null, accountId: null, planType: null, isEnabled: true, isQuotaCooling: false,
+      quotaCoolingUntil: null, lastQuotaCheckedAt: null, tokenExpiresAt: null, createdAt: null }
+    vi.mocked(api.listOAuthAccounts).mockResolvedValue([
+      { ...base, id: 'c2', displayName: 'Team002' },
+      { ...base, id: 'c1', displayName: 'Go-免费' }
+    ])
+    vi.mocked(api.listGoogleAccounts).mockResolvedValue([
+      { ...base, id: 'g1', displayName: 'GeminiPro1', accountKind: 'antigravity', projectId: null, subscriptionTier: null, creditAmount: null, selectedModels: [], disabledByUpstream: false }
+    ])
+    vi.mocked(api.listKimiAccounts).mockResolvedValue([
+      { ...base, id: 'k1', displayName: 'Kimi 账号', userId: null, deviceId: null, linkedSiteId: '' }
+    ])
+    const state = await mountOAuth()
+    expect(state.accounts.value.map(a => a.id)).toEqual(['c1', 'c2', 'g1', 'k1'])
+    const nameCol = state.accountTableColumns.value.find(c => c.key === 'name') as { width?: number } | undefined
+    const providerCol = state.accountTableColumns.value.find(c => c.key === 'providerLabel') as { width?: number } | undefined
+    const actionsCol = state.accountTableColumns.value.find(c => c.key === 'actions') as { width?: number } | undefined
+    expect(nameCol?.width).toBeLessThanOrEqual(240)
+    expect(providerCol?.width).toBeGreaterThanOrEqual(150)
+    expect(actionsCol?.width).toBeLessThanOrEqual(190)
+  })
 })
 
 describe('OAuthView dedicated device session regression', () => {

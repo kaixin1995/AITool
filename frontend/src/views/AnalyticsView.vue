@@ -487,8 +487,8 @@ const analysisMetricCards = computed<AnalysisMetricCard[]>(() => {
 function chartColors() {
   if (skin.value !== 'pine') return ['#3b82f6', '#10b981', '#f59e0b', '#ef4444', '#6366f1', '#06b6d4']
   return isDark.value
-    ? ['#86dfbc', '#bad97d', '#f2bd70', '#ff9688', '#c4acec', '#81c2e2']
-    : ['#11654f', '#7c9937', '#bf791d', '#bd493a', '#8162ac', '#3688ad']
+    ? ['#84c2ff', '#63d9c9', '#f2bd70', '#ff9688', '#c4acec', '#afb2ff']
+    : ['#1764ce', '#099e91', '#bf791d', '#bd493a', '#8162ac', '#6673d7']
 }
 
 type TooltipItem = {
@@ -869,7 +869,7 @@ function drawBreakdown(): void {
       },
       series: [{
         type: 'sankey',
-        label: { color: isDark.value ? '#dbeae4' : '#40564f' },
+        label: { color: isDark.value ? '#e0efff' : '#385679' },
         left: 12,
         right: 12,
         top: 12,

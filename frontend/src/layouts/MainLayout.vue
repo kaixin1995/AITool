@@ -3,7 +3,8 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter, RouterLink, RouterView } from 'vue-router'
 import { NLayoutContent, NButton, NTooltip, NDropdown, NModal, NForm, NFormItem, NInput, NSpace, useMessage } from 'naive-ui'
 import { useTheme, type SkinMode } from '@/composables/useTheme'
-import { navIconPaths } from '@/components/navIcons'
+import PineMark from '@/components/PineMark.vue'
+import { navIconPaths, pineIcons } from '@/components/navIcons'
 import { useAuthStore } from '@/stores/auth'
 import { version, buildTimeDisplay } from '@/composables/useVersion'
 
@@ -57,9 +58,8 @@ async function handleChangePassword(): Promise<void> {
 
 const skinOptions = [
   { label: '✨ 现代科技 (Modern)', key: 'modern' },
-  { label: '🏛️ 经典简约 (Classic)', key: 'classic' },
   { label: '◈ 蓝色工作台 (CPA)', key: 'cpa' },
-  { label: '◒ 松墨 (Pine)', key: 'pine' }
+  { label: '🌤️ 晴空蓝 (Sky)', key: 'pine' }
 ]
 
 function handleSelectSkin(key: string): void {
@@ -159,11 +159,14 @@ onBeforeUnmount(() => {
       <!-- 品牌区 -->
       <div class="sidebar-brand">
         <div class="sidebar-brand-main">
-          <div class="brand-icon"><svg v-if="skin === 'pine'" width="26" height="26" viewBox="0 0 26 26" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M5 12 13 4l8 8M4 18l9-9 9 9M7 21l6-6 6 6"/></svg><template v-else>AI</template></div>
+          <div class="brand-icon"><PineMark v-if="skin === 'pine'" /><template v-else>AI</template></div>
           <span class="brand-text">AI Tool</span>
         </div>
         <div class="sidebar-brand-actions">
-          <button class="sidebar-collapse-toggle" type="button" :title="collapsed ? '展开侧边栏' : '折叠侧边栏'" @click="toggleCollapsed">{{ collapsed ? '›' : '‹' }}</button>
+          <button class="sidebar-collapse-toggle" type="button" :title="collapsed ? '展开侧边栏' : '折叠侧边栏'" @click="toggleCollapsed">
+            <svg v-if="skin === 'pine'" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path :d="pineIcons.panel" /></svg>
+            <template v-else>{{ collapsed ? '›' : '‹' }}</template>
+          </button>
           <button class="mobile-sidebar-close" type="button" title="关闭导航" @click="mobileSidebarOpen = false">×</button>
         </div>
       </div>
@@ -181,7 +184,7 @@ onBeforeUnmount(() => {
             :to="{ name: item.key }"
             @click="mobileSidebarOpen = false"
           >
-            <span class="sidebar-link-icon"><svg v-if="skin === 'cpa' || skin === 'pine'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path :d="navIconPaths[item.key]" /></svg><template v-else>{{ item.icon }}</template></span>{{ item.label }}
+            <span class="sidebar-link-icon"><svg v-if="skin === 'cpa' || skin === 'pine'" viewBox="0 0 24 24" fill="none" stroke="currentColor" :stroke-width="skin === 'pine' ? 1.85 : 1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path :d="skin === 'pine' ? pineIcons[item.key] : navIconPaths[item.key]" /></svg><template v-else>{{ item.icon }}</template></span>{{ item.label }}
           </RouterLink>
         </div>
       </nav>
@@ -205,7 +208,8 @@ onBeforeUnmount(() => {
           <!-- 皮肤切换下拉 -->
           <NDropdown trigger="click" :options="skinOptions" @select="handleSelectSkin">
             <button class="theme-icon-toggle" type="button" :title="skinOptions.find(item => item.key === skin)?.label" aria-label="切换皮肤">
-              <svg v-if="skin === 'cpa' || skin === 'pine'" class="cpa-toolbar-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/></svg><template v-else>🎨</template>
+              <svg v-if="skin === 'pine'" class="cpa-toolbar-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path :d="pineIcons.palette" /></svg>
+              <svg v-else-if="skin === 'cpa'" class="cpa-toolbar-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/></svg><template v-else>🎨</template>
             </button>
           </NDropdown>
 

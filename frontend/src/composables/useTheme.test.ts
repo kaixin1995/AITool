@@ -25,11 +25,17 @@ afterEach(() => {
   vi.resetModules()
 })
 
-describe('松墨与原有皮肤共存', () => {
-  it.each(['classic', 'modern', 'cpa', 'pine'])('恢复已保存的 %s', async saved => {
+describe('晴空蓝与原有皮肤共存', () => {
+  it.each(['modern', 'cpa', 'pine'])('恢复已保存的 %s', async saved => {
     const { attributes, theme } = await start(saved)
     expect(attributes.get('data-skin')).toBe(saved)
     expect(theme.skin.value).toBe(saved)
+  })
+
+  it('历史已保存的 classic 自动回退到 modern', async () => {
+    const { attributes, theme } = await start('classic')
+    expect(attributes.get('data-skin')).toBe('modern')
+    expect(theme.skin.value).toBe('modern')
   })
 
   it('保持现代默认值，切换时同步组件配色、DOM 和本地偏好', async () => {
