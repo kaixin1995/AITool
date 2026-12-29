@@ -31,6 +31,7 @@ import (
 	"github.com/kaixin1995/AITool/go/internal/tlsconfig"
 	"github.com/kaixin1995/AITool/go/internal/vendorcatalog"
 	"github.com/kaixin1995/AITool/go/internal/web"
+	"github.com/kaixin1995/AITool/go/internal/zerogate"
 	"github.com/kaixin1995/AITool/go/pkg/pluginsdk"
 	"github.com/kaixin1995/AITool/go/plugins/auth"
 	coreproxy "github.com/kaixin1995/AITool/go/plugins/proxy/core"
@@ -109,15 +110,21 @@ func main() {
 	}
 
 	var jwtSvc *crypto.JWTService
+	var zgMgr *zerogate.Manager
 	k := kernel.New(kernel.Options{Logger: logger, Guard: func(next http.Handler) http.Handler {
-		if jwtSvc == nil {
-			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if jwtSvc == nil {
 				w.Header().Set("Content-Type", "application/json; charset=utf-8")
 				w.WriteHeader(http.StatusUnauthorized)
 				_, _ = w.Write([]byte(`{"success":false,"data":null,"message":"未认证","errorCode":"unauthenticated"}`))
-			})
-		}
-		return auth.JWTGuard(jwtSvc, kernel.ApiAuthWhitelist())(next)
+				return
+			}
+			guarded := next
+			if zgMgr != nil {
+				guarded = zerogate.ApprovalGuard(zgMgr)(guarded)
+			}
+			auth.JWTGuard(jwtSvc, kernel.ApiAuthWhitelist())(guarded).ServeHTTP(w, r)
+		})
 	}})
 	defer k.Shutdown(context.Background())
 
@@ -144,6 +151,14 @@ func main() {
 	}
 	storage.SetSecretCodec(vault)
 	logger.Info("宿主: 已加载主密钥", "source", masterKeySourceLabel(resolvedMasterKey, resolvedDB))
+
+	zgPath := filepath.Join(filepath.Dir(resolvedDB), zerogate.FileName)
+	zgMgr, err = zerogate.NewManager(zgPath, vault, logger)
+	if err != nil {
+		logger.Warn("宿主: 加载 ZeroGate 配置失败，将回退默认未启用状态", "error", err)
+		zgMgr, _ = zerogate.NewManager(filepath.Join(os.TempDir(), zerogate.FileName), vault, logger)
+	}
+	authPlugin.ZeroGate = zgMgr
 
 	backend, err := sqlite.OpenWithVault(resolvedDB, vault, logger)
 	if err != nil {
@@ -210,10 +225,10 @@ func main() {
 	telemetry := coreproxy.NewUsageLogWriter(backend.Writer(), logger)
 	defer telemetry.Close()
 
-	afterActivate, err := setupFullOrMinimalStackWithVault(
+	afterActivate, err := setupFullOrMinimalStackWithSecurity(
 		context.Background(), k, resolvedDB, resolvePath(*wwwroot),
 		backend, metaCache, pricingSvc, vendorSvc,
-		localAuth, authPlugin.Limiter, tlsMgr, vault, circuits, limiter, forwarder, telemetry,
+		localAuth, authPlugin.Limiter, tlsMgr, vault, zgMgr, circuits, limiter, forwarder, telemetry,
 		resolvePath(cfg.Logging.Dir), resolvePath("plugins"), resolvePath("sql-migrations"),
 		logger,
 	)

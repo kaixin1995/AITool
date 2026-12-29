@@ -433,6 +433,33 @@ Primary key("ProviderKey","AccountId"))`,
 "Enabled" bit NOT NULL,
 "ConfigJson" text NULL,
 "UpdatedAt" datetime NOT NULL)`,
+	// 新增：桌面端同步授权客户端表（静态加密保存同步密钥，仅一次明文展示，支持分权/IP白名单/审计）
+	`CREATE TABLE IF NOT EXISTS "ClientSyncClients"(
+"Id" uniqueidentifier NOT NULL PRIMARY KEY,
+"Name" varchar(128) NOT NULL,
+"KeyPrefix" varchar(32) NOT NULL,
+"KeyHash" varchar(128) NOT NULL,
+"SigningSecret" varchar(512) NOT NULL,
+"ScopesJson" varchar(1000) NOT NULL,
+"AllowedCidrsJson" varchar(2000) NOT NULL,
+"IsEnabled" bit NOT NULL,
+"LastUsedAt" datetime NULL,
+"LastUsedIp" varchar(64) NULL,
+"ExpiresAt" datetime NULL,
+"CreatedAt" datetime NOT NULL,
+"UpdatedAt" datetime NOT NULL)`,
+	// 新增：桌面端同步高危审计日志（凭据下发、本地轮换回推、批量用量回传、鉴权拒绝）
+	`CREATE TABLE IF NOT EXISTS "ClientSyncAuditLogs"(
+"Id" uniqueidentifier NOT NULL PRIMARY KEY,
+"ClientId" uniqueidentifier NULL,
+"ClientName" varchar(128) NOT NULL,
+"Action" varchar(64) NOT NULL,
+"Provider" varchar(32) NOT NULL,
+"AccountId" varchar(64) NULL,
+"RemoteIp" varchar(64) NOT NULL,
+"Success" bit NOT NULL,
+"Detail" varchar(1000) NOT NULL,
+"CreatedAt" datetime NOT NULL)`,
 }
 
 // indexDDL 索引（含唯一索引；幂等 IF NOT EXISTS——.NET CodeFirst 不给既有表补索引，
@@ -472,6 +499,9 @@ var indexDDL = []string{
 	`CREATE INDEX IF NOT EXISTS IX_UpstreamReferenceOwners_Expires ON "UpstreamReferenceOwners"("ExpiresAtUtcTicks")`,
 	`CREATE INDEX IF NOT EXISTS IX_XaiAccounts_LinkedSiteId ON "XaiAccounts"("LinkedSiteId")`,
 	`CREATE INDEX IF NOT EXISTS IX_XaiAccounts_TokenExpiresAt ON "XaiAccounts"("TokenExpiresAt")`,
+	`CREATE UNIQUE INDEX IF NOT EXISTS UX_ClientSyncClients_KeyHash ON "ClientSyncClients"("KeyHash")`,
+	`CREATE INDEX IF NOT EXISTS IX_ClientSyncAuditLogs_CreatedAt ON "ClientSyncAuditLogs"("CreatedAt" DESC)`,
+	`CREATE INDEX IF NOT EXISTS IX_ClientSyncAuditLogs_ClientId ON "ClientSyncAuditLogs"("ClientId")`,
 	`CREATE UNIQUE INDEX IF NOT EXISTS UX_AccountPoolMembers_Pool_Account ON "AccountPoolMembers"("PoolId","AccountRefId")`,
 	`CREATE UNIQUE INDEX IF NOT EXISTS UX_AccountPools_Name ON "AccountPools"("Name")`,
 	`CREATE UNIQUE INDEX IF NOT EXISTS UX_ModelHealthMonitors_ModelLibraryItemId ON "ModelHealthMonitors"("ModelLibraryItemId")`,

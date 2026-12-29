@@ -8,12 +8,14 @@ package proxycore
 //   - AttemptTracker（FallbackGroup 感知候选推进）
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"sort"
 	"strings"
@@ -81,59 +83,193 @@ func TryResolveConversationKey(r *http.Request, modelName string, body []byte) s
 	return "m:" + strings.ToUpper(hex.EncodeToString(sum[:]))
 }
 
+// extractFirstUserMessage 流式扫描 JSON 顶层字段，找到首条 user 消息即早停返回（不设 2MB 硬截断、避免整包反序列化）。
+// 彻底防止长对话请求体突破 2MB 后会话指纹丢失、Session-Id / prompt_cache_key 随机漂移导致上游缓存归零。
 func extractFirstUserMessage(body []byte) string {
-	if len(body) == 0 || len(body) > 2_000_000 {
+	if len(body) == 0 {
 		return ""
 	}
-	var root map[string]any
-	if json.Unmarshal(body, &root) != nil || root == nil {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	tok, err := dec.Token()
+	if err != nil {
 		return ""
 	}
-	// 1) OpenAI / Anthropic messages
-	if msgs, ok := root["messages"].([]any); ok {
-		for _, item := range msgs {
-			m, _ := item.(map[string]any)
-			if m == nil {
-				continue
+	if delim, ok := tok.(json.Delim); !ok || delim != '{' {
+		return ""
+	}
+
+	var promptCandidate string
+	for dec.More() {
+		keyTok, kerr := dec.Token()
+		if kerr != nil {
+			break
+		}
+		key, ok := keyTok.(string)
+		if !ok {
+			break
+		}
+		switch key {
+		case "messages":
+			if txt := scanFirstUserFromArray(dec, false); txt != "" {
+				return txt
 			}
-			role, _ := m["role"].(string)
-			if !strings.EqualFold(role, "user") {
-				continue
+		case "input":
+			if txt := scanFirstUserFromInput(dec); txt != "" {
+				return txt
 			}
-			if txt := readMessageText(m["content"]); txt != "" {
-				return trunc512(txt)
+		case "prompt":
+			if txt := readStringOrSkip(dec); txt != "" && promptCandidate == "" {
+				promptCandidate = trunc512(txt)
+			}
+		default:
+			if serr := skipJSONValue(dec); serr != nil {
+				return promptCandidate
 			}
 		}
 	}
-	// 2) Responses input（string 或 item 数组）
-	switch inp := root["input"].(type) {
+	return promptCandidate
+}
+
+type streamUserMessage struct {
+	Role    string `json:"role"`
+	Content any    `json:"content"`
+	Text    string `json:"text"`
+}
+
+func scanFirstUserFromArray(dec *json.Decoder, allowEmptyRole bool) string {
+	tok, err := dec.Token()
+	if err != nil {
+		return ""
+	}
+	delim, ok := tok.(json.Delim)
+	if !ok {
+		return ""
+	}
+	if delim == '{' {
+		_ = skipRemainingContainer(dec, '}')
+		return ""
+	}
+	if delim != '[' {
+		return ""
+	}
+	for dec.More() {
+		var item streamUserMessage
+		if derr := dec.Decode(&item); derr != nil {
+			return ""
+		}
+		if allowEmptyRole {
+			if item.Role != "" && !strings.EqualFold(item.Role, "user") {
+				continue
+			}
+		} else if !strings.EqualFold(item.Role, "user") {
+			continue
+		}
+		if txt := readMessageText(item.Content); txt != "" {
+			return trunc512(txt)
+		}
+		if allowEmptyRole && strings.TrimSpace(item.Text) != "" {
+			return trunc512(item.Text)
+		}
+	}
+	_, _ = dec.Token() // consume ']'
+	return ""
+}
+
+func scanFirstUserFromInput(dec *json.Decoder) string {
+	tok, err := dec.Token()
+	if err != nil {
+		return ""
+	}
+	switch v := tok.(type) {
 	case string:
-		if strings.TrimSpace(inp) != "" {
-			return trunc512(inp)
+		if strings.TrimSpace(v) != "" {
+			return trunc512(v)
 		}
-	case []any:
-		for _, item := range inp {
-			m, _ := item.(map[string]any)
-			if m == nil {
-				continue
+		return ""
+	case json.Delim:
+		if v == '[' {
+			for dec.More() {
+				var item streamUserMessage
+				if derr := dec.Decode(&item); derr != nil {
+					return ""
+				}
+				if item.Role != "" && !strings.EqualFold(item.Role, "user") {
+					continue
+				}
+				if txt := readMessageText(item.Content); txt != "" {
+					return trunc512(txt)
+				}
+				if strings.TrimSpace(item.Text) != "" {
+					return trunc512(item.Text)
+				}
 			}
-			role, _ := m["role"].(string)
-			if role != "" && !strings.EqualFold(role, "user") {
-				continue
-			}
-			if txt := readMessageText(m["content"]); txt != "" {
-				return trunc512(txt)
-			}
-			if t, ok := m["text"].(string); ok && strings.TrimSpace(t) != "" {
-				return trunc512(t)
-			}
+			_, _ = dec.Token() // consume ']'
+			return ""
 		}
-	}
-	// 3) legacy prompt
-	if p, ok := root["prompt"].(string); ok && strings.TrimSpace(p) != "" {
-		return trunc512(p)
+		if v == '{' {
+			_ = skipRemainingContainer(dec, '}')
+		}
 	}
 	return ""
+}
+
+func readStringOrSkip(dec *json.Decoder) string {
+	tok, err := dec.Token()
+	if err != nil {
+		return ""
+	}
+	switch v := tok.(type) {
+	case string:
+		return strings.TrimSpace(v)
+	case json.Delim:
+		if v == '{' {
+			_ = skipRemainingContainer(dec, '}')
+		} else if v == '[' {
+			_ = skipRemainingContainer(dec, ']')
+		}
+	}
+	return ""
+}
+
+func skipJSONValue(dec *json.Decoder) error {
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	if delim, ok := tok.(json.Delim); ok {
+		if delim == '{' {
+			return skipRemainingContainer(dec, '}')
+		}
+		if delim == '[' {
+			return skipRemainingContainer(dec, ']')
+		}
+	}
+	return nil
+}
+
+func skipRemainingContainer(dec *json.Decoder, closing json.Delim) error {
+	depth := 1
+	for depth > 0 {
+		tok, err := dec.Token()
+		if err != nil {
+			if err == io.EOF {
+				return err
+			}
+			return err
+		}
+		if delim, ok := tok.(json.Delim); ok {
+			switch delim {
+			case '{', '[':
+				depth++
+			case '}', ']':
+				depth--
+				if depth == 0 && delim != closing {
+					return nil
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func readMessageText(c any) string {

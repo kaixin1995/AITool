@@ -27,6 +27,7 @@ import (
 	"github.com/kaixin1995/AITool/go/internal/storage"
 	"github.com/kaixin1995/AITool/go/internal/tlsconfig"
 	"github.com/kaixin1995/AITool/go/internal/vendorcatalog"
+	"github.com/kaixin1995/AITool/go/internal/zerogate"
 	"github.com/kaixin1995/AITool/go/pkg/pluginsdk"
 )
 
@@ -64,6 +65,8 @@ type Deps struct {
 	ExtraVendorResolver func(modelName string) (vendorcatalog.Definition, bool)
 	// TLS 原生 HTTPS 证书与域名绑定管理器（可空）。
 	TLS *tlsconfig.Manager
+	// ZeroGate OIDC 单点登录与高危审批管理器（可空）。
+	ZeroGate *zerogate.Manager
 	// Logger 结构化日志器（nil 时回退 slog.Default()）。
 	Logger *slog.Logger
 }
@@ -1083,6 +1086,12 @@ func (p *Plugin) mountSystem(r chi.Router) {
 	r.Get("/tls", p.getTLSStatus)
 	r.Put("/tls", p.putTLSSettings)
 	r.Post("/tls/reload-cert", p.reloadTLSCert)
+	r.Get("/zerogate", p.getZeroGateStatus)
+	r.Put("/zerogate", p.putZeroGateSettings)
+	r.Post("/zerogate/test", p.testZeroGateConnection)
+	r.Post("/zerogate/approvals", p.startZeroGateApproval)
+	r.Get("/zerogate/approvals/{ticketId}/wait", p.waitZeroGateApproval)
+	r.Post("/zerogate/approvals/{ticketId}/cancel", p.cancelZeroGateApproval)
 }
 
 func enrichTLSStatusEntryURL(st tlsconfig.Status, r *http.Request) tlsconfig.Status {

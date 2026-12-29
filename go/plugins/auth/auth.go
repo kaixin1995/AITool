@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -20,16 +21,22 @@ import (
 	"github.com/kaixin1995/AITool/go/internal/crypto"
 	"github.com/kaixin1995/AITool/go/internal/domain"
 	"github.com/kaixin1995/AITool/go/internal/storage"
+	"github.com/kaixin1995/AITool/go/internal/zerogate"
 	"github.com/kaixin1995/AITool/go/pkg/pluginsdk"
 )
 
 // Plugin 认证插件。
 type Plugin struct {
-	Auth    *crypto.LocalAuthSettings
-	JWT     *crypto.JWTService
-	Limiter *crypto.LoginRateLimitService
-	Captcha *crypto.CaptchaService
-	Reader  *sql.DB // SystemRuntimeSettings 读取（status features）
+	Auth     *crypto.LocalAuthSettings
+	JWT      *crypto.JWTService
+	Limiter  *crypto.LoginRateLimitService
+	Captcha  *crypto.CaptchaService
+	ZeroGate *zerogate.Manager
+	Reader   *sql.DB // SystemRuntimeSettings 读取（status features）
+
+	oidcMu       sync.Mutex
+	oidcStates   map[string]oidcPendingState
+	oidcExchange map[string]oidcPendingExchange
 }
 
 func (p *Plugin) Manifest() pluginsdk.PluginManifest {
@@ -61,6 +68,9 @@ func (p *Plugin) mountRoutes(r chi.Router) {
 	r.Post("/refresh", p.handleRefresh)
 	r.Post("/logout", p.handleLogout)
 	r.Post("/change-password", p.handleChangePassword)
+	r.Get("/oidc/login", p.handleOIDCLogin)
+	r.Get("/oidc/callback", p.handleOIDCCallback)
+	r.Post("/oidc/exchange", p.handleOIDCExchange)
 }
 
 func (p *Plugin) requiresCaptcha(r *http.Request) bool {
@@ -127,17 +137,40 @@ func readBody(w http.ResponseWriter, r *http.Request, dest any) bool {
 func (p *Plugin) handleStatus(w http.ResponseWriter, r *http.Request) {
 	hasPassword := p.Auth.HasConfiguredPassword()
 	isAuthenticated := false
+	authSubject := ""
 	if sub, ok := r.Context().Value(pluginsdk.CtxKeyAuthSubject).(string); ok && sub != "" {
 		isAuthenticated = true
+		authSubject = sub
 	}
 	feats := p.loadFeatureFlags(r.Context())
+	oidcEnabled := false
+	oidcAutoRedirect := false
+	allowLocalLogin := true
+	approvalEnabled := false
+	zerogateIssuer := ""
+	if p.ZeroGate != nil {
+		snap := p.ZeroGate.Snapshot()
+		oidcEnabled = snap.IsOIDCActive()
+		approvalEnabled = snap.IsApprovalActive()
+		if oidcEnabled {
+			oidcAutoRedirect = snap.OIDCAutoRedirect
+			allowLocalLogin = snap.AllowLocalLogin
+			zerogateIssuer = snap.IssuerURL
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"hasPassword":     hasPassword,
-		"isAuthenticated": isAuthenticated,
-		"captchaRequired": p.requiresCaptcha(r),
-		"version":         config.EffectiveVersion(),
-		"buildTime":       config.EffectiveBuildTime(),
-		"features":        feats,
+		"hasPassword":      hasPassword,
+		"isAuthenticated":  isAuthenticated,
+		"authSubject":      authSubject,
+		"captchaRequired":  p.requiresCaptcha(r),
+		"oidcEnabled":      oidcEnabled,
+		"oidcAutoRedirect": oidcAutoRedirect,
+		"allowLocalLogin":  allowLocalLogin,
+		"approvalEnabled":  approvalEnabled,
+		"zerogateIssuer":   zerogateIssuer,
+		"version":          config.EffectiveVersion(),
+		"buildTime":        config.EffectiveBuildTime(),
+		"features":         feats,
 	})
 }
 
@@ -202,6 +235,10 @@ func isoLocal(t time.Time) string {
 }
 
 func (p *Plugin) handleLogin(w http.ResponseWriter, r *http.Request) {
+	if p.ZeroGate != nil && !p.ZeroGate.EffectiveAllowLocalLogin() {
+		writeFail(w, http.StatusForbidden, "已启用 ZeroGate 强制单点登录，本地密码登录已关闭", "local_login_disabled")
+		return
+	}
 	var req credentials
 	if !readBody(w, r, &req) {
 		return

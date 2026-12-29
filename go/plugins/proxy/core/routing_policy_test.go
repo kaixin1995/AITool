@@ -34,6 +34,23 @@ func TestSessionAffinityTTLAndEviction(t *testing.T) {
 		t.Fatalf("expected hashed message key, got %q", k)
 	}
 
+	// 大于 2MB 的长对话请求体必须与短请求体得出完全一致的会话指纹，避免 prompt_cache_key 漂移导致缓存归零。
+	smallBody := []byte(`{"model":"gpt-6.3-astra","messages":[{"role":"system","content":"sys"},{"role":"user","content":"fix bug #42"}]}`)
+	largeTail := strings.Repeat("a", 2_500_000)
+	largeBody := []byte(`{"model":"gpt-6.3-astra","tools":[{"type":"function","function":{"name":"read","description":"d"}}],"messages":[{"role":"system","content":"sys"},{"role":"user","content":"fix bug #42"},{"role":"assistant","content":"` + largeTail + `"}]}`)
+	smallKey := TryResolveConversationKey(nil, "gpt-6.3-astra", smallBody)
+	largeKey := TryResolveConversationKey(nil, "gpt-6.3-astra", largeBody)
+	if smallKey == "" || largeKey != smallKey {
+		t.Fatalf("expected >2MB chat body to keep identical conversation key: small=%q large=%q", smallKey, largeKey)
+	}
+
+	// Responses input 数组在 >2MB 时同样稳定提取首条 user 消息。
+	smallResp := []byte(`{"model":"gpt-6.3-astra","input":[{"role":"developer","content":"dev"},{"role":"user","content":[{"type":"input_text","text":"hello responses"}]}]}`)
+	largeResp := []byte(`{"model":"gpt-6.3-astra","input":[{"role":"developer","content":"dev"},{"role":"user","content":[{"type":"input_text","text":"hello responses"}]},{"role":"assistant","content":"` + largeTail + `"}]}`)
+	if TryResolveConversationKey(nil, "gpt-6.3-astra", smallResp) != TryResolveConversationKey(nil, "gpt-6.3-astra", largeResp) {
+		t.Fatalf("expected >2MB responses body to keep identical conversation key")
+	}
+
 	aff.RecordSuccess("h:sess-123", r2.CircuitKey)
 	list := []*metadata.RouteTarget{r1, r2}
 	if !aff.TryOrderForConversation(list, "h:sess-123") || list[0] != r2 {

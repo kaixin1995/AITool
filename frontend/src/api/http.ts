@@ -51,6 +51,35 @@ export function notify(type: 'success' | 'error' | 'warning', content: string): 
   }
 }
 
+export interface ZeroGateApprovalPrompt {
+  actionKey: string
+  actionTitle: string
+  riskLevel: string
+  method: string
+  path: string
+  targetResource: string
+}
+
+// 全局 ZeroGate 高危审批处理器（由 ZeroGateApprovalModal.vue 注入）。
+let approvalHandler: ((prompt: ZeroGateApprovalPrompt) => Promise<string>) | null = null
+export function setApprovalHandler(fn: typeof approvalHandler): void {
+  approvalHandler = fn
+}
+
+export function attachApprovalTokenHeader(config: AxiosRequestConfig, approvalJwt: string): AxiosRequestConfig {
+  const headers = (config.headers ?? {}) as {
+    set?: (name: string, value: string) => void
+    [key: string]: unknown
+  }
+  if (typeof headers.set === 'function') {
+    headers.set('X-ZeroGate-Approval-Token', approvalJwt)
+  } else {
+    headers['X-ZeroGate-Approval-Token'] = approvalJwt
+    config.headers = headers as AxiosRequestConfig['headers']
+  }
+  return config
+}
+
 const instance: AxiosInstance = axios.create({
   baseURL: '',
   timeout: 30000,
@@ -169,8 +198,37 @@ instance.interceptors.response.use(
       return Promise.reject(error)
     }
 
-    const originalRequest = error.config as (AxiosRequestConfig & { _retried?: boolean }) | undefined
+    const originalRequest = error.config as (AxiosRequestConfig & { _retried?: boolean; _approvalRetried?: boolean }) | undefined
     const status = error.response?.status
+
+    // 428 ZeroGate 高危审批拦截：自动弹出审批确认框，手机批准后携带一次性 approvalJwt 透明重试原请求。
+    const respData = error.response?.data
+    const respErrorCode =
+      (respData && typeof respData === 'object' && (respData as ApiResponse).errorCode) ||
+      respData?.error?.code ||
+      ''
+    if (
+      status === 428
+      && respErrorCode === 'zerogate_approval_required'
+      && originalRequest
+      && !originalRequest._approvalRetried
+      && approvalHandler
+    ) {
+      const rawPrompt = (respData as ApiResponse<ZeroGateApprovalPrompt>)?.data
+      if (rawPrompt && rawPrompt.actionKey && rawPrompt.method && rawPrompt.path) {
+        originalRequest._approvalRetried = true
+        try {
+          const approvalJwt = await approvalHandler(rawPrompt)
+          return instance(attachApprovalTokenHeader(originalRequest, approvalJwt))
+        } catch (approvalErr) {
+          if (approvalErr instanceof ApiError) {
+            return Promise.reject(approvalErr)
+          }
+          const msg = approvalErr instanceof Error ? approvalErr.message : 'ZeroGate 审批未通过或已取消'
+          return Promise.reject(new ApiError(msg, 'zerogate_approval_aborted', 428))
+        }
+      }
+    }
 
     // 401 且未重试过：尝试刷新 token 后重试一次。
     if (status === 401 && originalRequest && !originalRequest._retried) {
@@ -190,16 +248,12 @@ instance.interceptors.response.use(
     }
 
     // 401 已重试或非 401：提取错误信息。
-    const respData = error.response?.data
     const message =
       (respData && typeof respData === 'object' && (respData as ApiResponse).message) ||
       respData?.error?.message ||
       error.message ||
       '请求失败'
-    const errorCode =
-      (respData && typeof respData === 'object' && (respData as ApiResponse).errorCode) ||
-      respData?.error?.code ||
-      ''
+    const errorCode = respErrorCode
     const apiError = new ApiError(message, errorCode, status ?? 0)
     // 401 不重复弹提示（已在上方处理跳转）。
     // skipErrorNotify：调用方声明自行处理该错误（如可选功能未启用），不弹全局提示。

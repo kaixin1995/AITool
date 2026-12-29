@@ -39,3 +39,7 @@ export async function changePassword(
     confirmPassword
   })
 }
+
+export async function exchangeOidcCode(code: string): Promise<TokenPair> {
+  return httpPost<TokenPair>('/api/auth/oidc/exchange', { code }, { skipErrorNotify: true })
+}

@@ -30,7 +30,13 @@ export interface TokenPair {
 export interface AuthStatus {
   hasPassword: boolean
   isAuthenticated: boolean
+  authSubject?: string
   captchaRequired?: boolean
+  oidcEnabled?: boolean
+  oidcAutoRedirect?: boolean
+  allowLocalLogin?: boolean
+  approvalEnabled?: boolean
+  zerogateIssuer?: string
   // 应用版本号（对应后端 Program.cs applicationVersion）
   version?: string
   // 程序集编译时间（ISO 字符串），用于确认运行的程序是否是最新版本

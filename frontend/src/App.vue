@@ -12,6 +12,7 @@ import {
 } from 'naive-ui'
 import { useTheme } from '@/composables/useTheme'
 import { setMessageHandler } from '@/api/http'
+import ZeroGateApprovalModal from '@/components/ZeroGateApprovalModal.vue'
 
 // 消息注入桥：把 naive-ui 的 useMessage 注入到 http.ts 的全局处理器。
 // 必须作为 NMessageProvider 的子组件存在，才能调用 useMessage。
@@ -43,6 +44,7 @@ provide(pineKey, computed(() => skin.value === 'pine'))
       <NDialogProvider>
         <NMessageProvider>
           <MessageBridge />
+          <ZeroGateApprovalModal />
           <RouterView />
         </NMessageProvider>
       </NDialogProvider>

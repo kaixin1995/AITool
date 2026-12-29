@@ -72,6 +72,7 @@ func (s *Server) Handler() http.Handler {
 	}
 	root.Handle("/api/auth/*", http.HandlerFunc(dynamic))
 	root.Handle("/api/admin/*", http.HandlerFunc(dynamic))
+	root.Handle("/sync/*", http.HandlerFunc(dynamicProxy))
 	root.Handle("/v1/*", http.HandlerFunc(dynamicProxy))
 	root.Handle("/mcp/*", http.HandlerFunc(dynamicProxy))
 
@@ -89,7 +90,7 @@ func (s *Server) securityHeaders(next http.Handler) http.Handler {
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("X-Frame-Options", "DENY")
 		h.Set("Referrer-Policy", "no-referrer")
-		if strings.HasPrefix(r.URL.Path, "/api/") {
+		if strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/sync/") {
 			h.Set("Cache-Control", "no-store")
 		}
 		if s.TLS != nil && s.TLS.CurrentSettings().Mode == tlsconfig.ModeHTTPS {
@@ -259,7 +260,7 @@ func (s *Server) serveStaticOrSPA(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, `{"success":false,"data":null,"message":"未认证","errorCode":"unauthenticated"}`)
 		return
 	}
-	if strings.HasPrefix(r.URL.Path, "/v1/") || strings.HasPrefix(r.URL.Path, "/mcp/") {
+	if strings.HasPrefix(r.URL.Path, "/v1/") || strings.HasPrefix(r.URL.Path, "/mcp/") || strings.HasPrefix(r.URL.Path, "/sync/") {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = io.WriteString(w, `{"success":false,"data":null,"message":"接口不存在","errorCode":"not_found"}`)

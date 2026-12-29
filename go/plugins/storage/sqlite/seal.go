@@ -25,6 +25,7 @@ var secretTableColumns = []secretTableSpec{
 	{table: "KimiAccounts", cols: []string{"AccessToken", "RefreshToken"}},
 	{table: "XaiAccounts", cols: []string{"AccessToken", "RefreshToken"}},
 	{table: "DeviceOAuthAccounts", cols: []string{"AccessToken", "RefreshToken", "ExtraJson"}},
+	{table: "ClientSyncClients", cols: []string{"SigningSecret"}},
 }
 
 // SealPlaintextSecrets 扫描全部敏感表/列，将未加密的历史明文使用确定性 SIV 加密写回；

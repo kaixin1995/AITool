@@ -3,7 +3,7 @@ import PineMark from '@/components/PineMark.vue'
 import { usePine } from '@/composables/usePine'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { NCard, NForm, NFormItem, NInput, NButton, NAlert, useMessage } from 'naive-ui'
+import { NCard, NForm, NFormItem, NInput, NButton, NAlert, NDivider, NSpin, useMessage } from 'naive-ui'
 import * as authApi from '@/api/auth'
 import { useAuthStore } from '@/stores/auth'
 
@@ -20,17 +20,37 @@ const captchaCode = ref('')
 const captchaImageUrl = ref('')
 const captchaLoading = ref(false)
 const submitting = ref(false)
+const oidcExchanging = ref(false)
 const errorMsg = ref('')
 
 // 是否为首次设置模式（未设密码）。
 const isSetupMode = computed(() => auth.status?.hasPassword === false)
+// 是否已启用 ZeroGate OIDC 单点登录。
+const oidcEnabled = computed(() => !isSetupMode.value && auth.status?.oidcEnabled === true)
+// 是否允许本地密码登录（OIDC 未启用时始终允许）。
+const allowLocalLogin = computed(() => isSetupMode.value || !oidcEnabled.value || auth.status?.allowLocalLogin !== false)
 // 前两次登录失败不要求验证码，服务端返回 captchaRequired === true 时才显示并强制校验。
-const captchaRequired = computed(() => !isSetupMode.value && auth.status?.captchaRequired === true)
+const captchaRequired = computed(() => !isSetupMode.value && allowLocalLogin.value && auth.status?.captchaRequired === true)
+
+const oidcIssuerHost = computed(() => {
+  const raw = auth.status?.zerogateIssuer?.trim()
+  if (!raw) return ''
+  try {
+    return new URL(raw).host
+  } catch {
+    return raw
+  }
+})
 
 const returnUrl = computed(() => {
   const r = route.query.returnUrl
-  return typeof r === 'string' && r.startsWith('/') ? r : '/'
+  return typeof r === 'string' && r.startsWith('/') && !r.startsWith('//') ? r : '/'
 })
+
+function startOidcLogin(): void {
+  const target = `/api/auth/oidc/login?returnUrl=${encodeURIComponent(returnUrl.value)}`
+  window.location.href = target
+}
 
 async function refreshCaptcha(): Promise<void> {
   if (!captchaRequired.value) return
@@ -54,16 +74,54 @@ watch(captchaRequired, (required) => {
 })
 
 onMounted(async () => {
-  // 已登录则直接跳走；未登录时始终拉取最新状态，以获取服务端实时的 captchaRequired。
+  // 已登录则直接跳走；未登录时始终拉取最新状态，以获取服务端实时的 captchaRequired / OIDC 配置。
   if (auth.isAuthenticated()) {
     router.replace(returnUrl.value)
     return
   }
+
+  const queryOidcCode = typeof route.query.oidcCode === 'string' ? route.query.oidcCode.trim() : ''
+  const queryOidcError = typeof route.query.oidcError === 'string' ? route.query.oidcError.trim() : ''
+  const forceLocal = route.query.local === '1'
+
+  if (queryOidcCode) {
+    oidcExchanging.value = true
+    errorMsg.value = ''
+    try {
+      await auth.completeOidcLogin(queryOidcCode)
+      message.success('ZeroGate 单点登录成功')
+      await router.replace(returnUrl.value)
+      return
+    } catch (e) {
+      errorMsg.value = (e as Error).message || 'ZeroGate 登录凭证校验失败，请重试'
+      // 清除 URL 中的一次性 oidcCode，避免刷新重复提交
+      await router.replace({ path: '/login', query: returnUrl.value !== '/' ? { returnUrl: returnUrl.value } : {} })
+    } finally {
+      oidcExchanging.value = false
+    }
+  }
+
+  if (queryOidcError) {
+    errorMsg.value = queryOidcError
+  }
+
   try {
     await auth.fetchStatus()
   } catch {
     // 忽略，下方逻辑降级为登录模式。
   }
+
+  if (
+    oidcEnabled.value
+    && auth.status?.oidcAutoRedirect === true
+    && !forceLocal
+    && !queryOidcError
+    && !queryOidcCode
+  ) {
+    startOidcLogin()
+    return
+  }
+
   if (captchaRequired.value) {
     await refreshCaptcha()
   }
@@ -132,61 +190,91 @@ async function handleSubmit(): Promise<void> {
       </svg>
     </div>
     <NCard class="login-card" :bordered="false" size="large">
-      <div class="login-header">
-        <h2 class="login-title">{{ pine ? (isSetupMode ? '初始化工作台' : '登录工作台') : 'AI Tool 管理后台' }}</h2>
-        <p class="login-subtitle">{{ isSetupMode ? '首次使用，请设置管理密码' : '请输入管理密码登录' }}</p>
-      </div>
+      <NSpin :show="oidcExchanging" description="正在完成 ZeroGate 单点登录验证...">
+        <div class="login-header">
+          <h2 class="login-title">{{ pine ? (isSetupMode ? '初始化工作台' : '登录工作台') : 'AI Tool 管理后台' }}</h2>
+          <p class="login-subtitle">
+            {{
+              isSetupMode
+                ? '首次使用，请设置管理密码'
+                : oidcEnabled
+                  ? (allowLocalLogin ? '推荐使用 ZeroGate 单点登录，或输入本地管理密码' : '请通过 ZeroGate 统一身份认证登录')
+                  : '请输入管理密码登录'
+            }}
+          </p>
+        </div>
 
-      <NAlert v-if="errorMsg" type="error" :show-icon="true" style="margin-bottom: 16px">
-        {{ errorMsg }}
-      </NAlert>
+        <NAlert v-if="errorMsg" type="error" :show-icon="true" style="margin-bottom: 16px">
+          {{ errorMsg }}
+        </NAlert>
 
-      <NForm @keyup.enter="handleSubmit">
-        <NFormItem label="密码">
-          <NInput
-            v-model:value="password"
-            type="password"
-            show-password-on="click"
-            :placeholder="isSetupMode ? '设置管理密码（至少 6 位）' : '请输入密码'"
-          />
-        </NFormItem>
-        <NFormItem v-if="isSetupMode" label="确认密码">
-          <NInput
-            v-model:value="confirmPassword"
-            type="password"
-            show-password-on="click"
-            placeholder="再次输入密码"
-          />
-        </NFormItem>
-        <NFormItem v-if="captchaRequired" label="图形验证码">
-          <div class="captcha-row">
-            <NInput
-              v-model:value="captchaCode"
-              maxlength="8"
-              placeholder="输入右侧字符（不区分大小写）"
-            />
-            <button
-              type="button"
-              class="captcha-img-btn"
-              title="点击刷新验证码"
-              :disabled="captchaLoading"
-              @click="refreshCaptcha"
-            >
-              <img v-if="captchaImageUrl" :src="captchaImageUrl" alt="验证码" class="captcha-img" />
-              <span v-else class="captcha-fallback">{{ captchaLoading ? '加载中...' : '刷新验证码' }}</span>
-            </button>
+        <div v-if="oidcEnabled" class="oidc-login-block">
+          <NButton
+            type="primary"
+            block
+            size="large"
+            :disabled="submitting || oidcExchanging"
+            @click="startOidcLogin"
+          >
+            使用 ZeroGate 单点登录
+          </NButton>
+          <div v-if="oidcIssuerHost" class="oidc-issuer-caption">
+            认证中心：{{ oidcIssuerHost }}
           </div>
-        </NFormItem>
-        <NButton
-          type="primary"
-          block
-          :loading="submitting"
-          style="margin-top: 8px"
-          @click="handleSubmit"
-        >
-          {{ isSetupMode ? '设置密码并登录' : '登录' }}
-        </NButton>
-      </NForm>
+        </div>
+
+        <NDivider v-if="oidcEnabled && allowLocalLogin" style="margin: 18px 0 14px; font-size: 12px">
+          或使用本地密码（应急通道）
+        </NDivider>
+
+        <NForm v-if="allowLocalLogin" @keyup.enter="handleSubmit">
+          <NFormItem label="密码">
+            <NInput
+              v-model:value="password"
+              type="password"
+              show-password-on="click"
+              :placeholder="isSetupMode ? '设置管理密码（至少 6 位）' : '请输入密码'"
+            />
+          </NFormItem>
+          <NFormItem v-if="isSetupMode" label="确认密码">
+            <NInput
+              v-model:value="confirmPassword"
+              type="password"
+              show-password-on="click"
+              placeholder="再次输入密码"
+            />
+          </NFormItem>
+          <NFormItem v-if="captchaRequired" label="图形验证码">
+            <div class="captcha-row">
+              <NInput
+                v-model:value="captchaCode"
+                maxlength="8"
+                placeholder="输入右侧字符（不区分大小写）"
+              />
+              <button
+                type="button"
+                class="captcha-img-btn"
+                title="点击刷新验证码"
+                :disabled="captchaLoading"
+                @click="refreshCaptcha"
+              >
+                <img v-if="captchaImageUrl" :src="captchaImageUrl" alt="验证码" class="captcha-img" />
+                <span v-else class="captcha-fallback">{{ captchaLoading ? '加载中...' : '刷新验证码' }}</span>
+              </button>
+            </div>
+          </NFormItem>
+          <NButton
+            :type="oidcEnabled ? 'default' : 'primary'"
+            :secondary="oidcEnabled"
+            block
+            :loading="submitting"
+            style="margin-top: 8px"
+            @click="handleSubmit"
+          >
+            {{ isSetupMode ? '设置密码并登录' : '登录' }}
+          </NButton>
+        </NForm>
+      </NSpin>
     </NCard>
   </div>
 </template>
@@ -249,6 +337,16 @@ async function handleSubmit(): Promise<void> {
   height: 44px;
 }
 .captcha-fallback {
+  font-size: 12px;
+  color: var(--text-color-secondary);
+}
+.oidc-login-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.oidc-issuer-caption {
+  text-align: center;
   font-size: 12px;
   color: var(--text-color-secondary);
 }

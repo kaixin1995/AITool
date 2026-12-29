@@ -22,6 +22,7 @@ import (
 	"github.com/kaixin1995/AITool/go/internal/proxywiring"
 	"github.com/kaixin1995/AITool/go/internal/tlsconfig"
 	"github.com/kaixin1995/AITool/go/internal/vendorcatalog"
+	"github.com/kaixin1995/AITool/go/internal/zerogate"
 	"github.com/kaixin1995/AITool/go/pkg/pluginsdk"
 	admincore "github.com/kaixin1995/AITool/go/plugins/admin/core"
 	"github.com/kaixin1995/AITool/go/plugins/admin/observability/analytics"
@@ -29,6 +30,7 @@ import (
 	"github.com/kaixin1995/AITool/go/plugins/admin/observability/detection"
 	"github.com/kaixin1995/AITool/go/plugins/admin/observability/health"
 	"github.com/kaixin1995/AITool/go/plugins/admin/observability/usagelogs"
+	"github.com/kaixin1995/AITool/go/plugins/clientsync"
 	"github.com/kaixin1995/AITool/go/plugins/devtools/diagnostics"
 	"github.com/kaixin1995/AITool/go/plugins/devtools/dumps"
 	"github.com/kaixin1995/AITool/go/plugins/devtools/headers"
@@ -70,6 +72,8 @@ type gatewayExtras struct {
 	diagnosticsPlugin  *diagnostics.Plugin
 	headersPlugin      *headers.Plugin
 	sqlMigPlugin       *sqlmigrations.Plugin
+	analyticsPlugin    *analytics.Plugin
+	clientSyncPlugin   *clientsync.Plugin
 }
 
 func (w *gatewayWiring) initFullExtras(ctx context.Context, telemetry *coreproxy.UsageLogWriter) {
@@ -389,6 +393,7 @@ func (w *gatewayWiring) registerObservabilityPlugins(
 ) error {
 	recordUsage := proxywiring.NewUsageRecorder(telemetry)
 	analyticsPlugin := analytics.NewPlugin(analytics.Deps{Reader: w.backend.Reader(), Pricing: pricingSvc, Logger: w.logger})
+	w.analyticsPlugin = analyticsPlugin
 	k.Events().Subscribe([]string{"runtime.idle"}, func(context.Context, pluginsdk.Event) error {
 		analyticsPlugin.Executor().PurgeExpired()
 		return nil
@@ -556,6 +561,31 @@ func setupFullOrMinimalStackWithVault(
 	logsDir, pluginsDir, sqlDir string,
 	logger *slog.Logger,
 ) (func(context.Context), error) {
+	return setupFullOrMinimalStackWithSecurity(ctx, k, dbFilePath, wwwrootDir, backend, metaCache, pricingSvc, vendorSvc,
+		localAuth, loginLimiter, tlsMgr, vault, nil, circuits, limiter, forwarder, telemetry, logsDir, pluginsDir, sqlDir, logger)
+}
+
+func setupFullOrMinimalStackWithSecurity(
+	ctx context.Context,
+	k *kernel.Kernel,
+	dbFilePath string,
+	wwwrootDir string,
+	backend *sqlite.Backend,
+	metaCache *metadata.Cache,
+	pricingSvc *pricing.Service,
+	vendorSvc *vendorcatalog.Service,
+	localAuth *crypto.LocalAuthSettings,
+	loginLimiter *crypto.LoginRateLimitService,
+	tlsMgr *tlsconfig.Manager,
+	vault *crypto.Vault,
+	zgMgr *zerogate.Manager,
+	circuits *coreproxy.CircuitStore,
+	limiter *coreproxy.ConcurrencyLimiter,
+	forwarder *coreproxy.Forwarder,
+	telemetry *coreproxy.UsageLogWriter,
+	logsDir, pluginsDir, sqlDir string,
+	logger *slog.Logger,
+) (func(context.Context), error) {
 	gw, err := newGatewayWiringWithVault(ctx, dbFilePath, filepath.Join(filepath.Dir(dbFilePath), "client-header-profiles.json"), wwwrootDir, backend, metaCache, circuits, forwarder, vault, logger)
 	if err != nil {
 		return nil, err
@@ -596,7 +626,7 @@ func setupFullOrMinimalStackWithVault(
 		Reader: backend.Reader(), Writer: backend.Writer(), Cache: metaCache, Bus: k.Events(),
 		UpdateCircuitOptions: circuits.UpdateOptions,
 		Pricing: pricingSvc, PriceSource: pricing.NewSourceService(nil), AiComplete: aiCompleter, VendorCatalog: vendorSvc,
-		TLS: tlsMgr,
+		TLS: tlsMgr, ZeroGate: zgMgr,
 		OnOAuthFeatureToggle: func(enabled bool) {
 			tctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
@@ -623,6 +653,28 @@ func setupFullOrMinimalStackWithVault(
 		return nil, err
 	}
 	if err := gw.registerPhase9Plugins(k, inPlugin, limiter, localAuth, loginLimiter, pricingSvc, logsDir, pluginsDir, sqlDir); err != nil {
+		return nil, err
+	}
+	gw.clientSyncPlugin = clientsync.NewPlugin(clientsync.Deps{
+		Writer:       backend.Writer(),
+		Reader:       backend.Reader(),
+		CodexPlugin:  codexPlugin,
+		GooglePlugin: googlePlugin,
+		Cache:        metaCache,
+		Pricing:      pricingSvc,
+		SiteUsageHook: func(siteID string, at time.Time) {
+			if gw.usageTracker != nil {
+				gw.usageTracker.Record(siteID, at)
+			}
+		},
+		AnalyticsInvalidator: func() {
+			if gw.analyticsPlugin != nil && gw.analyticsPlugin.Executor() != nil {
+				gw.analyticsPlugin.Executor().InvalidateAll()
+			}
+		},
+		Logger: logger,
+	})
+	if err := k.Register(gw.clientSyncPlugin); err != nil {
 		return nil, err
 	}
 	return func(actCtx context.Context) {

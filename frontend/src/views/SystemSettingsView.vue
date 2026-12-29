@@ -5,12 +5,16 @@ import { computed, onMounted, onScopeDispose, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   NCard, NForm, NFormItem, NInput, NInputNumber, NSwitch, NButton, NSpace,
-  NPopconfirm, NTooltip, NSpin, NSelect, NAlert, NTag, NTabs, NTabPane, useMessage
+  NPopconfirm, NTooltip, NSpin, NSelect, NAlert, NTag, NTabs, NTabPane, NCheckbox, useMessage
 } from 'naive-ui'
 import type { SelectOption } from 'naive-ui'
 import PageHeader from '@/components/PageHeader.vue'
 import * as systemApi from '@/api/system'
 import type { SystemSettings, TlsMode, TlsSettings, TlsStatus } from '@/api/system'
+import * as zerogateApi from '@/api/zerogate'
+import type { ZeroGateConnectionTestResult, ZeroGateStatus } from '@/api/zerogate'
+import * as clientSyncApi from '@/api/clientSync'
+import type { ClientSyncAuditLog, ClientSyncClient } from '@/api/clientSync'
 import { getChatTargets, type ChatModelTarget } from '@/api/chat'
 import { validateSystemSettingsNumbers } from './systemSettingsState'
 import { useAuthStore } from '@/stores/auth'
@@ -453,11 +457,321 @@ async function handleReloadTlsCert(): Promise<void> {
   }
 }
 
+// ---- ZeroGate OIDC 与高危审批配置 ----
+const zgLoading = ref(false)
+const zgSaving = ref(false)
+const zgTesting = ref(false)
+const zgStatus = ref<ZeroGateStatus | null>(null)
+const zgTestResult = ref<ZeroGateConnectionTestResult | null>(null)
+const zgTestError = ref('')
+const zgForm = reactive({
+  issuerUrl: '',
+  clientId: '',
+  clientSecret: '',
+  clearClientSecret: false,
+  oidcEnabled: false,
+  oidcAutoRedirect: false,
+  allowLocalLogin: true,
+  oidcScopes: 'openid profile email groups',
+  allowedGroupsText: '',
+  redirectUri: '',
+  approvalEnabled: false,
+  approvalChannel: 'auto',
+  approvalTtlSeconds: 180,
+  approvalActions: {} as Record<string, boolean>
+})
+
+const zgChannelOptions: SelectOption[] = [
+  { label: '自动（遵循 ZeroGate 默认通道）', value: 'auto' },
+  { label: '飞书卡片（feishu）', value: 'feishu' },
+  { label: 'Telegram（telegram）', value: 'telegram' },
+  { label: 'Gotify（gotify）', value: 'gotify' },
+  { label: '仅 ZeroGate 手机端 / PWA（pwa）', value: 'pwa' },
+  { label: '全通道同时推送（all）', value: 'all' }
+]
+
+const zgSuggestedRedirectUri = computed(() => {
+  if (zgStatus.value?.suggestedRedirectUri) {
+    return zgStatus.value.suggestedRedirectUri
+  }
+  return `${window.location.origin}/api/auth/oidc/callback`
+})
+
+function applyZeroGateStatus(status: ZeroGateStatus): void {
+  zgStatus.value = status
+  const s = status.settings
+  zgForm.issuerUrl = s.issuerUrl || ''
+  zgForm.clientId = s.clientId || ''
+  zgForm.clientSecret = ''
+  zgForm.clearClientSecret = false
+  zgForm.oidcEnabled = !!s.oidcEnabled
+  zgForm.oidcAutoRedirect = !!s.oidcAutoRedirect
+  zgForm.allowLocalLogin = s.allowLocalLogin !== false
+  zgForm.oidcScopes = s.oidcScopes || 'openid profile email groups'
+  zgForm.allowedGroupsText = (s.allowedGroups || []).join(', ')
+  zgForm.redirectUri = s.redirectUri || ''
+  zgForm.approvalEnabled = !!s.approvalEnabled
+  zgForm.approvalChannel = s.approvalChannel || 'auto'
+  zgForm.approvalTtlSeconds = s.approvalTtlSeconds || 180
+  const nextActions: Record<string, boolean> = {}
+  for (const act of status.actionCatalog || []) {
+    nextActions[act.key] = s.approvalActions?.[act.key] ?? act.defaultEnabled
+  }
+  zgForm.approvalActions = nextActions
+}
+
+async function loadZeroGateStatus(): Promise<void> {
+  zgLoading.value = true
+  try {
+    applyZeroGateStatus(await zerogateApi.getZeroGateStatus())
+  } catch {
+    // 非阻塞：旧后端或未启用模块时静默跳过。
+  } finally {
+    zgLoading.value = false
+  }
+}
+
+function parseGroupInput(raw: string): string[] {
+  return raw
+    .split(/[,;\n\r]+/)
+    .map(s => s.trim())
+    .filter(Boolean)
+}
+
+async function handleCopyRedirectUri(): Promise<void> {
+  const value = zgForm.redirectUri.trim() || zgSuggestedRedirectUri.value
+  try {
+    await navigator.clipboard.writeText(value)
+    message.success('已复制 OIDC 回调地址')
+  } catch {
+    message.warning(`请手动复制：${value}`)
+  }
+}
+
+async function handleTestZeroGate(): Promise<void> {
+  if (!zgForm.issuerUrl.trim()) {
+    message.warning('请先填写 ZeroGate 地址 (Issuer URL)')
+    return
+  }
+  zgTesting.value = true
+  zgTestError.value = ''
+  zgTestResult.value = null
+  try {
+    const res = await zerogateApi.testZeroGateConnection({
+      issuerUrl: zgForm.issuerUrl.trim(),
+      clientId: zgForm.clientId.trim() || undefined,
+      clientSecret: zgForm.clientSecret.trim() || undefined
+    })
+    zgTestResult.value = res
+    if (res.credentialsChecked && !res.credentialsValid) {
+      message.warning(res.message)
+    } else {
+      message.success(res.message)
+    }
+  } catch (e) {
+    zgTestError.value = (e as Error).message || '测试连接失败'
+  } finally {
+    zgTesting.value = false
+  }
+}
+
+function applyDefaultApprovalActions(): void {
+  const catalog = zgStatus.value?.actionCatalog || []
+  const next: Record<string, boolean> = {}
+  for (const act of catalog) {
+    next[act.key] = act.defaultEnabled
+  }
+  zgForm.approvalActions = next
+}
+
+async function handleSaveZeroGate(): Promise<void> {
+  const needCreds = zgForm.oidcEnabled || zgForm.approvalEnabled
+  const hasSecretAfterSave = !zgForm.clearClientSecret && (!!zgForm.clientSecret.trim() || !!zgStatus.value?.settings.hasClientSecret)
+  if (needCreds) {
+    if (!zgForm.issuerUrl.trim()) {
+      message.warning('启用 ZeroGate 功能时必须填写 ZeroGate 地址')
+      return
+    }
+    if (!zgForm.clientId.trim()) {
+      message.warning('启用 ZeroGate 功能时必须填写 Client ID')
+      return
+    }
+    if (!hasSecretAfterSave) {
+      message.warning('启用 ZeroGate 功能时必须填写 Client Secret')
+      return
+    }
+  }
+  zgSaving.value = true
+  try {
+    const updated = await zerogateApi.updateZeroGateSettings({
+      issuerUrl: zgForm.issuerUrl.trim(),
+      clientId: zgForm.clientId.trim(),
+      ...(zgForm.clientSecret.trim() ? { clientSecret: zgForm.clientSecret.trim() } : {}),
+      clearClientSecret: zgForm.clearClientSecret,
+      oidcEnabled: zgForm.oidcEnabled,
+      oidcAutoRedirect: zgForm.oidcAutoRedirect,
+      allowLocalLogin: zgForm.allowLocalLogin,
+      oidcScopes: zgForm.oidcScopes.trim() || 'openid profile email groups',
+      allowedGroups: parseGroupInput(zgForm.allowedGroupsText),
+      redirectUri: zgForm.redirectUri.trim(),
+      approvalEnabled: zgForm.approvalEnabled,
+      approvalChannel: zgForm.approvalChannel,
+      approvalTtlSeconds: zgForm.approvalTtlSeconds || 180,
+      approvalActions: { ...zgForm.approvalActions }
+    })
+    applyZeroGateStatus(updated)
+    await auth.fetchStatus().catch(() => {})
+    message.success('ZeroGate 配置已保存')
+  } catch (e) {
+    message.error((e as Error).message || 'ZeroGate 配置保存失败')
+  } finally {
+    zgSaving.value = false
+  }
+}
+
+// ---- 桌面端安全同步令牌（AntigravityManager 联动） ----
+const syncLoading = ref(false)
+const syncBusy = ref(false)
+const syncClients = ref<ClientSyncClient[]>([])
+const syncAudits = ref<ClientSyncAuditLog[]>([])
+const syncAllScopes = ref<string[]>([
+  'codex:read',
+  'codex:lease',
+  'codex:report',
+  'codex:usage',
+  'google:read',
+  'google:lease'
+])
+const syncIssuedToken = ref<{ clientName: string; token: string } | null>(null)
+const syncForm = reactive({
+  name: 'AntigravityManager',
+  scopes: ['codex:read', 'codex:lease', 'codex:report', 'codex:usage', 'google:read', 'google:lease'] as string[],
+  allowedCidrsText: ''
+})
+
+const syncScopeLabels: Record<string, string> = {
+  'codex:read': 'Codex 账号与额度只读',
+  'codex:lease': 'Codex 凭据租约下发',
+  'codex:report': 'Codex 本地轮换回推',
+  'codex:usage': 'Codex 调用日志回传',
+  'google:read': 'Google 账号与额度只读',
+  'google:lease': 'Google 凭据租约下发'
+}
+
+async function loadClientSync(): Promise<void> {
+  syncLoading.value = true
+  try {
+    const [listRes, audits] = await Promise.all([
+      clientSyncApi.listClientSyncClients(),
+      clientSyncApi.listClientSyncAudits(30)
+    ])
+    syncClients.value = listRes.items || []
+    if (listRes.allScopes?.length) syncAllScopes.value = listRes.allScopes
+    syncAudits.value = audits || []
+  } catch {
+    // 非阻塞加载
+  } finally {
+    syncLoading.value = false
+  }
+}
+
+function toggleSyncFormScope(scope: string, checked: boolean): void {
+  const set = new Set(syncForm.scopes)
+  if (checked) set.add(scope)
+  else set.delete(scope)
+  syncForm.scopes = Array.from(set)
+}
+
+async function handleCreateSyncClient(): Promise<void> {
+  if (!syncForm.name.trim()) {
+    message.warning('请输入客户端名称')
+    return
+  }
+  if (!syncForm.scopes.length) {
+    message.warning('请至少勾选一个权限范围')
+    return
+  }
+  syncBusy.value = true
+  try {
+    const issued = await clientSyncApi.createClientSyncClient({
+      name: syncForm.name.trim(),
+      scopes: [...syncForm.scopes],
+      allowedCidrs: parseGroupInput(syncForm.allowedCidrsText)
+    })
+    syncIssuedToken.value = { clientName: issued.client.name, token: issued.token }
+    syncForm.allowedCidrsText = ''
+    await loadClientSync()
+    message.success('已签发同步令牌，请立即复制保存（此后不再明文展示）')
+  } catch (e) {
+    message.error((e as Error).message || '签发同步令牌失败')
+  } finally {
+    syncBusy.value = false
+  }
+}
+
+async function handleToggleSyncClient(item: ClientSyncClient): Promise<void> {
+  syncBusy.value = true
+  try {
+    await clientSyncApi.updateClientSyncClient(item.id, {
+      name: item.name,
+      scopes: item.scopes,
+      allowedCidrs: item.allowedCidrs,
+      isEnabled: !item.isEnabled,
+      expiresAt: item.expiresAt
+    })
+    await loadClientSync()
+    message.success(item.isEnabled ? '已停用该同步令牌' : '已重新启用该同步令牌')
+  } catch (e) {
+    message.error((e as Error).message || '操作失败')
+  } finally {
+    syncBusy.value = false
+  }
+}
+
+async function handleRotateSyncClient(item: ClientSyncClient): Promise<void> {
+  syncBusy.value = true
+  try {
+    const issued = await clientSyncApi.rotateClientSyncClient(item.id)
+    syncIssuedToken.value = { clientName: issued.client.name, token: issued.token }
+    await loadClientSync()
+    message.success('同步令牌已轮换，旧令牌已立即失效')
+  } catch (e) {
+    message.error((e as Error).message || '轮换令牌失败')
+  } finally {
+    syncBusy.value = false
+  }
+}
+
+async function handleDeleteSyncClient(item: ClientSyncClient): Promise<void> {
+  syncBusy.value = true
+  try {
+    await clientSyncApi.deleteClientSyncClient(item.id)
+    await loadClientSync()
+    message.success('已删除同步客户端')
+  } catch (e) {
+    message.error((e as Error).message || '删除失败')
+  } finally {
+    syncBusy.value = false
+  }
+}
+
+async function handleCopyIssuedSyncToken(): Promise<void> {
+  if (!syncIssuedToken.value?.token) return
+  try {
+    await navigator.clipboard.writeText(syncIssuedToken.value.token)
+    message.success('已复制同步令牌')
+  } catch {
+    message.warning('复制失败，请手动选中复制')
+  }
+}
+
 onMounted(() => {
   void loadSettings()
   void loadAiTargets()
   void loadStability()
   void loadTlsStatus()
+  void loadZeroGateStatus()
+  void loadClientSync()
 })
 
 const settingsMedia = window.matchMedia('(min-width: 1150px)')
@@ -770,6 +1084,260 @@ onScopeDispose(() => settingsMedia.removeEventListener('change', syncSettingsLay
                   <NButton v-else type="primary" secondary :loading="tlsSaving" :disabled="tlsReloading" @click="handleSaveTls">保存并立即生效</NButton>
                   <NButton v-if="tlsEnabledMode" :loading="tlsReloading" :disabled="tlsSaving" @click="handleReloadTlsCert">立即重载证书</NButton>
                 </NSpace>
+              </NSpin>
+            </NCard>
+
+            <NCard class="settings-card settings-body-card">
+              <h5 class="settings-card-title">ZeroGate 零信任集成（OIDC 单点登录 &amp; 高危操作审批）</h5>
+              <NSpin :show="zgLoading">
+                <div v-if="zgStatus" class="tls-status-bar">
+                  <NTag :type="zgStatus.oidcActive ? 'success' : 'default'" size="small">
+                    OIDC 单点登录：{{ zgStatus.oidcActive ? '已生效' : '未启用' }}
+                  </NTag>
+                  <NTag :type="zgStatus.approvalActive ? 'success' : 'default'" size="small">
+                    高危审批中心：{{ zgStatus.approvalActive ? '已生效' : '未启用' }}
+                  </NTag>
+                  <NTag :type="zgStatus.settings.hasClientSecret ? 'info' : 'warning'" size="small">
+                    Client Secret：{{ zgStatus.settings.hasClientSecret ? 'Vault 已加密保存' : '未配置' }}
+                  </NTag>
+                </div>
+
+                <NAlert type="info" class="stability-alert" :show-icon="true">
+                  在 ZeroGate 后台「接入应用」新建独立应用时，请将以下回调地址填入 <strong>Redirect URIs</strong>：
+                  <div class="zg-redirect-copy-row">
+                    <code>{{ zgForm.redirectUri.trim() || zgSuggestedRedirectUri }}</code>
+                    <NButton size="tiny" secondary type="primary" @click="handleCopyRedirectUri">复制回调地址</NButton>
+                  </div>
+                </NAlert>
+
+                <NAlert
+                  v-if="zgTestResult"
+                  :type="zgTestResult.credentialsChecked && !zgTestResult.credentialsValid ? 'warning' : 'success'"
+                  class="stability-alert"
+                  :show-icon="true"
+                >
+                  {{ zgTestResult.message }}（Issuer: {{ zgTestResult.issuer }}）
+                </NAlert>
+                <NAlert v-if="zgTestError" type="error" class="stability-alert" :show-icon="true">
+                  {{ zgTestError }}
+                </NAlert>
+
+                <NForm label-placement="top" :disabled="zgSaving || zgTesting">
+                  <div class="settings-grid">
+                    <NFormItem label="ZeroGate 地址（Issuer URL）">
+                      <NInput v-model:value="zgForm.issuerUrl" placeholder="https://auth.example.com" style="width: 280px" />
+                    </NFormItem>
+                    <NFormItem label="Client ID">
+                      <NInput v-model:value="zgForm.clientId" placeholder="从 ZeroGate 接入应用复制" style="width: 260px" />
+                    </NFormItem>
+                    <NFormItem>
+                      <template #label>
+                        <span class="form-label-tip">
+                          Client Secret
+                          <NTooltip trigger="hover">
+                            <template #trigger><span class="tip-icon">?</span></template>
+                            仅在后端使用主密钥库（Vault）加密保存，绝不下发前端。已保存后留空即可保持不变；需要更换时直接填写新密钥并保存。
+                          </NTooltip>
+                        </span>
+                      </template>
+                      <NInput
+                        v-model:value="zgForm.clientSecret"
+                        type="password"
+                        show-password-on="click"
+                        :disabled="zgForm.clearClientSecret"
+                        :placeholder="zgStatus?.settings.hasClientSecret ? '已加密保存（留空保持不变）' : '输入 ZeroGate Client Secret'"
+                        style="width: 280px"
+                      />
+                    </NFormItem>
+                    <NFormItem v-if="zgStatus?.settings.hasClientSecret" label=" ">
+                      <NCheckbox v-model:checked="zgForm.clearClientSecret">清除已保存密钥</NCheckbox>
+                    </NFormItem>
+                  </div>
+
+                  <div class="zg-section-block">
+                    <div class="zg-section-heading">1. OIDC 1.0 单点登录（PKCE S256 + RS256 JWKS）</div>
+                    <div class="zg-switch-row">
+                      <label class="settings-switch-inline">
+                        <NSwitch v-model:value="zgForm.oidcEnabled" />
+                        <span>启用 ZeroGate 单点登录</span>
+                      </label>
+                      <label class="settings-switch-inline">
+                        <NSwitch v-model:value="zgForm.allowLocalLogin" :disabled="!zgForm.oidcEnabled" />
+                        <span class="form-label-tip">
+                          保留本地密码应急登录
+                          <NTooltip trigger="hover">
+                            <template #trigger><span class="tip-icon">?</span></template>
+                            强烈建议保持开启作为破窗兜底；若关闭，登录页将仅允许 ZeroGate SSO，万一 ZeroGate 维护可删除数据库目录下 zerogate.json 重启恢复本地登录。
+                          </NTooltip>
+                        </span>
+                      </label>
+                      <label class="settings-switch-inline">
+                        <NSwitch v-model:value="zgForm.oidcAutoRedirect" :disabled="!zgForm.oidcEnabled" />
+                        <span class="form-label-tip">
+                          访问登录页自动跳转 ZeroGate
+                          <NTooltip trigger="hover">
+                            <template #trigger><span class="tip-icon">?</span></template>
+                            开启后未登录打开 /login 会自动跳转到 ZeroGate；若需临时使用本地密码，可手动访问 /login?local=1。
+                          </NTooltip>
+                        </span>
+                      </label>
+                    </div>
+                    <div v-if="zgForm.oidcEnabled" class="settings-grid compact-row">
+                      <NFormItem label="允许访问的分组（可选，逗号分隔）">
+                        <NInput v-model:value="zgForm.allowedGroupsText" placeholder="留空则沿用 ZeroGate 应用侧分组策略，如 admin, ops" style="width: 340px" />
+                      </NFormItem>
+                      <NFormItem label="OIDC Scopes">
+                        <NInput v-model:value="zgForm.oidcScopes" placeholder="openid profile email groups" style="width: 240px" />
+                      </NFormItem>
+                      <NFormItem label="自定义 Redirect URI（留空自动推导）">
+                        <NInput v-model:value="zgForm.redirectUri" :placeholder="zgSuggestedRedirectUri" style="width: 360px" />
+                      </NFormItem>
+                    </div>
+                  </div>
+
+                  <div class="zg-section-block">
+                    <div class="zg-section-heading">2. 统一高危审批中心（全出站长轮询 + RS256 一次性票据）</div>
+                    <div class="zg-switch-row">
+                      <label class="settings-switch-inline">
+                        <NSwitch v-model:value="zgForm.approvalEnabled" />
+                        <span>启用高危操作手机审批拦截</span>
+                      </label>
+                    </div>
+                    <template v-if="zgForm.approvalEnabled">
+                      <div class="settings-grid compact-row">
+                        <NFormItem label="审批推送通道">
+                          <NSelect v-model:value="zgForm.approvalChannel" :options="zgChannelOptions" style="width: 260px" />
+                        </NFormItem>
+                        <NFormItem label="审批等待超时（秒）">
+                          <NInputNumber v-model:value="zgForm.approvalTtlSeconds" :min="30" :max="600" />
+                        </NFormItem>
+                        <NFormItem label=" ">
+                          <NButton size="small" secondary @click="applyDefaultApprovalActions">恢复推荐勾选</NButton>
+                        </NFormItem>
+                      </div>
+
+                      <div class="zg-actions-grid">
+                        <label
+                          v-for="act in (zgStatus?.actionCatalog || [])"
+                          :key="act.key"
+                          class="zg-action-item"
+                          :class="{ active: zgForm.approvalActions[act.key] }"
+                        >
+                          <div class="zg-action-item-top">
+                            <NCheckbox v-model:checked="zgForm.approvalActions[act.key]">
+                              <span class="zg-action-item-title">{{ act.title }}</span>
+                            </NCheckbox>
+                            <NTag :type="act.riskLevel === 'critical' ? 'error' : 'warning'" size="tiny" :bordered="false">
+                              {{ act.riskLevel === 'critical' ? '极高危' : '高危' }}
+                            </NTag>
+                          </div>
+                          <div class="zg-action-item-desc">{{ act.description }}</div>
+                        </label>
+                      </div>
+                    </template>
+                  </div>
+                </NForm>
+
+                <p class="tls-hint-text">
+                  安全提示：代理接口（<code>/v1/*</code>、<code>/mcp/*</code>）始终独立使用本地访问密钥，不受 ZeroGate OIDC 或审批影响。若误关闭本地登录导致无法进入后台，可删除数据库同目录下的 <code>zerogate.json</code> 后重启服务恢复本地密码登录。
+                </p>
+
+                <NSpace class="stability-actions">
+                  <NButton type="primary" :loading="zgSaving" :disabled="zgTesting" @click="handleSaveZeroGate">保存 ZeroGate 配置</NButton>
+                  <NButton secondary :loading="zgTesting" :disabled="zgSaving" @click="handleTestZeroGate">测试连接与凭证</NButton>
+                </NSpace>
+              </NSpin>
+            </NCard>
+
+            <NCard class="settings-card settings-body-card">
+              <h5 class="settings-card-title">桌面客户端安全同步（AntigravityManager 凭据租约与日志回传）</h5>
+              <NSpin :show="syncLoading">
+                <NAlert type="info" class="stability-alert" :show-icon="true">
+                  专供桌面端工具（如 AntigravityManager）经 <code>/sync/v1/*</code> 安全拉取 Codex / Google 凭据与回传本机直连日志。
+                  每次请求强制校验 <strong>Bearer 哈希 + HMAC-SHA256 请求体签名 + ±5 分钟时间窗 + 一次性 Nonce 防重放</strong>，支持 IP/CIDR 白名单、最小权限 Scope、防爆破锁定及全量审计。
+                </NAlert>
+
+                <NAlert v-if="syncIssuedToken" type="success" class="stability-alert" :show-icon="true">
+                  <strong>已为「{{ syncIssuedToken.clientName }}」生成同步令牌（仅展示这一次，请立即复制）：</strong>
+                  <div class="zg-redirect-copy-row">
+                    <code>{{ syncIssuedToken.token }}</code>
+                    <NButton size="tiny" type="primary" secondary @click="handleCopyIssuedSyncToken">复制令牌</NButton>
+                    <NButton size="tiny" quaternary @click="syncIssuedToken = null">我已妥善保存</NButton>
+                  </div>
+                </NAlert>
+
+                <NForm label-placement="top" :disabled="syncBusy">
+                  <div class="settings-grid">
+                    <NFormItem label="客户端名称">
+                      <NInput v-model:value="syncForm.name" placeholder="例如：办公室台式机-AntigravityManager" style="width: 260px" />
+                    </NFormItem>
+                    <NFormItem label="允许来源 IP / CIDR 白名单（可选，逗号分隔）">
+                      <NInput v-model:value="syncForm.allowedCidrsText" placeholder="留空不限；例：192.168.1.0/24, 203.0.113.10" style="width: 320px" />
+                    </NFormItem>
+                    <NFormItem label=" ">
+                      <NButton type="primary" :loading="syncBusy" @click="handleCreateSyncClient">签发新同步令牌</NButton>
+                    </NFormItem>
+                  </div>
+                  <div class="zg-switch-row compact-bottom">
+                    <NCheckbox
+                      v-for="sc in syncAllScopes"
+                      :key="sc"
+                      :checked="syncForm.scopes.includes(sc)"
+                      @update:checked="(val: boolean) => toggleSyncFormScope(sc, val)"
+                    >
+                      {{ syncScopeLabels[sc] || sc }}
+                    </NCheckbox>
+                  </div>
+                </NForm>
+
+                <div v-if="syncClients.length" class="sync-client-list">
+                  <div v-for="item in syncClients" :key="item.id" class="sync-client-row">
+                    <div class="sync-client-main">
+                      <div class="sync-client-head">
+                        <strong>{{ item.name }}</strong>
+                        <NTag size="tiny" :type="item.isEnabled ? 'success' : 'default'">
+                          {{ item.isEnabled ? '启用' : '已停用' }}
+                        </NTag>
+                        <code class="sync-prefix">{{ item.keyPrefix }}…</code>
+                      </div>
+                      <div class="sync-client-meta">
+                        <span>权限：{{ item.scopes.join(', ') }}</span>
+                        <span v-if="item.allowedCidrs.length"> · 白名单：{{ item.allowedCidrs.join(', ') }}</span>
+                        <span v-if="item.lastUsedAt"> · 最近使用：{{ formatTlsTime(item.lastUsedAt) }} ({{ item.lastUsedIp || '-' }})</span>
+                      </div>
+                    </div>
+                    <NSpace size="small">
+                      <NButton size="tiny" secondary :disabled="syncBusy" @click="handleToggleSyncClient(item)">
+                        {{ item.isEnabled ? '停用' : '启用' }}
+                      </NButton>
+                      <NPopconfirm @positive-click="handleRotateSyncClient(item)">
+                        <template #trigger>
+                          <NButton size="tiny" type="warning" secondary :disabled="syncBusy">轮换密钥</NButton>
+                        </template>
+                        轮换后旧令牌立即作废，确认继续吗？
+                      </NPopconfirm>
+                      <NPopconfirm @positive-click="handleDeleteSyncClient(item)">
+                        <template #trigger>
+                          <NButton size="tiny" type="error" secondary :disabled="syncBusy">删除</NButton>
+                        </template>
+                        确认永久删除「{{ item.name }}」的同步令牌吗？
+                      </NPopconfirm>
+                    </NSpace>
+                  </div>
+                </div>
+                <p v-else class="tls-hint-text">尚未签发桌面同步令牌。点击上方「签发新同步令牌」后，将令牌填入 AntigravityManager「系统设置」即可。</p>
+
+                <div v-if="syncAudits.length" class="zg-section-block">
+                  <div class="zg-section-heading">最近同步安全审计（近 30 条）</div>
+                  <div class="sync-audit-list">
+                    <div v-for="a in syncAudits.slice(0, 12)" :key="a.id" class="sync-audit-row">
+                      <NTag size="tiny" :type="a.success ? 'success' : 'error'">{{ a.action }}</NTag>
+                      <span class="sync-audit-meta">{{ a.clientName }} · {{ a.remoteIp || '-' }}</span>
+                      <span class="sync-audit-detail">{{ a.detail }}</span>
+                      <span class="sync-audit-time">{{ formatTlsTime(a.createdAt) }}</span>
+                    </div>
+                  </div>
+                </div>
               </NSpin>
             </NCard>
 
@@ -1102,5 +1670,160 @@ onScopeDispose(() => settingsMedia.removeEventListener('change', syncSettingsLay
   background: var(--bg-soft, rgba(128, 128, 128, 0.12));
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 12px;
+}
+
+.zg-redirect-copy-row {
+  margin-top: 6px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+}
+
+.zg-redirect-copy-row code {
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: var(--bg-soft, rgba(128, 128, 128, 0.14));
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  word-break: break-all;
+}
+
+.zg-section-block {
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border-color-global);
+}
+
+.zg-section-heading {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+  margin-bottom: 10px;
+}
+
+.zg-switch-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 26px;
+}
+
+.zg-actions-grid {
+  margin-top: 14px;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(270px, 1fr));
+  gap: 10px;
+}
+
+.zg-action-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-color-global);
+  background: var(--bg-surface-soft, rgba(148, 163, 184, 0.06));
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.zg-action-item.active {
+  border-color: var(--primary-color, #2563eb);
+  background: rgba(37, 99, 235, 0.06);
+}
+
+[data-theme='dark'] .zg-action-item {
+  background: rgba(255, 255, 255, 0.03);
+}
+
+[data-theme='dark'] .zg-action-item.active {
+  border-color: rgba(96, 165, 250, 0.65);
+  background: rgba(59, 130, 246, 0.12);
+}
+
+.zg-action-item-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.zg-action-item-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.zg-action-item-desc {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-color-secondary);
+  padding-left: 24px;
+}
+
+.sync-client-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.sync-client-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border-color-global);
+}
+
+.sync-client-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.sync-prefix {
+  font-size: 12px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--bg-soft, rgba(128, 128, 128, 0.14));
+}
+
+.sync-client-meta {
+  font-size: 12px;
+  color: var(--text-color-secondary);
+  margin-top: 4px;
+}
+
+.sync-audit-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sync-audit-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-color-secondary);
+}
+
+.sync-audit-detail {
+  flex: 1;
+  min-width: 160px;
+  color: var(--text-primary);
+  word-break: break-all;
+}
+
+.sync-audit-time {
+  margin-left: auto;
+  font-size: 11.5px;
 }
 </style>
