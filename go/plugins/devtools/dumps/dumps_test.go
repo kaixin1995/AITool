@@ -134,7 +134,7 @@ func TestDumpSchemaDiskHydrationAndLegacyNormalization(t *testing.T) {
 		TraceID:              "trace-schema-1",
 		ClientProtocol:       "OpenAI",
 		UpstreamProtocol:     "Responses",
-		ClientIP:             "192.168.3.100",
+		ClientIP:             "198.51.100.10",
 		RequestPath:          "/v1/completions",
 		RouteName:            "1M",
 		SiteName:             "StarSite",
@@ -171,7 +171,7 @@ func TestDumpSchemaDiskHydrationAndLegacyNormalization(t *testing.T) {
 	}
 	diag, _ := doc["diagnostic"].(map[string]any)
 	capInfo, _ := doc["captureInfo"].(map[string]any)
-	if diag == nil || diag["routeName"] != "1M" || diag["siteName"] != "StarSite" || diag["clientIp"] != "192.168.3.100" || diag["httpStatusCode"] != float64(429) {
+	if diag == nil || diag["routeName"] != "1M" || diag["siteName"] != "StarSite" || diag["clientIp"] != "198.51.100.10" || diag["httpStatusCode"] != float64(429) {
 		t.Fatalf("diagnostic block mismatch: %+v", diag)
 	}
 	if capInfo == nil || capInfo["schemaVersion"] != float64(2) || capInfo["upstreamBodySource"] != "pre-conversion-stream" {

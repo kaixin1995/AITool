@@ -1,7 +1,7 @@
 package proxycore
 
 // 真实上游冒烟（默认跳过；设置 AI_TOOL_REAL_UPSTREAM=1 后运行）：
-//   AI_TOOL_REAL_UPSTREAM=1 AI_TOOL_REAL_BASE=http://192.168.3.8:5029 \
+//   AI_TOOL_REAL_UPSTREAM=1 AI_TOOL_REAL_BASE=http://127.0.0.1:5029 \
 //   AI_TOOL_REAL_KEY=sk-xxx AI_TOOL_REAL_MODEL=test go test -race -run TestReal ./plugins/proxy/core/
 // 纪律：只做只读转发冒烟，不触碰管理面；失败不视为代码回归（上游/网络原因单独归因）。
 

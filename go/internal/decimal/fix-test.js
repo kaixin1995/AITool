@@ -1,5 +1,6 @@
 const fs = require('fs');
-const f = 'D:/Code/AI-Tool/go/internal/decimal/decimal_test.go';
+const path = require('path');
+const f = path.join(__dirname, 'decimal_test.go');
 let s = fs.readFileSync(f, 'utf8');
 const rep = (a, b) => { if (!s.includes(a)) throw new Error('missing: ' + a.slice(0, 60)); s = s.replace(a, b); };
 rep(`		// 往返：String → Parse → 同表示。

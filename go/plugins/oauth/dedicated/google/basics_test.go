@@ -35,8 +35,10 @@ func TestKindsBaseUrlAndScopes(t *testing.T) {
 		t.Fatalf("BaseURL: %s", BaseURL())
 	}
 	scopes := Scopes()
-	if len(scopes) != 5 || !contains(scopes, "https://www.googleapis.com/auth/cclog") ||
-		!contains(scopes, "https://www.googleapis.com/auth/experimentsandconfigs") {
+	if len(scopes) != 7 || !contains(scopes, "openid") ||
+		!contains(scopes, "https://www.googleapis.com/auth/cclog") ||
+		!contains(scopes, "https://www.googleapis.com/auth/experimentsandconfigs") ||
+		!contains(scopes, "https://www.googleapis.com/auth/aicode") {
 		t.Fatalf("Scopes: %v", scopes)
 	}
 }

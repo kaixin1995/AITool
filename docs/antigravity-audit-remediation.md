@@ -50,7 +50,7 @@
 
 ## 验证范围
 
-自动化只使用本地临时文件、SQLite 和假 HTTP/loopback SSE；没有调用真实 Google 账号、消耗真实额度、修改线上密码或重启 `192.168.3.8:5029`。协议同步扫描仅针对本地已有参考代码；参考仓库缺失的部分不能标为通过。
+自动化只使用本地临时文件、SQLite 和假 HTTP/loopback SSE；没有调用真实 Google 账号、消耗真实额度、修改线上密码或重启线上实例。协议同步扫描仅针对本地已有参考代码；参考仓库缺失的部分不能标为通过。
 
 本次验证：ApplicationTests 全量 466 项通过；相关 IntegrationTests 1,147 项通过；前端 Vitest 263 项、类型检查及生产前端构建通过；Web Release 和 Desktop 构建通过。`ProtocolSyncCheck --skip-pull` 已重跑，因 CLIProxyAPI 基准中有 8 个路由及 19 个字段缺口而退出 1；本地缺少 cc-switch，提取的反向向量为 0，不能作为互操作通过的证据。
 

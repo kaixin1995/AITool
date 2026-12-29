@@ -109,7 +109,7 @@ var actionCatalog = []ActionDef{
 	{
 		Key:            "client_sync.manage",
 		Title:          "管理桌面端凭据同步令牌",
-		Description:    "签发、轮换或修改桌面客户端（AntigravityManager）同步 Codex / Google 凭据与日志的授权令牌",
+		Description:    "签发、轮换或修改桌面客户端（AIToolManager）同步 Codex / Google 凭据与日志的授权令牌",
 		RiskLevel:      "critical",
 		DefaultEnabled: true,
 	},

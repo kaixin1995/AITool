@@ -629,7 +629,7 @@ async function handleSaveZeroGate(): Promise<void> {
   }
 }
 
-// ---- 桌面端安全同步令牌（AntigravityManager 联动） ----
+// ---- 桌面端安全同步令牌（AIToolManager 联动） ----
 const syncLoading = ref(false)
 const syncBusy = ref(false)
 const syncClients = ref<ClientSyncClient[]>([])
@@ -640,12 +640,14 @@ const syncAllScopes = ref<string[]>([
   'codex:report',
   'codex:usage',
   'google:read',
-  'google:lease'
+  'google:lease',
+  'google:report',
+  'google:usage'
 ])
 const syncIssuedToken = ref<{ clientName: string; token: string } | null>(null)
 const syncForm = reactive({
-  name: 'AntigravityManager',
-  scopes: ['codex:read', 'codex:lease', 'codex:report', 'codex:usage', 'google:read', 'google:lease'] as string[],
+  name: 'AIToolManager',
+  scopes: ['codex:read', 'codex:lease', 'codex:report', 'codex:usage', 'google:read', 'google:lease', 'google:report', 'google:usage'] as string[],
   allowedCidrsText: ''
 })
 
@@ -654,8 +656,10 @@ const syncScopeLabels: Record<string, string> = {
   'codex:lease': 'Codex 凭据租约下发',
   'codex:report': 'Codex 本地轮换回推',
   'codex:usage': 'Codex 调用日志回传',
-  'google:read': 'Google 账号与额度只读',
-  'google:lease': 'Google 凭据租约下发'
+  'google:read': 'Antigravity 账号与额度只读',
+  'google:lease': 'Antigravity 凭据与指纹租约',
+  'google:report': 'Antigravity 老号指纹绑定',
+  'google:usage': 'Antigravity 调用日志回传'
 }
 
 async function loadClientSync(): Promise<void> {
@@ -704,6 +708,30 @@ async function handleCreateSyncClient(): Promise<void> {
     message.success('已签发同步令牌，请立即复制保存（此后不再明文展示）')
   } catch (e) {
     message.error((e as Error).message || '签发同步令牌失败')
+  } finally {
+    syncBusy.value = false
+  }
+}
+
+function hasMissingSyncScopes(item: ClientSyncClient): boolean {
+  const owned = new Set(item.scopes)
+  return syncAllScopes.value.some((sc) => !owned.has(sc))
+}
+
+async function handleGrantAllSyncScopes(item: ClientSyncClient): Promise<void> {
+  syncBusy.value = true
+  try {
+    await clientSyncApi.updateClientSyncClient(item.id, {
+      name: item.name,
+      scopes: [...syncAllScopes.value],
+      allowedCidrs: item.allowedCidrs,
+      isEnabled: item.isEnabled,
+      expiresAt: item.expiresAt
+    })
+    await loadClientSync()
+    message.success(`已为「${item.name}」补齐全部同步权限（无需更换令牌）`)
+  } catch (e) {
+    message.error((e as Error).message || '补齐权限失败')
   } finally {
     syncBusy.value = false
   }
@@ -1250,10 +1278,10 @@ onScopeDispose(() => settingsMedia.removeEventListener('change', syncSettingsLay
             </NCard>
 
             <NCard class="settings-card settings-body-card">
-              <h5 class="settings-card-title">桌面客户端安全同步（AntigravityManager 凭据租约与日志回传）</h5>
+              <h5 class="settings-card-title">桌面客户端安全同步（AIToolManager 凭据租约与日志回传）</h5>
               <NSpin :show="syncLoading">
                 <NAlert type="info" class="stability-alert" :show-icon="true">
-                  专供桌面端工具（如 AntigravityManager）经 <code>/sync/v1/*</code> 安全拉取 Codex / Google 凭据与回传本机直连日志。
+                  专供桌面端工具（如 AIToolManager）经 <code>/sync/v1/*</code> 安全拉取 Codex / Google 凭据与回传本机直连日志。
                   每次请求强制校验 <strong>Bearer 哈希 + HMAC-SHA256 请求体签名 + ±5 分钟时间窗 + 一次性 Nonce 防重放</strong>，支持 IP/CIDR 白名单、最小权限 Scope、防爆破锁定及全量审计。
                 </NAlert>
 
@@ -1269,7 +1297,7 @@ onScopeDispose(() => settingsMedia.removeEventListener('change', syncSettingsLay
                 <NForm label-placement="top" :disabled="syncBusy">
                   <div class="settings-grid">
                     <NFormItem label="客户端名称">
-                      <NInput v-model:value="syncForm.name" placeholder="例如：办公室台式机-AntigravityManager" style="width: 260px" />
+                      <NInput v-model:value="syncForm.name" placeholder="例如：办公室台式机-AIToolManager" style="width: 260px" />
                     </NFormItem>
                     <NFormItem label="允许来源 IP / CIDR 白名单（可选，逗号分隔）">
                       <NInput v-model:value="syncForm.allowedCidrsText" placeholder="留空不限；例：192.168.1.0/24, 203.0.113.10" style="width: 320px" />
@@ -1307,6 +1335,16 @@ onScopeDispose(() => settingsMedia.removeEventListener('change', syncSettingsLay
                       </div>
                     </div>
                     <NSpace size="small">
+                      <NButton
+                        v-if="hasMissingSyncScopes(item)"
+                        size="tiny"
+                        type="primary"
+                        secondary
+                        :disabled="syncBusy"
+                        @click="handleGrantAllSyncScopes(item)"
+                      >
+                        补齐权限
+                      </NButton>
                       <NButton size="tiny" secondary :disabled="syncBusy" @click="handleToggleSyncClient(item)">
                         {{ item.isEnabled ? '停用' : '启用' }}
                       </NButton>
@@ -1325,7 +1363,7 @@ onScopeDispose(() => settingsMedia.removeEventListener('change', syncSettingsLay
                     </NSpace>
                   </div>
                 </div>
-                <p v-else class="tls-hint-text">尚未签发桌面同步令牌。点击上方「签发新同步令牌」后，将令牌填入 AntigravityManager「系统设置」即可。</p>
+                <p v-else class="tls-hint-text">尚未签发桌面同步令牌。点击上方「签发新同步令牌」后，将令牌填入 AIToolManager「系统设置」即可。</p>
 
                 <div v-if="syncAudits.length" class="zg-section-block">
                   <div class="zg-section-heading">最近同步安全审计（近 30 条）</div>

@@ -491,18 +491,20 @@ func (p *Provisioner) provisionCore(ctx context.Context, input ProvisionInput, o
 			site.Id, site.Name, site.BaseUrl, storage.SealText(site.ApiKey), mappingEmulation, domain.FormatDbTime(now), ManagedSource); err != nil {
 			return nil, err
 		}
+		dpJSON, _ := MarshalDeviceProfileJSON(GenerateDeviceProfile())
 		account = &domain.GoogleAccount{
 			Id: newGUIDD(), DisplayName: site.Name, Email: input.Email, AccountKind: NormalizeKind(input.AccountKind),
 			ProjectId: input.ProjectID, SubscriptionTier: input.SubscriptionTier, CreditAmount: input.CreditAmount,
 			AccessToken: strPtr(input.AccessToken), RefreshToken: input.RefreshToken, LinkedSiteId: site.Id, IsEnabled: true,
+			DeviceProfileJson: strPtr(dpJSON),
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO GoogleAccounts (Id, DisplayName, Email, AccountKind, ProjectId, SubscriptionTier, CreditAmount,
 			AccessToken, RefreshToken, TokenExpiresAt, LastRefreshAt, LinkedSiteId, IsEnabled, RequiresReauth, DisabledByFeatureToggle,
-			ManuallyDisabled, DisabledByUpstream, IsQuotaCooling, CreatedAt)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, 0, 0, 0, 0, ?)`,
+			ManuallyDisabled, DisabledByUpstream, IsQuotaCooling, DeviceProfileJson, CreatedAt)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, 0, 0, 0, 0, ?, ?)`,
 			account.Id, account.DisplayName, textArg(account.Email), account.AccountKind, textArg(account.ProjectId), textArg(account.SubscriptionTier),
 			intArg(account.CreditAmount), storage.SealArg(account.AccessToken), storage.SealArg(textArg(account.RefreshToken)), domain.FormatDbTime(input.TokenExpiresAt),
-			domain.FormatDbTime(now), site.Id, domain.FormatDbTime(now)); err != nil {
+			domain.FormatDbTime(now), site.Id, dpJSON, domain.FormatDbTime(now)); err != nil {
 			return nil, err
 		}
 	}
@@ -836,7 +838,7 @@ func ternary(cond bool, a, b string) string {
 
 const accountColumns = `Id, DisplayName, Email, AccountKind, ProjectId, SubscriptionTier, CreditAmount, AccessToken, RefreshToken,
 	TokenExpiresAt, LastRefreshAt, LinkedSiteId, IsEnabled, RequiresReauth, DisabledByFeatureToggle, ManuallyDisabled, DisabledByUpstream,
-	IsQuotaCooling, QuotaCoolingUntil, LastQuotaRawJson, LastQuotaCheckedAt, CreatedAt`
+	IsQuotaCooling, QuotaCoolingUntil, LastQuotaRawJson, LastQuotaCheckedAt, DeviceProfileJson, CreatedAt`
 
 const accountColumnsSQL = `SELECT ` + accountColumns + ` FROM GoogleAccounts`
 
@@ -845,9 +847,9 @@ type rowScanner interface{ Scan(dest ...any) error }
 func scanAccount(rs rowScanner) (*domain.GoogleAccount, error) {
 	var a domain.GoogleAccount
 	var email, kind, project, tier, credit, access, refresh, expires, last, linked, enabled, reauth, feature, manual, upstream,
-		cooling, coolingUntil, raw, checked, created sql.NullString
+		cooling, coolingUntil, raw, checked, deviceProfile, created sql.NullString
 	dest := []any{&a.Id, &a.DisplayName, &email, &kind, &project, &tier, &credit, &access, &refresh, &expires, &last, &linked, &enabled, &reauth,
-		&feature, &manual, &upstream, &cooling, &coolingUntil, &raw, &checked, &created}
+		&feature, &manual, &upstream, &cooling, &coolingUntil, &raw, &checked, &deviceProfile, &created}
 	if err := rs.Scan(dest...); err != nil {
 		return nil, err
 	}
@@ -866,6 +868,7 @@ func scanAccount(rs rowScanner) (*domain.GoogleAccount, error) {
 	a.DisabledByUpstream = upstream.String == "1"
 	a.IsQuotaCooling = cooling.String == "1"
 	a.LastQuotaRawJson = nullStrPtr(raw)
+	a.DeviceProfileJson = nullStrPtr(deviceProfile)
 	// 可空时间列：脏值（历史数据 / 手工编辑）按列名报绑定错误（对齐 .NET「XX绑定到GoogleAccount失败」）。
 	for _, pair := range []struct {
 		name string

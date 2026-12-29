@@ -44,7 +44,7 @@ const (
 	maxUsageSessionIDLen  = 256
 )
 
-// codexLocalAccessKeyID 为所有通过 AntigravityManager 直连回传的 Codex 日志预留一个固定虚拟 AccessKeyId，
+// codexLocalAccessKeyID 为所有通过 AIToolManager 直连回传的 Codex 日志预留一个固定虚拟 AccessKeyId，
 // 保持 ProxyUsageLogs 表非空约束与历史查询兼容（非网关密钥，仅用于区分与统计）。
 const codexLocalAccessKeyID = "00000000-0000-0000-0000-000000000000"
 
@@ -52,8 +52,9 @@ const codexLocalAccessKeyID = "00000000-0000-0000-0000-000000000000"
 // 尽可能拉长本地 access_token 寿命，避免本地与服务端同时触发 refresh_token 轮换。
 const codexLeaseRefreshLead = 48 * time.Hour
 
-// googleLeaseRefreshLead Google access_token 通常 1 小时过期，剩余 <15 分钟时下发前先刷新。
-const googleLeaseRefreshLead = 15 * time.Minute
+// googleLeaseRefreshLead Google access_token 通常 1 小时过期，剩余 <20 分钟时下发前先刷新，
+// 保证桌面端（15 分钟阈值）拿到租约后直接跳过本地二次刷新。
+const googleLeaseRefreshLead = 20 * time.Minute
 
 // Deps 插件依赖。
 type Deps struct {
@@ -112,7 +113,7 @@ func (p *Plugin) Manifest() pluginsdk.PluginManifest {
 			pluginsdk.CapStorageWrite,
 		},
 		DefaultEnabled: true,
-		Description:    "为 AntigravityManager 等桌面端提供 HMAC-SHA256 签名认证的 Codex/Google 凭据租约与本地调用日志回传。",
+		Description:    "为 AIToolManager 等桌面端提供 HMAC-SHA256 签名认证的 Codex/Google 凭据租约与本地调用日志回传。",
 	}
 }
 
@@ -301,9 +302,12 @@ func (p *Plugin) mountSyncRoutes(r chi.Router) {
 	r.With(p.requireScope(ScopeCodexReport)).Post("/codex/accounts/{id}/report-credential", p.handleReportCodexCredential)
 	r.With(p.requireScope(ScopeCodexUsage)).Post("/codex/usage-logs", p.handleIngestCodexUsageLogs)
 
-	// Google (Antigravity) 账号查询与凭据租约（预留给后续从 AI-Tool 统一托管 Google 凭据）
+	// Google (Antigravity) 账号查询、远端刷额、凭据与专属指纹租约、老号指纹绑定与本地用量回传
 	r.With(p.requireScope(ScopeGoogleRead)).Get("/google/accounts", p.handleListGoogleAccounts)
+	r.With(p.requireScope(ScopeGoogleRead)).Post("/google/accounts/{id}/refresh-quota", p.handleRefreshGoogleQuota)
 	r.With(p.requireScope(ScopeGoogleLease)).Post("/google/accounts/{id}/lease", p.handleLeaseGoogleCredential)
+	r.With(p.requireScope(ScopeGoogleReport)).Post("/google/accounts/{id}/bind-device-profile", p.handleBindGoogleDeviceProfile)
+	r.With(p.requireScope(ScopeGoogleUsage)).Post("/google/usage-logs", p.handleIngestGoogleUsageLogs)
 }
 
 func (p *Plugin) handlePing(w http.ResponseWriter, r *http.Request) {
@@ -503,7 +507,10 @@ func (p *Plugin) handleLeaseCodexCredential(w http.ResponseWriter, r *http.Reque
 	}
 	var req leaseCodexRequest
 	if raw := bodyFromContext(r.Context()); len(bytesTrimSpace(raw)) > 0 {
-		_ = json.Unmarshal(raw, &req)
+		if err := json.Unmarshal(raw, &req); err != nil {
+			writeSyncError(w, http.StatusBadRequest, "请求体 JSON 格式错误", domain.ErrInvalidBody)
+			return
+		}
 	}
 
 	acct, err := p.loadCodexAccountFull(r.Context(), id)
@@ -520,7 +527,7 @@ func (p *Plugin) handleLeaseCodexCredential(w http.ResponseWriter, r *http.Reque
 		writeSyncError(w, http.StatusConflict, "该 Codex 账号需要重新授权，请先在 AI-Tool 后台重新登录", "requires_reauth")
 		return
 	}
-	// 注：刻意不拦截 IsEnabled=false —— 用户常在 AI-Tool 代理侧禁用部分账号，专门留给桌面端 AntigravityManager 独占使用。
+	// 注：刻意不拦截 IsEnabled=false —— 用户常在 AI-Tool 代理侧禁用部分账号，专门留给桌面端 AIToolManager 独占使用。
 
 	refreshed := false
 	needRefresh := req.ForceRefresh ||
@@ -859,6 +866,8 @@ func (p *Plugin) handleIngestCodexUsageLogs(w http.ResponseWriter, r *http.Reque
 		status := strings.ToLower(strings.TrimSpace(e.Status))
 		switch status {
 		case "success", "fail", "canceled":
+		case "error":
+			status = "fail"
 		default:
 			status = "success"
 		}
@@ -964,32 +973,35 @@ func (p *Plugin) handleIngestCodexUsageLogs(w http.ResponseWriter, r *http.Reque
 	}, ""))
 }
 
-// ---- Google (Antigravity) 同步端点（面向后续谷歌凭据统一走 AI-Tool 预留即用） ----
+// ---- Google (Antigravity) 同步端点（独立设备指纹 + 防双端撞车独占租约 + 本机用量回传） ----
 
 type syncGoogleAccountDTO struct {
-	ID                 string            `json:"id"`
-	DisplayName        string            `json:"displayName"`
-	Email              *string           `json:"email"`
-	AccountKind        string            `json:"accountKind"`
-	ProjectID          *string           `json:"projectId"`
-	SubscriptionTier   *string           `json:"subscriptionTier"`
-	CreditAmount       *int              `json:"creditAmount"`
-	LinkedSiteID       string            `json:"linkedSiteId"`
-	IsEnabled          bool              `json:"isEnabled"`
-	RequiresReauth     bool              `json:"requiresReauth"`
-	DisabledByUpstream bool              `json:"disabledByUpstream"`
-	IsQuotaCooling     bool              `json:"isQuotaCooling"`
-	QuotaCoolingUntil  *string           `json:"quotaCoolingUntil"`
-	Windows            []syncQuotaWindow `json:"windows"`
-	LastQuotaCheckedAt *string           `json:"lastQuotaCheckedAt"`
-	TokenExpiresAt     *string           `json:"tokenExpiresAt"`
-	CreatedAt          string            `json:"createdAt"`
+	ID                       string            `json:"id"`
+	DisplayName              string            `json:"displayName"`
+	Email                    *string           `json:"email"`
+	AccountKind              string            `json:"accountKind"`
+	ProjectID                *string           `json:"projectId"`
+	SubscriptionTier         *string           `json:"subscriptionTier"`
+	CreditAmount             *int              `json:"creditAmount"`
+	LinkedSiteID             string            `json:"linkedSiteId"`
+	IsEnabled                bool              `json:"isEnabled"`
+	ManuallyDisabled         bool              `json:"manuallyDisabled"`
+	RequiresReauth           bool              `json:"requiresReauth"`
+	DisabledByUpstream       bool              `json:"disabledByUpstream"`
+	IsQuotaCooling           bool              `json:"isQuotaCooling"`
+	QuotaCoolingUntil        *string           `json:"quotaCoolingUntil"`
+	HasDeviceProfile         bool              `json:"hasDeviceProfile"`
+	DeviceProfileFingerprint string            `json:"deviceProfileFingerprint"`
+	Windows                  []syncQuotaWindow `json:"windows"`
+	LastQuotaCheckedAt       *string           `json:"lastQuotaCheckedAt"`
+	TokenExpiresAt           *string           `json:"tokenExpiresAt"`
+	CreatedAt                string            `json:"createdAt"`
 }
 
 func (p *Plugin) handleListGoogleAccounts(w http.ResponseWriter, r *http.Request) {
 	rows, err := p.d.Reader.QueryContext(r.Context(), `SELECT Id, DisplayName, Email, AccountKind, ProjectId, SubscriptionTier,
-		CreditAmount, LinkedSiteId, IsEnabled, RequiresReauth, DisabledByUpstream, IsQuotaCooling, QuotaCoolingUntil,
-		LastQuotaRawJson, LastQuotaCheckedAt, TokenExpiresAt, CreatedAt
+		CreditAmount, LinkedSiteId, IsEnabled, ManuallyDisabled, RequiresReauth, DisabledByUpstream, IsQuotaCooling, QuotaCoolingUntil,
+		LastQuotaRawJson, LastQuotaCheckedAt, DeviceProfileJson, TokenExpiresAt, CreatedAt
 		FROM GoogleAccounts ORDER BY CreatedAt DESC`)
 	if err != nil {
 		writeSyncError(w, http.StatusInternalServerError, "查询 Google 账号列表失败", domain.ErrInternal)
@@ -999,12 +1011,12 @@ func (p *Plugin) handleListGoogleAccounts(w http.ResponseWriter, r *http.Request
 	items := make([]syncGoogleAccountDTO, 0)
 	for rows.Next() {
 		var dto syncGoogleAccountDTO
-		var email, projID, tier, coolingUntil, quotaRaw, quotaChecked, tokenExp, created sql.NullString
+		var email, projID, tier, coolingUntil, quotaRaw, quotaChecked, dpJSON, tokenExp, created sql.NullString
 		var credit sql.NullInt64
-		var enabledInt, reauthInt, upstreamInt, coolingInt int
+		var enabledInt, manualInt, reauthInt, upstreamInt, coolingInt int
 		if err := rows.Scan(&dto.ID, &dto.DisplayName, &email, &dto.AccountKind, &projID, &tier,
-			&credit, &dto.LinkedSiteID, &enabledInt, &reauthInt, &upstreamInt, &coolingInt, &coolingUntil,
-			&quotaRaw, &quotaChecked, &tokenExp, &created); err != nil {
+			&credit, &dto.LinkedSiteID, &enabledInt, &manualInt, &reauthInt, &upstreamInt, &coolingInt, &coolingUntil,
+			&quotaRaw, &quotaChecked, &dpJSON, &tokenExp, &created); err != nil {
 			writeSyncError(w, http.StatusInternalServerError, "解析 Google 账号失败", domain.ErrInternal)
 			return
 		}
@@ -1016,12 +1028,17 @@ func (p *Plugin) handleListGoogleAccounts(w http.ResponseWriter, r *http.Request
 			dto.CreditAmount = &v
 		}
 		dto.IsEnabled = enabledInt != 0
+		dto.ManuallyDisabled = manualInt != 0
 		dto.RequiresReauth = reauthInt != 0
 		dto.DisabledByUpstream = upstreamInt != 0
 		dto.IsQuotaCooling = coolingInt != 0
 		dto.QuotaCoolingUntil = formatNullTime(coolingUntil)
 		dto.LastQuotaCheckedAt = formatNullTime(quotaChecked)
 		dto.TokenExpiresAt = formatNullTime(tokenExp)
+		if dp := google.ParseDeviceProfileJSON(nullStr(dpJSON)); dp != nil {
+			dto.HasDeviceProfile = true
+			dto.DeviceProfileFingerprint = dp.ShortFingerprint()
+		}
 		if t := parseStoredTime(created); t != nil {
 			dto.CreatedAt = domain.FormatDbTimeJSON(*t)
 		}
@@ -1059,6 +1076,68 @@ func (p *Plugin) handleListGoogleAccounts(w http.ResponseWriter, r *http.Request
 	}, ""))
 }
 
+func (p *Plugin) handleRefreshGoogleQuota(w http.ResponseWriter, r *http.Request) {
+	if p.d.GooglePlugin == nil {
+		writeSyncError(w, http.StatusServiceUnavailable, "Google 插件未启用", "provider_unavailable")
+		return
+	}
+	id, ok := mvcbind.ParseGuid(chi.URLParam(r, "id"))
+	if !ok {
+		writeSyncError(w, http.StatusBadRequest, "无效的账号 ID", domain.ErrInvalidBody)
+		return
+	}
+	acct, err := p.loadGoogleAccountFull(r.Context(), id)
+	if err != nil {
+		writeSyncError(w, http.StatusInternalServerError, "读取 Google 账号失败", domain.ErrInternal)
+		return
+	}
+	if acct == nil {
+		writeSyncError(w, http.StatusNotFound, "Google 账号不存在", domain.ErrNotFound)
+		return
+	}
+	info, err := p.d.GooglePlugin.Quota().Query(r.Context(), acct, true)
+	if err != nil {
+		writeSyncError(w, http.StatusInternalServerError, "刷新 Google 额度失败: "+err.Error(), domain.ErrInternal)
+		return
+	}
+	if info == nil || !info.Success {
+		msg := "刷新 Google 额度失败"
+		if info != nil && info.Error != nil && strings.TrimSpace(*info.Error) != "" {
+			msg = *info.Error
+		}
+		writeSyncError(w, http.StatusBadGateway, msg, "quota_refresh_failed")
+		return
+	}
+	wins := make([]syncQuotaWindow, 0, len(info.Windows))
+	for _, win := range info.Windows {
+		u := win.UsedPercent
+		var resetStr *string
+		if win.ResetAtUtc != nil {
+			s := domain.FormatDbTimeJSON(*win.ResetAtUtc)
+			resetStr = &s
+		}
+		wins = append(wins, syncQuotaWindow{
+			ID:                 win.ID,
+			Label:              win.Label,
+			UsedPercent:        &u,
+			ResetLabel:         win.ResetLabel,
+			ResetAtUTC:         resetStr,
+			LimitWindowSeconds: win.LimitWindowSeconds,
+		})
+	}
+	writeSyncJSON(w, http.StatusOK, domain.OK[any](map[string]any{
+		"accountId": id,
+		"planType":  info.PlanType,
+		"windows":   wins,
+		"checkedAt": domain.FormatDbTimeJSON(info.CheckedAt),
+	}, ""))
+}
+
+type leaseGoogleRequest struct {
+	ForceRefresh     bool `json:"forceRefresh"`
+	ExclusiveDesktop bool `json:"exclusiveDesktop"`
+}
+
 func (p *Plugin) handleLeaseGoogleCredential(w http.ResponseWriter, r *http.Request) {
 	c := clientFromContext(r.Context())
 	remoteIP := crypto.ExtractClientIP(r)
@@ -1067,9 +1146,12 @@ func (p *Plugin) handleLeaseGoogleCredential(w http.ResponseWriter, r *http.Requ
 		writeSyncError(w, http.StatusBadRequest, "无效的账号 ID", domain.ErrInvalidBody)
 		return
 	}
-	var req leaseCodexRequest
+	var req leaseGoogleRequest
 	if raw := bodyFromContext(r.Context()); len(bytesTrimSpace(raw)) > 0 {
-		_ = json.Unmarshal(raw, &req)
+		if err := json.Unmarshal(raw, &req); err != nil {
+			writeSyncError(w, http.StatusBadRequest, "请求体 JSON 格式错误", domain.ErrInvalidBody)
+			return
+		}
 	}
 	acct, err := p.loadGoogleAccountFull(r.Context(), id)
 	if err != nil {
@@ -1090,7 +1172,7 @@ func (p *Plugin) handleLeaseGoogleCredential(w http.ResponseWriter, r *http.Requ
 		writeSyncError(w, http.StatusConflict, "该 Google 账号需要重新授权", "requires_reauth")
 		return
 	}
-	// 注：允许 IsEnabled=false（仅在 AI-Tool 代理侧手动停用、预留给桌面端 AntigravityManager 使用的账号）正常租约下发。
+	// 注：允许 IsEnabled=false（仅在 AI-Tool 代理侧手动停用、预留给桌面端 AIToolManager 独占使用的账号）正常租约下发。
 
 	refreshed := false
 	needRefresh := req.ForceRefresh ||
@@ -1111,6 +1193,16 @@ func (p *Plugin) handleLeaseGoogleCredential(w http.ResponseWriter, r *http.Requ
 		}
 	}
 
+	if acct.DisabledByUpstream {
+		p.store.AppendAudit(r.Context(), &c.ID, c.Name, "lease_credential", "google", &acct.Id, remoteIP, false, "account disabled by upstream")
+		writeSyncError(w, http.StatusConflict, "该 Google 账号已被上游封禁或停用，拒绝下发凭据", "disabled_by_upstream")
+		return
+	}
+	if acct.RequiresReauth {
+		p.store.AppendAudit(r.Context(), &c.ID, c.Name, "lease_credential", "google", &acct.Id, remoteIP, false, "account requires reauth")
+		writeSyncError(w, http.StatusConflict, "该 Google 账号需要重新授权", "requires_reauth")
+		return
+	}
 	if acct.AccessToken == nil || strings.TrimSpace(*acct.AccessToken) == "" {
 		p.store.AppendAudit(r.Context(), &c.ID, c.Name, "lease_credential", "google", &acct.Id, remoteIP, false, "empty access token")
 		writeSyncError(w, http.StatusConflict, "该 Google 账号缺少有效的 access_token", "missing_access_token")
@@ -1120,6 +1212,28 @@ func (p *Plugin) handleLeaseGoogleCredential(w http.ResponseWriter, r *http.Requ
 		p.store.AppendAudit(r.Context(), &c.ID, c.Name, "lease_credential", "google", &acct.Id, remoteIP, false, "access token expired")
 		writeSyncError(w, http.StatusConflict, "该 Google 账号的 access_token 已过期且未能刷新", "token_expired")
 		return
+	}
+
+	// 确保每个 Google 账号绑定一套全局唯一、长期固定的 4 元组设备指纹（一账号一指纹，防止多号关联封号）。
+	deviceProfile, generatedNewProfile, dpErr := google.EnsureAccountDeviceProfile(r.Context(), p.d.Writer, p.d.Reader, acct.Id)
+	if dpErr != nil {
+		p.store.AppendAudit(r.Context(), &c.ID, c.Name, "lease_credential", "google", &acct.Id, remoteIP, false, "ensure device profile failed: "+dpErr.Error())
+		writeSyncError(w, http.StatusInternalServerError, "准备账号专属设备指纹失败", domain.ErrInternal)
+		return
+	}
+
+	// 安全防封号核心：开启桌面独占租约时，在账号锁与写事务内复核并原子停用 AI-Tool 代理池调度（防止并发重新启用导致双 IP/双客户端撞车）。
+	proxyEnabled := acct.IsEnabled
+	proxyDisabledByLease := false
+	if req.ExclusiveDesktop {
+		disabled, derr := p.disableGoogleProxyForDesktopExclusivity(r.Context(), acct.Id, acct.LinkedSiteId)
+		if derr != nil {
+			p.store.AppendAudit(r.Context(), &c.ID, c.Name, "lease_credential", "google", &acct.Id, remoteIP, false, "disable proxy failed: "+derr.Error())
+			writeSyncError(w, http.StatusInternalServerError, "停用代理池独占保护失败", domain.ErrInternal)
+			return
+		}
+		proxyEnabled = false
+		proxyDisabledByLease = disabled
 	}
 
 	var expStr, lastRefStr *string
@@ -1132,22 +1246,348 @@ func (p *Plugin) handleLeaseGoogleCredential(w http.ResponseWriter, r *http.Requ
 		lastRefStr = &s
 	}
 	p.store.AppendAudit(r.Context(), &c.ID, c.Name, "lease_credential", "google", &acct.Id, remoteIP, true,
-		fmt.Sprintf("email=%s refreshed=%v", derefStr(acct.Email), refreshed))
+		fmt.Sprintf("email=%s refreshed=%v exclusive=%v proxyDisabled=%v fp=%s(new=%v)",
+			derefStr(acct.Email), refreshed, req.ExclusiveDesktop, proxyDisabledByLease, deviceProfile.ShortFingerprint(), generatedNewProfile))
 
 	writeSyncJSON(w, http.StatusOK, domain.OK[any](map[string]any{
-		"id":               acct.Id,
-		"displayName":      acct.DisplayName,
-		"email":            acct.Email,
-		"accountKind":      acct.AccountKind,
-		"projectId":        acct.ProjectId,
-		"subscriptionTier": acct.SubscriptionTier,
-		"linkedSiteId":     acct.LinkedSiteId,
-		"accessToken":      derefStr(acct.AccessToken),
-		"refreshToken":     derefStr(acct.RefreshToken),
-		"tokenExpiresAt":   expStr,
-		"lastRefreshAt":    lastRefStr,
-		"refreshed":        refreshed,
+		"id":                   acct.Id,
+		"displayName":          acct.DisplayName,
+		"email":                acct.Email,
+		"accountKind":          acct.AccountKind,
+		"projectId":            acct.ProjectId,
+		"subscriptionTier":     acct.SubscriptionTier,
+		"linkedSiteId":         acct.LinkedSiteId,
+		"accessToken":          derefStr(acct.AccessToken),
+		"refreshToken":         derefStr(acct.RefreshToken),
+		"tokenExpiresAt":       expStr,
+		"lastRefreshAt":        lastRefStr,
+		"refreshed":            refreshed,
+		"deviceProfile":        deviceProfile,
+		"proxyEnabled":         proxyEnabled,
+		"proxyDisabledByLease": proxyDisabledByLease,
 	}, ""))
+}
+
+type bindGoogleDeviceProfileRequest struct {
+	DeviceProfile google.DeviceProfile `json:"deviceProfile"`
+	Force         bool                 `json:"force"`
+}
+
+// handleBindGoogleDeviceProfile 将桌面端已有老号的原始设备指纹安全固化到 AI-Tool，避免老号迁入后变更指纹触发风控。
+func (p *Plugin) handleBindGoogleDeviceProfile(w http.ResponseWriter, r *http.Request) {
+	c := clientFromContext(r.Context())
+	remoteIP := crypto.ExtractClientIP(r)
+	id, ok := mvcbind.ParseGuid(chi.URLParam(r, "id"))
+	if !ok {
+		writeSyncError(w, http.StatusBadRequest, "无效的账号 ID", domain.ErrInvalidBody)
+		return
+	}
+	var req bindGoogleDeviceProfileRequest
+	if err := json.Unmarshal(bodyFromContext(r.Context()), &req); err != nil {
+		writeSyncError(w, http.StatusBadRequest, "请求体 JSON 格式错误", domain.ErrInvalidBody)
+		return
+	}
+	acct, err := p.loadGoogleAccountFull(r.Context(), id)
+	if err != nil {
+		writeSyncError(w, http.StatusInternalServerError, "读取 Google 账号失败", domain.ErrInternal)
+		return
+	}
+	if acct == nil {
+		writeSyncError(w, http.StatusNotFound, "Google 账号不存在", domain.ErrNotFound)
+		return
+	}
+	updated, bound, berr := google.BindAccountDeviceProfile(r.Context(), p.d.Writer, p.d.Reader, acct.Id, req.DeviceProfile, req.Force)
+	if berr != nil {
+		switch {
+		case errors.Is(berr, google.ErrDeviceProfileAlreadyBound):
+			p.store.AppendAudit(r.Context(), &c.ID, c.Name, "bind_device_profile", "google", &acct.Id, remoteIP, false, "already bound fp="+bound.ShortFingerprint())
+			writeSyncError(w, http.StatusConflict, "该账号已绑定固定设备指纹（若确认替换请显式开启强制覆盖）", "profile_already_bound")
+		case errors.Is(berr, google.ErrDeviceProfileConflict):
+			p.store.AppendAudit(r.Context(), &c.ID, c.Name, "bind_device_profile", "google", &acct.Id, remoteIP, false, "fingerprint conflict with another account")
+			writeSyncError(w, http.StatusConflict, "该设备指纹已被其他 Google 账号占用，禁止多号共享同一设备指纹", "profile_conflict")
+		case errors.Is(berr, google.ErrInvalidDeviceProfile):
+			p.store.AppendAudit(r.Context(), &c.ID, c.Name, "bind_device_profile", "google", &acct.Id, remoteIP, false, berr.Error())
+			writeSyncError(w, http.StatusBadRequest, berr.Error(), domain.ErrInvalidBody)
+		case errors.Is(berr, sql.ErrNoRows):
+			writeSyncError(w, http.StatusNotFound, "Google 账号不存在", domain.ErrNotFound)
+		default:
+			p.store.AppendAudit(r.Context(), &c.ID, c.Name, "bind_device_profile", "google", &acct.Id, remoteIP, false, "internal bind error")
+			writeSyncError(w, http.StatusInternalServerError, "绑定设备指纹失败", domain.ErrInternal)
+		}
+		return
+	}
+	p.store.AppendAudit(r.Context(), &c.ID, c.Name, "bind_device_profile", "google", &acct.Id, remoteIP, true,
+		fmt.Sprintf("updated=%v force=%v fp=%s", updated, req.Force, bound.ShortFingerprint()))
+	writeSyncJSON(w, http.StatusOK, domain.OK[any](map[string]any{
+		"updated":                  updated,
+		"deviceProfile":            bound,
+		"deviceProfileFingerprint": bound.ShortFingerprint(),
+	}, "设备指纹已绑定"))
+}
+
+// handleIngestGoogleUsageLogs 批量幂等回传本机 Antigravity 直连调用日志，复用 AI-Tool 原有 Google 托管站点统计与看板。
+func (p *Plugin) handleIngestGoogleUsageLogs(w http.ResponseWriter, r *http.Request) {
+	c := clientFromContext(r.Context())
+	remoteIP := crypto.ExtractClientIP(r)
+
+	var req ingestUsageLogsRequest
+	if err := json.Unmarshal(bodyFromContext(r.Context()), &req); err != nil {
+		writeSyncError(w, http.StatusBadRequest, "请求体 JSON 格式错误", domain.ErrInvalidBody)
+		return
+	}
+	if len(req.Entries) == 0 {
+		writeSyncJSON(w, http.StatusOK, domain.OK[any](map[string]any{
+			"inserted": 0, "duplicates": 0, "skipped": 0,
+		}, ""))
+		return
+	}
+	if len(req.Entries) > maxUsageBatchSize {
+		writeSyncError(w, http.StatusBadRequest, fmt.Sprintf("单批最多允许 %d 条日志", maxUsageBatchSize), domain.ErrInvalidBody)
+		return
+	}
+
+	acctToSite, validSites, enabledSites, err := p.loadGoogleSiteLookup(r.Context())
+	if err != nil {
+		writeSyncError(w, http.StatusInternalServerError, "加载 Google 站点映射失败", domain.ErrInternal)
+		return
+	}
+
+	tx, err := p.d.Writer.BeginTx(r.Context(), nil)
+	if err != nil {
+		writeSyncError(w, http.StatusInternalServerError, "开启入库事务失败", domain.ErrInternal)
+		return
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
+
+	inserted := 0
+	duplicates := 0
+	skipped := 0
+	seenSiteTimes := map[string]time.Time{}
+
+	stmt, err := tx.PrepareContext(r.Context(), `INSERT OR IGNORE INTO ProxyUsageLogs
+		(Id, SessionDigest, ParentSessionDigest, RequestId, AccessKeyId, ProtocolType, ForwardingMode,
+		 RequestModel, AttemptedModel, TargetSiteId, Status, Source, RetryCount, RateLimitRetries,
+		 AttemptIndex, IsFinalResult, FallbackTriggered, ErrorMessage, HttpStatusCode, ErrorCategory,
+		 InputTokens, CachedTokens, OutputTokens, TotalTokens, IsStreaming, IsStreamInterrupted,
+		 FirstTokenLatencyMs, StreamDurationMs, TotalDurationMs, ReasoningEffort, RequestedAt)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+	if err != nil {
+		writeSyncError(w, http.StatusInternalServerError, "准备日志写入语句失败", domain.ErrInternal)
+		return
+	}
+	defer stmt.Close()
+
+	now := p.now()
+	for _, e := range req.Entries {
+		eventKey := strings.TrimSpace(e.EventKey)
+		if eventKey == "" || len(eventKey) > maxUsageEventKeyLen {
+			skipped++
+			continue
+		}
+		targetSiteID := ""
+		if aid, ok := mvcbind.ParseGuid(e.AccountID); ok {
+			targetSiteID = acctToSite[strings.ToLower(aid)]
+		}
+		if targetSiteID == "" {
+			if sid, ok := mvcbind.ParseGuid(e.LinkedSiteID); ok && validSites[strings.ToLower(sid)] {
+				targetSiteID = strings.ToLower(sid)
+			}
+		}
+		if targetSiteID == "" {
+			skipped++
+			continue
+		}
+
+		reqAt := now
+		if strings.TrimSpace(e.RequestedAt) != "" {
+			parsed, perr := mvcbind.ParseDateTimeOffset(e.RequestedAt)
+			if perr != nil {
+				skipped++
+				continue
+			}
+			if parsed.After(now.Add(maxUsageFutureSkew)) || parsed.Before(now.Add(-maxUsagePastRetention)) {
+				skipped++
+				continue
+			}
+			reqAt = parsed
+		}
+
+		status := strings.ToLower(strings.TrimSpace(e.Status))
+		switch status {
+		case "success", "fail", "canceled":
+		case "error":
+			status = "fail"
+		default:
+			status = "success"
+		}
+
+		inTok := clampInt(e.InputTokens, 0, maxUsageTokenValue)
+		cachedTok := clampInt(e.CachedTokens, 0, maxUsageTokenValue)
+		outTok := clampInt(e.OutputTokens, 0, maxUsageTokenValue)
+		totalTok := inTok + cachedTok + outTok
+		if totalTok == 0 && e.TotalTokens > 0 {
+			totalTok = clampInt(e.TotalTokens, 0, maxUsageTokenValue)
+		}
+
+		model := strings.TrimSpace(e.Model)
+		if model == "" {
+			model = "antigravity"
+		}
+		if len(model) > 190 {
+			model = model[:190]
+		}
+		errMsg := strings.TrimSpace(e.ErrorMessage)
+		if len(errMsg) > 1900 {
+			errMsg = errMsg[:1900]
+		}
+		effort := strings.TrimSpace(e.ReasoningEffort)
+		if len(effort) > 48 {
+			effort = effort[:48]
+		}
+
+		rowID := deterministicUUID("google-local-row:" + targetSiteID + ":" + eventKey)
+		reqID := deterministicUUID("google-local-req:" + targetSiteID + ":" + eventKey)
+		var sessionDigest any
+		if sid := strings.TrimSpace(e.SessionID); sid != "" {
+			if len(sid) > maxUsageSessionIDLen {
+				sid = sid[:maxUsageSessionIDLen]
+			}
+			h := sha256.Sum256([]byte(sid))
+			sessionDigest = hex.EncodeToString(h[:])
+		}
+		var httpCode any
+		if e.HttpStatusCode != nil && *e.HttpStatusCode >= 100 && *e.HttpStatusCode <= 599 {
+			httpCode = *e.HttpStatusCode
+		}
+		var errCat any
+		if status != "success" {
+			errCat = "local_antigravity"
+		}
+
+		totalDur := clampInt(e.TotalDurationMs, 0, maxUsageDurationMs)
+		ttft := clampInt(e.FirstTokenLatencyMs, 0, totalDur)
+		if totalDur == 0 {
+			ttft = clampInt(e.FirstTokenLatencyMs, 0, maxUsageDurationMs)
+		}
+		streamDur := 0
+		if totalDur > ttft {
+			streamDur = totalDur - ttft
+		}
+
+		res, ierr := stmt.ExecContext(r.Context(),
+			rowID, sessionDigest, nil, reqID, codexLocalAccessKeyID, "Gemini", "local-direct",
+			model, model, targetSiteID, status, domain.SourceProxy, 0, 0,
+			1, 1, 0, errMsg, httpCode, errCat,
+			inTok, cachedTok, outTok, totalTok, boolToInt(e.IsStreaming), 0,
+			ttft, streamDur, totalDur, effort, domain.FormatDbTime(reqAt),
+		)
+		if ierr != nil {
+			writeSyncError(w, http.StatusInternalServerError, "写入 Google 用量日志失败", domain.ErrInternal)
+			return
+		}
+		affected, _ := res.RowsAffected()
+		if affected > 0 {
+			inserted++
+			if prev, exists := seenSiteTimes[targetSiteID]; !exists || reqAt.After(prev) {
+				seenSiteTimes[targetSiteID] = reqAt
+			}
+		} else {
+			duplicates++
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		writeSyncError(w, http.StatusInternalServerError, "提交 Google 用量日志事务失败", domain.ErrInternal)
+		return
+	}
+	committed = true
+
+	if p.d.SiteUsageHook != nil {
+		// 仅对仍在 AI-Tool 代理池启用的 Google 站点通知巡检器失效缓存；
+		// 桌面独占（IsEnabled=0）账号绝不借此唤醒服务端 IP 额度轮询，杜绝双 IP 撞车风控。
+		for siteID, at := range seenSiteTimes {
+			if enabledSites[siteID] {
+				p.d.SiteUsageHook(siteID, at)
+			}
+		}
+	}
+	if inserted > 0 && p.d.AnalyticsInvalidator != nil {
+		p.d.AnalyticsInvalidator()
+	}
+
+	p.store.AppendAudit(r.Context(), &c.ID, c.Name, "ingest_usage_logs", "google", nil, remoteIP, true,
+		fmt.Sprintf("inserted=%d duplicates=%d skipped=%d", inserted, duplicates, skipped))
+
+	writeSyncJSON(w, http.StatusOK, domain.OK[any](map[string]any{
+		"inserted":   inserted,
+		"duplicates": duplicates,
+		"skipped":    skipped,
+	}, ""))
+}
+
+// disableGoogleProxyForDesktopExclusivity 在账号锁内原子停用 AI-Tool 代理池调度，确保本机桌面端独占该账号防双开封号。
+func (p *Plugin) disableGoogleProxyForDesktopExclusivity(ctx context.Context, accountID, linkedSiteID string) (bool, error) {
+	release, err := google.LockCredentials(ctx, accountID)
+	if err != nil {
+		return false, err
+	}
+	defer release()
+
+	tx, err := p.d.Writer.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
+
+	var enabledInt, manualInt int
+	if err := tx.QueryRowContext(ctx, `SELECT IsEnabled, ManuallyDisabled FROM GoogleAccounts WHERE Id=? COLLATE NOCASE`, accountID).Scan(&enabledInt, &manualInt); err != nil {
+		return false, err
+	}
+	wasProxyEnabled := enabledInt != 0
+	needTxWrite := false
+	if enabledInt != 0 || manualInt == 0 {
+		if _, err := tx.ExecContext(ctx, `UPDATE GoogleAccounts SET IsEnabled=0, ManuallyDisabled=1 WHERE Id=? COLLATE NOCASE`, accountID); err != nil {
+			return false, err
+		}
+		needTxWrite = true
+	}
+	if strings.TrimSpace(linkedSiteID) != "" {
+		res, err := tx.ExecContext(ctx, `UPDATE Sites SET IsEnabled=0 WHERE Id=? COLLATE NOCASE AND IsEnabled<>0`, linkedSiteID)
+		if err != nil {
+			return false, err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			wasProxyEnabled = true
+			needTxWrite = true
+		}
+	}
+	// 清除任何挂起的配额恢复复查排程，防止后台巡检自动回启该桌面独占账号
+	if res, err := tx.ExecContext(ctx, `DELETE FROM QuotaRecheckSchedules WHERE ProviderKey='google' AND AccountId=? COLLATE NOCASE`, accountID); err == nil {
+		if n, _ := res.RowsAffected(); n > 0 {
+			needTxWrite = true
+		}
+	}
+	if !needTxWrite {
+		return false, nil
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	committed = true
+	if p.d.Cache != nil {
+		p.d.Cache.Invalidate()
+	}
+	return wasProxyEnabled, nil
 }
 
 // ---- 数据库与辅助方法 ----
@@ -1221,9 +1661,42 @@ func (p *Plugin) loadGoogleAccountFull(ctx context.Context, id string) (*domain.
 }
 
 func (p *Plugin) loadCodexSiteLookup(ctx context.Context) (acctToSite map[string]string, validSites map[string]bool, err error) {
+	return p.loadAccountSiteLookup(ctx, `SELECT Id, LinkedSiteId FROM CodexAccounts`)
+}
+
+func (p *Plugin) loadGoogleSiteLookup(ctx context.Context) (acctToSite map[string]string, validSites map[string]bool, enabledSites map[string]bool, err error) {
 	acctToSite = map[string]string{}
 	validSites = map[string]bool{}
-	rows, err := p.d.Reader.QueryContext(ctx, `SELECT Id, LinkedSiteId FROM CodexAccounts`)
+	enabledSites = map[string]bool{}
+	rows, err := p.d.Reader.QueryContext(ctx, `SELECT Id, LinkedSiteId, IsEnabled FROM GoogleAccounts`)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, sid string
+		var enabledInt int
+		if err := rows.Scan(&id, &sid, &enabledInt); err != nil {
+			return nil, nil, nil, err
+		}
+		if nid, ok := mvcbind.ParseGuid(id); ok {
+			if nsid, sok := mvcbind.ParseGuid(sid); sok {
+				lowerSite := strings.ToLower(nsid)
+				acctToSite[strings.ToLower(nid)] = lowerSite
+				validSites[lowerSite] = true
+				if enabledInt != 0 {
+					enabledSites[lowerSite] = true
+				}
+			}
+		}
+	}
+	return acctToSite, validSites, enabledSites, rows.Err()
+}
+
+func (p *Plugin) loadAccountSiteLookup(ctx context.Context, query string) (acctToSite map[string]string, validSites map[string]bool, err error) {
+	acctToSite = map[string]string{}
+	validSites = map[string]bool{}
+	rows, err := p.d.Reader.QueryContext(ctx, query)
 	if err != nil {
 		return nil, nil, err
 	}

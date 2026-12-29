@@ -338,11 +338,11 @@ describe('OAuth account table creation time', () => {
     const base = { email: null, accountId: null, planType: null, isEnabled: true, isQuotaCooling: false,
       quotaCoolingUntil: null, lastQuotaCheckedAt: null, tokenExpiresAt: null, createdAt: null }
     vi.mocked(api.listOAuthAccounts).mockResolvedValue([
-      { ...base, id: 'c2', displayName: 'Team002' },
-      { ...base, id: 'c1', displayName: 'Go-免费' }
+      { ...base, id: 'c2', displayName: 'CodexTeamB' },
+      { ...base, id: 'c1', displayName: 'CodexFreeA' }
     ])
     vi.mocked(api.listGoogleAccounts).mockResolvedValue([
-      { ...base, id: 'g1', displayName: 'GeminiPro1', accountKind: 'antigravity', projectId: null, subscriptionTier: null, creditAmount: null, selectedModels: [], disabledByUpstream: false }
+      { ...base, id: 'g1', displayName: 'AntigravityDemo', accountKind: 'antigravity', projectId: null, subscriptionTier: null, creditAmount: null, selectedModels: [], disabledByUpstream: false }
     ])
     vi.mocked(api.listKimiAccounts).mockResolvedValue([
       { ...base, id: 'k1', displayName: 'Kimi 账号', userId: null, deviceId: null, linkedSiteId: '' }

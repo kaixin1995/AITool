@@ -1,9 +1,9 @@
-// Package clientsync 实现面向可信桌面客户端（如 AntigravityManager）的安全凭据下发与本地调用日志回传插件。
+// Package clientsync 实现面向可信桌面客户端（如 AIToolManager）的安全凭据下发与本地调用日志回传插件。
 //
 // 安全基线（公网 HTTPS 场景纵深防御）：
 //  1. 专用同步密钥（Bearer 仅作定位哈希，实际请求必须通过 HMAC-SHA256 签名校验）；
 //  2. 时间戳窗（±300s）+ Nonce 一次性防重放 + SHA256(Body) 完整性绑定，杜绝篡改与重放；
-//  3. 细粒度最小权限 Scope（codex:read / codex:lease / codex:report / codex:usage / google:read / google:lease）；
+//  3. 细粒度最小权限 Scope（codex:read / codex:lease / codex:report / codex:usage / google:read / google:lease / google:report / google:usage）；
 //  4. 可选客户端 CIDR/IP 白名单 + 独立 IP 防爆破限流（5 次失败锁定 15 分钟）；
 //  5. 密钥创建/轮换仅展示一次明文，库内 KeyHash 为 SHA256，SigningSecret 经 Vault 确定性 SIV 加密落库；
 //  6. 全量高危审计（ClientSyncAuditLogs）记录每一次凭据下发、轮换回推、日志入库与鉴权失败。
@@ -84,12 +84,14 @@ const (
 
 // 细粒度权限 Scope 常量。
 const (
-	ScopeCodexRead   = "codex:read"
-	ScopeCodexLease  = "codex:lease"
-	ScopeCodexReport = "codex:report"
-	ScopeCodexUsage  = "codex:usage"
-	ScopeGoogleRead  = "google:read"
-	ScopeGoogleLease = "google:lease"
+	ScopeCodexRead    = "codex:read"
+	ScopeCodexLease   = "codex:lease"
+	ScopeCodexReport  = "codex:report"
+	ScopeCodexUsage   = "codex:usage"
+	ScopeGoogleRead   = "google:read"
+	ScopeGoogleLease  = "google:lease"
+	ScopeGoogleReport = "google:report"
+	ScopeGoogleUsage  = "google:usage"
 )
 
 // AllScopes 全部合法 Scope 定义（有序，供管理端 UI 展示与校验）。
@@ -100,9 +102,11 @@ var AllScopes = []string{
 	ScopeCodexUsage,
 	ScopeGoogleRead,
 	ScopeGoogleLease,
+	ScopeGoogleReport,
+	ScopeGoogleUsage,
 }
 
-// DefaultScopes 默认推荐授予 AntigravityManager 的最小权限集（Codex 全套 + Google 只读/租约）。
+// DefaultScopes 默认推荐授予 AIToolManager 的最小权限集（Codex + Google 全套）。
 var DefaultScopes = []string{
 	ScopeCodexRead,
 	ScopeCodexLease,
@@ -110,6 +114,8 @@ var DefaultScopes = []string{
 	ScopeCodexUsage,
 	ScopeGoogleRead,
 	ScopeGoogleLease,
+	ScopeGoogleReport,
+	ScopeGoogleUsage,
 }
 
 var validScopeSet = func() map[string]struct{} {

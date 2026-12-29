@@ -95,10 +95,10 @@ afterEach(() => {
 describe('OAuthView Antigravity card & traffic modal integration', () => {
   const googleAccount: api.GoogleAccountSummary = {
     id: 'ag-1',
-    displayName: 'GeminiPro3',
-    email: 'cowell@gmail.com',
+    displayName: 'AntigravityDemo',
+    email: 'antigravity@example.com',
     accountKind: 'Antigravity',
-    projectId: 'turnkey-healer-pfcwp',
+    projectId: 'demo-project-12345',
     subscriptionTier: 'pro',
     creditAmount: null,
     isEnabled: true,
@@ -121,7 +121,7 @@ describe('OAuthView Antigravity card & traffic modal integration', () => {
 
     vi.mocked(api.listGoogleAccounts).mockResolvedValue([googleAccount])
     vi.mocked(sitesApi.listSites).mockImplementation(async (includeManaged = false) => includeManaged ? [{
-      id: 'site-ag-1', name: 'GeminiPro3', baseUrl: 'https://cloudcode-pa.googleapis.com', endpointPathMode: 'standard-root',
+      id: 'site-ag-1', name: 'AntigravityDemo', baseUrl: 'https://cloudcode-pa.googleapis.com', endpointPathMode: 'standard-root',
       apiKeyMasked: 'ya29', keyCount: 1, supportsOpenAi: false, supportsAnthropic: false, supportsResponses: false,
       protocolType: 'Gemini', isEnabled: true, createdAt: '2026-11-20T00:00:00Z'
     }] : [])
@@ -167,7 +167,7 @@ describe('OAuthView Antigravity card & traffic modal integration', () => {
   it('resets model breakdown loading spinner when analytics succeeds and retries once on pending status', async () => {
     vi.mocked(api.listGoogleAccounts).mockResolvedValue([googleAccount])
     vi.mocked(sitesApi.listSites).mockImplementation(async (includeManaged = false) => includeManaged ? [{
-      id: 'site-ag-1', name: 'GeminiPro3', baseUrl: 'https://cloudcode-pa.googleapis.com', endpointPathMode: 'standard-root',
+      id: 'site-ag-1', name: 'AntigravityDemo', baseUrl: 'https://cloudcode-pa.googleapis.com', endpointPathMode: 'standard-root',
       apiKeyMasked: 'ya29', keyCount: 1, supportsOpenAi: false, supportsAnthropic: false, supportsResponses: false,
       protocolType: 'Gemini', isEnabled: true, createdAt: '2026-11-20T00:00:00Z'
     }] : [])
@@ -199,7 +199,7 @@ describe('OAuthView Antigravity card & traffic modal integration', () => {
   it('falls back to usage logs cleanly without flagging partial warning when all logs fit on page 1', async () => {
     vi.mocked(api.listGoogleAccounts).mockResolvedValue([googleAccount])
     vi.mocked(sitesApi.listSites).mockImplementation(async (includeManaged = false) => includeManaged ? [{
-      id: 'site-ag-1', name: 'GeminiPro3', baseUrl: 'https://cloudcode-pa.googleapis.com', endpointPathMode: 'standard-root',
+      id: 'site-ag-1', name: 'AntigravityDemo', baseUrl: 'https://cloudcode-pa.googleapis.com', endpointPathMode: 'standard-root',
       apiKeyMasked: 'ya29', keyCount: 1, supportsOpenAi: false, supportsAnthropic: false, supportsResponses: false,
       protocolType: 'Gemini', isEnabled: true, createdAt: '2026-11-20T00:00:00Z'
     }] : [])

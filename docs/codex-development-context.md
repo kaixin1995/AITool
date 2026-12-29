@@ -11,7 +11,7 @@
 ```
 分支名：feature/codex-oauth-accounts
 提交数：22 commits
-远程同步：✅ 已推送（Gitea + GitHub）
+远程同步：✅ 已推送（GitHub）
 状态：所有任务已完成，可合并到 main
 ```
 
@@ -229,7 +229,7 @@ public class CodexAccount : EntityBase
 
 ### Q1: 如何运行项目？
 ```bash
-cd C:/Users/kaikai.hao/Desktop/AI-Tool
+cd <repo-root>
 dotnet run --project src/AITool.Web
 ```
 
@@ -280,7 +280,7 @@ git log --oneline -10
 
 1. **读取本文档**
    ```
-   阅读 C:\Users\kaikai.hao\Desktop\AI-Tool\docs\session-context.md
+   阅读 docs/session-context.md
    ```
 
 2. **检查分支状态**
@@ -316,7 +316,6 @@ c2f380b - 修复 newapi 流式 usage 中 output_tokens=0 和 cached_tokens 丢�
 ## 联系信息
 
 - **仓库**：
-  - Gitea: http://192.168.3.150:3000/kaixin1995/AI-Tool.git
   - GitHub: https://github.com/kaixin1995/AITool.git
 - **用户**：kaixin1995
 - **开发环境**：Windows 10, Git Bash, .NET 8.0

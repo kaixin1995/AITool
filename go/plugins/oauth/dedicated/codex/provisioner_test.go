@@ -296,7 +296,7 @@ func TestProvisionSameWorkspaceReloginUpdatesInPlace(t *testing.T) {
 
 func TestProvisionReauthorizePreservesHistory(t *testing.T) {
 	f := newProvFixture(t)
-	original := mustProvision(f, provInput(sp("workspace"), sp("member@example.com"), sp("team"), "old", sp("Team002")))
+	original := mustProvision(f, provInput(sp("workspace"), sp("member@example.com"), sp("team"), "old", sp("TeamDemo")))
 	if err := f.p.UpsertRemoteModels(ctx(), original.LinkedSiteId, []RemoteModel{{"model-a", "model-a"}}); err != nil {
 		t.Fatal(err)
 	}
@@ -314,7 +314,7 @@ func TestProvisionReauthorizePreservesHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if updated.Id != original.Id || updated.LinkedSiteId != original.LinkedSiteId || updated.DisplayName != "Team002" || updated.RequiresReauth {
+	if updated.Id != original.Id || updated.LinkedSiteId != original.LinkedSiteId || updated.DisplayName != "TeamDemo" || updated.RequiresReauth {
 		t.Fatalf("reauthorize: %+v", updated)
 	}
 	if f.count("CodexQuotaPeriods", "AccountId = ? AND RequestCount = 123", original.Id) != 1 {
@@ -348,7 +348,7 @@ func TestProvisionReauthorizeRejectsWrongIdentity(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := newProvFixture(t)
-			original := mustProvision(f, provInput(sp("workspace"), sp("member@example.com"), sp("team"), "old", sp("Team002")))
+			original := mustProvision(f, provInput(sp("workspace"), sp("member@example.com"), sp("team"), "old", sp("TeamDemo")))
 			newIn := provInput(c.workspace, c.mail, sp("team"), "new")
 			_, err := f.p.Reauthorize(ctx(), original.Id, &newIn)
 			if err == nil || err.Error() != "登录的账号或工作空间与原账号不一致，或缺少可验证的身份信息；请使用原账号及原工作空间重新授权。" {

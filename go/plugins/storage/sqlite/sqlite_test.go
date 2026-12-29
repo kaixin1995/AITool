@@ -2,6 +2,7 @@ package sqlite
 
 import (
 	"context"
+	"database/sql"
 	"os"
 	"path/filepath"
 	"testing"
@@ -297,5 +298,48 @@ func TestLegacyNullColumnsBackfill(t *testing.T) {
 	// 二次初始化幂等
 	if err := b.InitializeDatabase(ctx); err != nil {
 		t.Fatalf("second InitializeDatabase failed: %v", err)
+	}
+}
+
+func TestInitializeDatabase_AddsGoogleDeviceProfileColumnOnLegacyDB(t *testing.T) {
+	b, err := Open(filepath.Join(t.TempDir(), "legacy-google.db"), nil)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer b.Close()
+
+	ctx := context.Background()
+	// 模拟老库 GoogleAccounts（尚无 DeviceProfileJson 列）
+	if _, err := b.writer.ExecContext(ctx, `CREATE TABLE "GoogleAccounts"(
+		"Id" uniqueidentifier NOT NULL PRIMARY KEY,
+		"DisplayName" varchar(200) NOT NULL,
+		"AccountKind" varchar(50) NOT NULL,
+		"LinkedSiteId" uniqueidentifier NOT NULL,
+		"IsEnabled" bit NOT NULL,
+		"RequiresReauth" bit NOT NULL,
+		"DisabledByFeatureToggle" bit NOT NULL,
+		"ManuallyDisabled" bit NOT NULL,
+		"DisabledByUpstream" bit NOT NULL,
+		"IsQuotaCooling" bit NOT NULL,
+		"CreatedAt" datetime NOT NULL)`); err != nil {
+		t.Fatalf("seed legacy GoogleAccounts: %v", err)
+	}
+	if _, err := b.writer.ExecContext(ctx, `INSERT INTO "GoogleAccounts"
+		("Id","DisplayName","AccountKind","LinkedSiteId","IsEnabled","RequiresReauth","DisabledByFeatureToggle","ManuallyDisabled","DisabledByUpstream","IsQuotaCooling","CreatedAt")
+		VALUES ('55555555-5555-5555-5555-555555555555','LegacyG','Antigravity','66666666-6666-6666-6666-666666666666',1,0,0,0,0,0,'2026-01-01 00:00:00')`); err != nil {
+		t.Fatalf("insert legacy GoogleAccount: %v", err)
+	}
+
+	if err := b.InitializeDatabase(ctx); err != nil {
+		t.Fatalf("InitializeDatabase on legacy GoogleAccounts failed: %v", err)
+	}
+
+	var dp sql.NullString
+	var name string
+	if err := b.reader.QueryRowContext(ctx, `SELECT DisplayName, DeviceProfileJson FROM GoogleAccounts WHERE Id='55555555-5555-5555-5555-555555555555'`).Scan(&name, &dp); err != nil {
+		t.Fatalf("query migrated GoogleAccounts.DeviceProfileJson failed: %v", err)
+	}
+	if name != "LegacyG" || dp.Valid {
+		t.Fatalf("expected preserved row LegacyG with NULL DeviceProfileJson, got name=%q dp=%+v", name, dp)
 	}
 }

@@ -44,7 +44,7 @@
 ```text
 AI-Tool/
 ├── AiTool.slnx                          # 解决方案入口（9 个工程）
-├── build.ps1 / publish.ps1              # 前端+后端一键构建 / 发布脚本（默认发布至 D:\Tool\AiTool）
+├── build.ps1 / publish.ps1              # 前端+后端一键构建 / 发布脚本（支持自定义目标发布目录）
 ├── sql-migrations/                      # 开发者工具执行的一次性 SQL 迁移脚本（6 个）
 ├── docs/                                # 架构与子系统文档（阅读前注意先核对源码）
 ├── reference-projects/                  # [gitignored] 本地参考仓（CLIProxyAPI / magpie / magpie-plugins）
@@ -382,14 +382,14 @@ UseExceptionHandler
 
 ### 11.1 常用验证命令（改完代码后直接复制跑）
 
-| 场景 | 命令（默认工作目录 `d:\Code\AI-Tool`） | 说明 |
+| 场景 | 命令（默认工作目录为仓库根目录） | 说明 |
 |---|---|---|
 | **后端单元测试** | `dotnet test tests/AITool.ApplicationTests/AITool.ApplicationTests.csproj` | 覆盖协议解析、解析器、WorkBuddy 适配、熔断、并发/计价/日志服务 |
 | **后端集成测试（全量或过滤）** | `dotnet test tests/AITool.IntegrationTests/AITool.IntegrationTests.csproj --filter "FullyQualifiedName~<关键字>"` | 使用 `WebApplicationFactory<Program>` + 临时 SQLite + Stub Handler；全量跑较耗时，局部改动建议先过滤对应类/命名空间再按需跑全量 |
 | **前端类型检查与构建** | `Set-Location frontend; npm run build` | 运行 `vue-tsc --noEmit && vite build`，产物直接更新到 `src/AITool.Web/wwwroot` |
 | **前端单元测试** | `Set-Location frontend; npm run test` | 运行 `vitest run`（覆盖 API 适配层、纯状态模块及关键视图行为测试） |
 | **全量一键构建** | `.\build.ps1` | 前端 build + 后端 Debug build |
-| **发布到运行目录** | `.\publish.ps1 [-TargetDir "D:\Tool\AiTool"]` | 自动构建前后端 → Release publish → 停旧进程 → 备份/恢复配置保留 `*.db` → 重启后台程序 |
+| **发布到运行目录** | `.\publish.ps1 [-TargetDir "<部署目录>"]` | 自动构建前后端 → Release publish → 停旧进程 → 备份/恢复配置保留 `*.db` → 重启后台程序 |
 | **协议覆盖检查** | `dotnet run --project tools/ProtocolSyncCheck --skip-pull` | 检查相对参考项目的协议路由/字段差异（需存在 `reference-projects/`） |
 | **版本增量检查** | 修改发版前递增 `src/AITool.Web/AITool.Web.csproj` 的 `<Version>` / `<AssemblyVersion>` / `<FileVersion>` | 避免浏览器左下角版本检查与旧实例混淆 |
 

@@ -1,5 +1,6 @@
 const fs = require('fs');
-const f = 'D:/Code/AI-Tool/go/internal/decimal/golden_test.go';
+const path = require('path');
+const f = path.join(__dirname, 'golden_test.go');
 let s = fs.readFileSync(f, 'utf8');
 const rep = (a, b) => { if (!s.includes(a)) throw new Error('missing: ' + a.slice(0, 60)); s = s.replace(a, b); };
 rep(`	case "dec_binop":

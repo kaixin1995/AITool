@@ -73,8 +73,10 @@ func (t *TokenRefresher) RefreshDueAccounts(ctx context.Context) (RenewalOutcome
 		return outcome, nil
 	}
 	now := t.now()
+	// 跳过手动停用（含桌面端 AIToolManager 独占账号）与上游已封禁账号，避免服务端 IP 在后台静默刷新与本机撞车。
 	rows, err := t.Reader.QueryContext(ctx, `SELECT `+renewalColumns+` FROM GoogleAccounts
-		WHERE RequiresReauth=0 AND RefreshToken IS NOT NULL AND RefreshToken<>''
+		WHERE RequiresReauth=0 AND ManuallyDisabled=0 AND DisabledByUpstream=0
+		  AND RefreshToken IS NOT NULL AND RefreshToken<>''
 		  AND (TokenExpiresAt IS NULL OR TokenExpiresAt<=?)
 		ORDER BY TokenExpiresAt`, domain.FormatDbTime(now.Add(renewalRefreshLead)))
 	if err != nil {
@@ -183,7 +185,7 @@ func (t *TokenRefresher) refreshOne(ctx context.Context, account *renewalRow) bo
 		if err != nil {
 			return false, err
 		}
-		if current == nil || current.RequiresReauth || deref(current.AccessToken) != deref(account.accessToken) {
+		if current == nil || current.RequiresReauth || current.ManuallyDisabled || current.DisabledByUpstream || deref(current.AccessToken) != deref(account.accessToken) {
 			return false, nil
 		}
 		if isBlankPtr(current.RefreshToken) {

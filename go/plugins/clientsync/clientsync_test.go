@@ -611,3 +611,254 @@ func TestSecurityHardening_DoS_NonceFailClosed_ReportValidation_GoogleLease_Usag
 		t.Fatalf("expected clamped tokens (%d, 0), got (%d, %d)", maxUsageTokenValue, clampedIn, clampedOut)
 	}
 }
+
+func TestGoogleSync_DeviceProfileIsolation_ExclusiveDesktop_AndUsageIngest(t *testing.T) {
+	f := newTestFixture(t)
+	rec, token, err := f.plugin.store.CreateClient(context.Background(), "DesktopAGY", DefaultScopes, nil, nil)
+	if err != nil {
+		t.Fatalf("create client: %v", err)
+	}
+
+	g1 := "77777777-7777-7777-7777-777777777701"
+	s1 := "88888888-8888-8888-8888-888888888801"
+	g2 := "77777777-7777-7777-7777-777777777702"
+	s2 := "88888888-8888-8888-8888-888888888802"
+	// 同时写入关联隐藏站点，以验证 exclusiveDesktop 原子停用 Sites.IsEnabled
+	now := domain.FormatDbTime(f.now)
+	for _, pair := range [][2]string{{s1, "g1@example.com"}, {s2, "g2@example.com"}} {
+		_, err := f.db.Writer().Exec(`INSERT INTO Sites (Id, Name, BaseUrl, EndpointPathMode, ApiKey, ProtocolType,
+			SupportsOpenAi, SupportsAnthropic, SupportsResponses, IsEnabled, ClientEmulation, CreatedAt, ManagedSource)
+			VALUES (?, ?, 'https://daily-cloudcode-pa.googleapis.com', 'standard-root', 'k', 'Gemini', 0, 0, 0, 1, 'Antigravity', ?, 'Google')`,
+			pair[0], pair[1], now)
+		if err != nil {
+			t.Fatalf("seed site %s: %v", pair[0], err)
+		}
+	}
+	f.seedGoogleAccount(g1, s1, "g1@example.com", "gat-1", "grt-1", f.now.Add(time.Hour), 1, 0, 0)
+	f.seedGoogleAccount(g2, s2, "g2@example.com", "gat-2", "grt-2", f.now.Add(time.Hour), 1, 0, 0)
+
+	// 1. 两个账号首次租约各自获得独立且稳定的 4 元组设备指纹，且 g1 开启 exclusiveDesktop 后自动停用 AI-Tool 代理池调度
+	leaseExclusive := []byte(`{"exclusiveDesktop":true}`)
+	w1 := httptest.NewRecorder()
+	f.sync.ServeHTTP(w1, f.signedReq(http.MethodPost, "/google/accounts/"+g1+"/lease", leaseExclusive, token, rec.ID, "127.0.0.1", "nonce-g-000001", f.now))
+	if w1.Code != http.StatusOK {
+		t.Fatalf("lease g1 failed: %d %s", w1.Code, w1.Body.String())
+	}
+	var env1 struct {
+		Data struct {
+			DeviceProfile struct {
+				MachineID    string `json:"machineId"`
+				MacMachineID string `json:"macMachineId"`
+				DevDeviceID  string `json:"devDeviceId"`
+				SqmID        string `json:"sqmId"`
+			} `json:"deviceProfile"`
+			ProxyEnabled         bool `json:"proxyEnabled"`
+			ProxyDisabledByLease bool `json:"proxyDisabledByLease"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w1.Body.Bytes(), &env1); err != nil {
+		t.Fatalf("decode g1 lease: %v", err)
+	}
+	if env1.Data.DeviceProfile.MachineID == "" || len(env1.Data.DeviceProfile.MacMachineID) != 64 {
+		t.Fatalf("expected valid 4-tuple deviceProfile, got %+v", env1.Data.DeviceProfile)
+	}
+	if env1.Data.ProxyEnabled || !env1.Data.ProxyDisabledByLease {
+		t.Fatalf("expected exclusiveDesktop to disable proxy atomically, got proxyEnabled=%v proxyDisabledByLease=%v",
+			env1.Data.ProxyEnabled, env1.Data.ProxyDisabledByLease)
+	}
+	// 核验数据库 GoogleAccounts 与隐藏 Sites 均已停用
+	var acctEnabled, siteEnabled int
+	_ = f.db.Reader().QueryRow(`SELECT IsEnabled FROM GoogleAccounts WHERE Id=?`, g1).Scan(&acctEnabled)
+	_ = f.db.Reader().QueryRow(`SELECT IsEnabled FROM Sites WHERE Id=?`, s1).Scan(&siteEnabled)
+	if acctEnabled != 0 || siteEnabled != 0 {
+		t.Fatalf("expected GoogleAccounts.IsEnabled=0 and Sites.IsEnabled=0, got %d / %d", acctEnabled, siteEnabled)
+	}
+
+	// 再次租约 g1 必须返回完全一致的固定指纹（从一而终，绝不漂移）
+	w1b := httptest.NewRecorder()
+	f.sync.ServeHTTP(w1b, f.signedReq(http.MethodPost, "/google/accounts/"+g1+"/lease", leaseExclusive, token, rec.ID, "127.0.0.1", "nonce-g-000002", f.now))
+	var env1b struct {
+		Data struct {
+			DeviceProfile struct {
+				MachineID   string `json:"machineId"`
+				DevDeviceID string `json:"devDeviceId"`
+			} `json:"deviceProfile"`
+			ProxyDisabledByLease bool `json:"proxyDisabledByLease"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(w1b.Body.Bytes(), &env1b)
+	if env1b.Data.DeviceProfile.MachineID != env1.Data.DeviceProfile.MachineID || env1b.Data.DeviceProfile.DevDeviceID != env1.Data.DeviceProfile.DevDeviceID {
+		t.Fatalf("device profile drifted across leases!")
+	}
+	if env1b.Data.ProxyDisabledByLease {
+		t.Fatalf("already-disabled account should report proxyDisabledByLease=false")
+	}
+
+	// 2. 老号 g2 首次主动绑定本地已有原始指纹 -> 成功，且与 g1 完全隔离
+	legacyFP := map[string]any{
+		"deviceProfile": map[string]any{
+			"machineId":    "11112222-3333-4444-5555-666677778888",
+			"macMachineId": strings.Repeat("ab", 32),
+			"devDeviceId":  "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+			"sqmId":        "{ABCDEF12-3456-7890-ABCD-EF1234567890}",
+		},
+		"force": false,
+	}
+	bindBody, _ := json.Marshal(legacyFP)
+	wb := httptest.NewRecorder()
+	f.sync.ServeHTTP(wb, f.signedReq(http.MethodPost, "/google/accounts/"+g2+"/bind-device-profile", bindBody, token, rec.ID, "127.0.0.1", "nonce-g-000003", f.now))
+	if wb.Code != http.StatusOK || !strings.Contains(wb.Body.String(), `"updated":true`) {
+		t.Fatalf("expected bind legacy fingerprint 200 updated=true, got %d %s", wb.Code, wb.Body.String())
+	}
+
+	// 尝试在未 force 的情况下用不同指纹覆盖 g2 -> 必须 409 profile_already_bound 保护老号指纹
+	overrideFP, _ := json.Marshal(map[string]any{
+		"deviceProfile": map[string]any{
+			"machineId":    "99999999-3333-4444-5555-666677778888",
+			"macMachineId": strings.Repeat("cd", 32),
+			"devDeviceId":  "99999999-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+			"sqmId":        "{99999999-3456-7890-ABCD-EF1234567890}",
+		},
+		"force": false,
+	})
+	wbConflict := httptest.NewRecorder()
+	f.sync.ServeHTTP(wbConflict, f.signedReq(http.MethodPost, "/google/accounts/"+g2+"/bind-device-profile", overrideFP, token, rec.ID, "127.0.0.1", "nonce-g-000004", f.now))
+	if wbConflict.Code != http.StatusConflict || !strings.Contains(wbConflict.Body.String(), "profile_already_bound") {
+		t.Fatalf("expected 409 profile_already_bound when overwriting bound fingerprint without force, got %d %s", wbConflict.Code, wbConflict.Body.String())
+	}
+
+	// 租约 g2 必须返回刚绑定的原指纹，且与 g1 完全不同
+	w2 := httptest.NewRecorder()
+	f.sync.ServeHTTP(w2, f.signedReq(http.MethodPost, "/google/accounts/"+g2+"/lease", []byte(`{"exclusiveDesktop":false}`), token, rec.ID, "127.0.0.1", "nonce-g-000005", f.now))
+	if w2.Code != http.StatusOK || !strings.Contains(w2.Body.String(), "11112222-3333-4444-5555-666677778888") {
+		t.Fatalf("expected g2 lease to return bound legacy fingerprint, got %d %s", w2.Code, w2.Body.String())
+	}
+	if env1.Data.DeviceProfile.MachineID == "11112222-3333-4444-5555-666677778888" {
+		t.Fatalf("g1 and g2 must have distinct device profiles")
+	}
+
+	// 列表应返回 hasDeviceProfile=true 与短指纹摘要
+	wl := httptest.NewRecorder()
+	f.sync.ServeHTTP(wl, f.signedReq(http.MethodGet, "/google/accounts", nil, token, rec.ID, "127.0.0.1", "nonce-g-000006", f.now))
+	if wl.Code != http.StatusOK || !strings.Contains(wl.Body.String(), `"hasDeviceProfile":true`) || !strings.Contains(wl.Body.String(), `"deviceProfileFingerprint":"11112222"`) {
+		t.Fatalf("expected list to expose hasDeviceProfile & short fingerprint, got %d %s", wl.Code, wl.Body.String())
+	}
+
+	// 3. Google 用量日志批量幂等入库（复用 ProtocolType=Gemini / Source=proxy / TargetSiteId=LinkedSiteId）
+	gUsage, _ := json.Marshal(map[string]any{
+		"entries": []map[string]any{
+			{
+				"eventKey": "agy-req-001", "accountId": g1, "sessionId": "conv-1",
+				"model": "gemini-4-hydrogen", "status": "success",
+				"inputTokens": 1200, "cachedTokens": 3400, "outputTokens": 250,
+				"firstTokenLatencyMs": 420, "totalDurationMs": 2500,
+				"requestedAt": f.now.Format(time.RFC3339),
+			},
+			{
+				"eventKey": "agy-req-002", "accountId": g1, "sessionId": "conv-1",
+				"model": "claude-sonnet-5-5", "status": "error", "errorMessage": "rate limited",
+				"requestedAt": f.now.Format(time.RFC3339),
+			},
+		},
+	})
+	wu1 := httptest.NewRecorder()
+	f.sync.ServeHTTP(wu1, f.signedReq(http.MethodPost, "/google/usage-logs", gUsage, token, rec.ID, "127.0.0.1", "nonce-g-000007", f.now))
+	if wu1.Code != http.StatusOK || !strings.Contains(wu1.Body.String(), `"inserted":2`) {
+		t.Fatalf("expected google usage inserted=2, got %d %s", wu1.Code, wu1.Body.String())
+	}
+	// 重复上报完全幂等
+	wu2 := httptest.NewRecorder()
+	f.sync.ServeHTTP(wu2, f.signedReq(http.MethodPost, "/google/usage-logs", gUsage, token, rec.ID, "127.0.0.1", "nonce-g-000008", f.now))
+	if wu2.Code != http.StatusOK || !strings.Contains(wu2.Body.String(), `"inserted":0`) || !strings.Contains(wu2.Body.String(), `"duplicates":2`) {
+		t.Fatalf("expected google usage idempotent duplicates=2, got %d %s", wu2.Code, wu2.Body.String())
+	}
+	var protoType, mode, src string
+	if err := f.db.Reader().QueryRow(`SELECT ProtocolType, ForwardingMode, Source FROM ProxyUsageLogs WHERE TargetSiteId=? LIMIT 1`, s1).Scan(&protoType, &mode, &src); err != nil {
+		t.Fatalf("query google usage row: %v", err)
+	}
+	if protoType != "Gemini" || mode != "local-direct" || src != domain.SourceProxy {
+		t.Fatalf("unexpected google usage columns: proto=%s mode=%s src=%s", protoType, mode, src)
+	}
+
+	// 4. 跨账号设备指纹碰撞硬拒：试图将 g1 正在使用的 machineId 绑定到 g2（即使 force=true）必须 409 profile_conflict
+	collideBody, _ := json.Marshal(map[string]any{
+		"deviceProfile": map[string]any{
+			"machineId":    env1.Data.DeviceProfile.MachineID,
+			"macMachineId": strings.Repeat("ef", 32),
+			"devDeviceId":  "12345678-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+			"sqmId":        "{12345678-3456-7890-ABCD-EF1234567890}",
+		},
+		"force": true,
+	})
+	wCollide := httptest.NewRecorder()
+	f.sync.ServeHTTP(wCollide, f.signedReq(http.MethodPost, "/google/accounts/"+g2+"/bind-device-profile", collideBody, token, rec.ID, "127.0.0.1", "nonce-g-000009", f.now))
+	if wCollide.Code != http.StatusConflict || !strings.Contains(wCollide.Body.String(), "profile_conflict") {
+		t.Fatalf("expected 409 profile_conflict on cross-account fingerprint collision even with force=true, got %d %s", wCollide.Code, wCollide.Body.String())
+	}
+
+	// 5. 畸形 JSON 租约请求体必须返回 400（避免 exclusiveDesktop 被静默吞掉导致双端撞车）
+	wBadLease := httptest.NewRecorder()
+	f.sync.ServeHTTP(wBadLease, f.signedReq(http.MethodPost, "/google/accounts/"+g1+"/lease", []byte(`{"exclusiveDesktop":"yes"}`), token, rec.ID, "127.0.0.1", "nonce-g-000010", f.now))
+	if wBadLease.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on malformed google lease body, got %d %s", wBadLease.Code, wBadLease.Body.String())
+	}
+
+	// 6. Codex 租约畸形 JSON 同样必须 400，且 Codex 日志 status="error" 应归一为 "fail"
+	cID := "77777777-7777-7777-7777-777777777799"
+	cSite := "88888888-8888-8888-8888-888888888899"
+	f.seedCodexAccount(cID, cSite, "c@example.com", "ws-c", "cat", "crt", "cid")
+	wBadCodexLease := httptest.NewRecorder()
+	f.sync.ServeHTTP(wBadCodexLease, f.signedReq(http.MethodPost, "/codex/accounts/"+cID+"/lease", []byte(`{not-json`), token, rec.ID, "127.0.0.1", "nonce-g-000011", f.now))
+	if wBadCodexLease.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on malformed codex lease body, got %d %s", wBadCodexLease.Code, wBadCodexLease.Body.String())
+	}
+	cUsageErr, _ := json.Marshal(map[string]any{
+		"entries": []map[string]any{{
+			"eventKey": "cdx-err-001", "accountId": cID, "model": "gpt-5.4",
+			"status": "error", "errorMessage": "timeout", "requestedAt": f.now.Format(time.RFC3339),
+		}},
+	})
+	wCodexErr := httptest.NewRecorder()
+	f.sync.ServeHTTP(wCodexErr, f.signedReq(http.MethodPost, "/codex/usage-logs", cUsageErr, token, rec.ID, "127.0.0.1", "nonce-g-000012", f.now))
+	if wCodexErr.Code != http.StatusOK || !strings.Contains(wCodexErr.Body.String(), `"inserted":1`) {
+		t.Fatalf("expected codex error usage inserted=1, got %d %s", wCodexErr.Code, wCodexErr.Body.String())
+	}
+	var codexStatus string
+	if err := f.db.Reader().QueryRow(`SELECT Status FROM ProxyUsageLogs WHERE TargetSiteId=? LIMIT 1`, cSite).Scan(&codexStatus); err != nil {
+		t.Fatalf("query codex error usage: %v", err)
+	}
+	if codexStatus != "fail" {
+		t.Fatalf("expected codex status 'error' normalized to 'fail', got %q", codexStatus)
+	}
+
+	// 7. 桌面独占账号（IsEnabled=0）回传 Google 用量日志时，绝不触发 SiteUsageHook 唤醒服务端 IP 额度巡检，但仍刷新看板
+	if _, woke := f.sites[s1]; woke {
+		t.Fatalf("desktop-exclusive disabled google account s1 must NOT trigger SiteUsageHook")
+	}
+	if f.invCnt < 1 {
+		t.Fatalf("expected AnalyticsInvalidator to fire on google usage ingest")
+	}
+
+	// 8. 曾因配额阈值临时自动停用（IsEnabled=0, ManuallyDisabled=0）且存在复查排程的 Google 账号，
+	// 经 exclusiveDesktop=true 租约后必须锁定 ManuallyDisabled=1 且清除 QuotaRecheckSchedules，防后台自动回启撞车
+	g3 := "77777777-7777-7777-7777-777777777703"
+	s3 := "88888888-8888-8888-8888-888888888803"
+	_, _ = f.db.Writer().Exec(`INSERT INTO Sites (Id, Name, BaseUrl, EndpointPathMode, ApiKey, ProtocolType,
+		SupportsOpenAi, SupportsAnthropic, SupportsResponses, IsEnabled, ClientEmulation, CreatedAt, ManagedSource)
+		VALUES (?, 'g3@example.com', 'https://daily-cloudcode-pa.googleapis.com', 'standard-root', 'k', 'Gemini', 0, 0, 0, 0, 'Antigravity', ?, 'Google')`, s3, now)
+	f.seedGoogleAccount(g3, s3, "g3@example.com", "gat-3", "grt-3", f.now.Add(time.Hour), 0, 0, 0)
+	_, _ = f.db.Writer().Exec(`INSERT INTO QuotaRecheckSchedules (ProviderKey, AccountId, Generation, NextCheckAtUtcTicks, CreatedAtUtcTicks, UpdatedAtUtcTicks)
+		VALUES ('google', ?, 'gen-1', 1000, 1000, 1000)`, g3)
+
+	w3 := httptest.NewRecorder()
+	f.sync.ServeHTTP(w3, f.signedReq(http.MethodPost, "/google/accounts/"+g3+"/lease", leaseExclusive, token, rec.ID, "127.0.0.1", "nonce-g-000013", f.now))
+	if w3.Code != http.StatusOK || strings.Contains(w3.Body.String(), `"proxyDisabledByLease":true`) {
+		t.Fatalf("expected g3 lease 200 with proxyDisabledByLease=false, got %d %s", w3.Code, w3.Body.String())
+	}
+	var g3Manual, g3Sched int
+	_ = f.db.Reader().QueryRow(`SELECT ManuallyDisabled FROM GoogleAccounts WHERE Id=?`, g3).Scan(&g3Manual)
+	_ = f.db.Reader().QueryRow(`SELECT COUNT(*) FROM QuotaRecheckSchedules WHERE ProviderKey='google' AND AccountId=?`, g3).Scan(&g3Sched)
+	if g3Manual != 1 || g3Sched != 0 {
+		t.Fatalf("expected quota-disabled account locked ManuallyDisabled=1 & schedule cleared, got manual=%d sched=%d", g3Manual, g3Sched)
+	}
+}

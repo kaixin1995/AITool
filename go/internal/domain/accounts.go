@@ -83,6 +83,7 @@ type GoogleAccount struct {
 	QuotaCoolingUntil       *DbTime `db:"QuotaCoolingUntil"       json:"quotaCoolingUntil"`
 	LastQuotaRawJson        *string `db:"LastQuotaRawJson"        json:"lastQuotaRawJson"`
 	LastQuotaCheckedAt      *DbTime `db:"LastQuotaCheckedAt"      json:"lastQuotaCheckedAt"`
+	DeviceProfileJson       *string `db:"DeviceProfileJson"       json:"deviceProfileJson,omitempty"`
 	CreatedAt               DbTime  `db:"CreatedAt"               json:"createdAt"`
 }
 

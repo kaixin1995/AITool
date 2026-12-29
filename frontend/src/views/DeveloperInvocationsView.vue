@@ -220,6 +220,7 @@ function formatForwardingMode(value: string): string {
   const normalized = value?.trim().toLowerCase()
   if (normalized === 'direct') return '直接透传'
   if (normalized === 'bridge') return '兼容中转'
+  if (normalized === 'local-direct') return '本机直连'
   return value || '-'
 }
 

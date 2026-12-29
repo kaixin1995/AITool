@@ -106,6 +106,7 @@ var schemaDDL = []string{ // 顺序即依赖无关（SQLite 无外键约束，�
 "QuotaCoolingUntil" datetime NULL,
 "LastQuotaRawJson" varchar(20000) NULL,
 "LastQuotaCheckedAt" datetime NULL,
+"DeviceProfileJson" varchar(1000) NULL,
 "CreatedAt" datetime NOT NULL)`,
 	`CREATE TABLE IF NOT EXISTS "KimiAccounts"(
 "Id" uniqueidentifier NOT NULL PRIMARY KEY,

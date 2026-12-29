@@ -94,13 +94,13 @@ describe('oauthAntigravityDisplay', () => {
     const visibleSite: SiteListItem = {
       ...baseSite,
       id: 'visible-1',
-      name: 'GeminiPro3',
+      name: 'AntigravityDemo',
       protocolType: 'Gemini'
     }
     const managedUnique: SiteListItem = {
       ...baseSite,
       id: 'managed-1',
-      name: 'GeminiPro3',
+      name: 'AntigravityDemo',
       protocolType: 'Gemini'
     }
     const managedDupA: SiteListItem = {
@@ -125,7 +125,7 @@ describe('oauthAntigravityDisplay', () => {
 
     const mapping = resolveAntigravitySiteIds(
       [
-        { id: 'acc-1', displayName: 'GeminiPro3', email: 'a@example.test' },
+        { id: 'acc-1', displayName: 'AntigravityDemo', email: 'a@example.test' },
         { id: 'acc-2', displayName: 'SharedName', email: 'b@example.test' },
         { id: 'acc-3', displayName: 'Unknown', email: 'c@example.test' }
       ],

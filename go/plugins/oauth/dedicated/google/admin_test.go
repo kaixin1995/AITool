@@ -861,6 +861,14 @@ func TestGoogleNetworkBindingPropagation(t *testing.T) {
 	if out, err := p.TokenRefresher().RefreshDueAccounts(ctx); err != nil || out.Refreshed != 1 {
 		t.Fatalf("expected renewal to run on due account: %+v %v", out, err)
 	}
+	// 手动停用（含桌面端独占）的账号绝不应被后台续期从服务端 IP 静默刷新，防止双端撞车
+	if _, err := f.writer.ExecContext(ctx, `UPDATE GoogleAccounts SET IsEnabled=0, ManuallyDisabled=1 WHERE Id=?`, acct.Id); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(2 * time.Hour)
+	if out, err := p.TokenRefresher().RefreshDueAccounts(ctx); err != nil || out.Considered != 0 || out.Refreshed != 0 {
+		t.Fatalf("expected renewal to skip ManuallyDisabled desktop-exclusive account: %+v %v", out, err)
+	}
 	// Trigger fetchModels over HTTP router wired from Plugin
 	r := chi.NewRouter()
 	r.Route("/api/admin/google-accounts", p.Admin().Mount)

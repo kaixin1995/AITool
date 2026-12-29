@@ -78,14 +78,14 @@ describe('Developer Invocations → 协议诊断台 联动', () => {
       modelName: '1M',
       payload: '{"model":"1M","messages":[]}',
       preparedPayload: '{"contents":[]}',
-      targetSiteName: 'GeminiPro1',
+      targetSiteName: 'AntigravityDemo',
       attemptedModel: 'gemini-3.7-flash',
       statusCode: 400,
       errorMessage: 'Invalid argument'
     })
     const prefill = takeProtocolDiagnosticsPrefill()
     expect(prefill?.preparedPayload).toBe('{"contents":[]}')
-    expect(prefill?.targetSiteName).toBe('GeminiPro1')
+    expect(prefill?.targetSiteName).toBe('AntigravityDemo')
     expect(prefill?.statusCode).toBe(400)
     expect(prefill?.errorMessage).toBe('Invalid argument')
   })

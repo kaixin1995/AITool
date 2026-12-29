@@ -16,7 +16,7 @@
 ## 2. publish.ps1 — 一键发布
 
 ```powershell
-.\publish.ps1 [-TargetDir "D:\Tool\AiTool"]
+.\publish.ps1 [-TargetDir "<部署目录>"]
 ```
 
 五步流程：
