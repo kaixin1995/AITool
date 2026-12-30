@@ -269,6 +269,9 @@ func (vb *VisionBridge) describeImages(
 	if firstErr != nil {
 		return nil, cacheHits, firstErr
 	}
+	if ctx.Err() != nil {
+		return nil, cacheHits, ctx.Err()
+	}
 	return results, cacheHits, nil
 }
 
@@ -354,6 +357,10 @@ func collectImageSlots(root map[string]any, proto pluginsdk.ProtocolKind) []imag
 			}
 			if contentArr, ok := item["content"].([]any); ok {
 				collectFromResponsesContent(contentArr, &slots)
+			}
+			// 兼容 Responses function_call_output.output[] 中携带 input_image 截图
+			if outputArr, ok := item["output"].([]any); ok {
+				collectFromResponsesContent(outputArr, &slots)
 			}
 		}
 	}

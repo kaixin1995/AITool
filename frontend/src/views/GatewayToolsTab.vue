@@ -17,14 +17,14 @@ const original = ref<DeveloperGatewaySettings | null>(null)
 const routeOptions = ref<RouteOption[]>([])
 
 const visionBridgeEnabled = ref(false)
-const visionRoute = ref('')
+const visionRoute = ref<string | null>(null)
 const visionTargetRoutes = ref<string[]>([])
 const visionPrompt = ref('')
 
 // 下拉选项自动补齐已保存但当前不在路由列表中的值，避免界面丢失回显。
 const visionRouteSelectOptions = computed<SelectOption[]>(() => {
   const opts: SelectOption[] = routeOptions.value.map(o => ({ label: o.label, value: o.value }))
-  const cur = visionRoute.value.trim()
+  const cur = (visionRoute.value ?? '').trim()
   if (cur && !opts.some(o => String(o.value ?? '').toLowerCase() === cur.toLowerCase())) {
     opts.unshift({ label: cur, value: cur })
   }
@@ -33,11 +33,11 @@ const visionRouteSelectOptions = computed<SelectOption[]>(() => {
 
 // 目标纯文本路由选项自动排除已选中的识图模型路由，防止配置成自循环。
 const targetRouteSelectOptions = computed<SelectOption[]>(() => {
-  const vr = visionRoute.value.trim().toLowerCase()
+  const vr = (visionRoute.value ?? '').trim().toLowerCase()
   const opts: SelectOption[] = routeOptions.value
     .filter(o => !vr || o.value.toLowerCase() !== vr)
     .map(o => ({ label: o.label, value: o.value }))
-  for (const selected of visionTargetRoutes.value) {
+  for (const selected of visionTargetRoutes.value ?? []) {
     const trimmed = selected.trim()
     if (trimmed && trimmed.toLowerCase() !== vr && !opts.some(o => String(o.value ?? '').toLowerCase() === trimmed.toLowerCase())) {
       opts.push({ label: trimmed, value: trimmed })
@@ -54,7 +54,7 @@ async function load() {
     original.value = result.settings
     routeOptions.value = result.routeOptions
     visionBridgeEnabled.value = result.settings.visionBridgeEnabled
-    visionRoute.value = result.settings.visionRoute
+    visionRoute.value = result.settings.visionRoute || null
     visionTargetRoutes.value = [...result.settings.visionTargetRoutes]
     visionPrompt.value = result.settings.visionPrompt
   } catch (e) {
@@ -66,8 +66,8 @@ async function load() {
 
 async function save() {
   if (!original.value) return
-  const trimmedVisionRoute = visionRoute.value.trim()
-  const filteredTargets = visionTargetRoutes.value
+  const trimmedVisionRoute = (visionRoute.value ?? '').trim()
+  const filteredTargets = (visionTargetRoutes.value ?? [])
     .map(item => item.trim())
     .filter(item => item.length > 0 && item.toLowerCase() !== trimmedVisionRoute.toLowerCase())
 
@@ -83,10 +83,10 @@ async function save() {
       visionBridgeEnabled: visionBridgeEnabled.value,
       visionRoute: trimmedVisionRoute,
       visionTargetRoutes: filteredTargets,
-      visionPrompt: visionPrompt.value.trim()
+      visionPrompt: (visionPrompt.value ?? '').trim()
     })
     visionBridgeEnabled.value = Boolean(original.value.visionBridgeEnabled)
-    visionRoute.value = original.value.visionRoute ?? ''
+    visionRoute.value = original.value.visionRoute || null
     visionTargetRoutes.value = Array.isArray(original.value.visionTargetRoutes) ? [...original.value.visionTargetRoutes] : []
     visionPrompt.value = original.value.visionPrompt ?? ''
     message.success('自动识图配置已保存')

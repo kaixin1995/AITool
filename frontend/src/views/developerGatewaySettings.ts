@@ -19,6 +19,16 @@ export interface RouteOption {
   value: string
 }
 
+function normalizeGatewaySettings(raw: DeveloperGatewaySettings): DeveloperGatewaySettings {
+  return {
+    ...raw,
+    visionBridgeEnabled: Boolean(raw.visionBridgeEnabled),
+    visionRoute: raw.visionRoute ?? '',
+    visionTargetRoutes: Array.isArray(raw.visionTargetRoutes) ? raw.visionTargetRoutes : [],
+    visionPrompt: raw.visionPrompt ?? ''
+  }
+}
+
 export async function loadDeveloperGatewaySettings() {
   const [settings, status, entries, models] = await Promise.all([
     httpGet<DeveloperGatewaySettings>('/api/admin/gateway-enhancements', { skipErrorNotify: true }),
@@ -53,13 +63,7 @@ export async function loadDeveloperGatewaySettings() {
   routeOptions.sort((a, b) => a.value.localeCompare(b.value))
 
   return {
-    settings: {
-      ...settings,
-      visionBridgeEnabled: Boolean(settings.visionBridgeEnabled),
-      visionRoute: settings.visionRoute ?? '',
-      visionTargetRoutes: Array.isArray(settings.visionTargetRoutes) ? settings.visionTargetRoutes : [],
-      visionPrompt: settings.visionPrompt ?? ''
-    },
+    settings: normalizeGatewaySettings(settings),
     routeOptions
   }
 }
@@ -69,23 +73,25 @@ export async function saveDeveloperGatewayFields(
   original: DeveloperGatewaySettings,
   fields: Partial<DeveloperGatewaySettings>
 ): Promise<DeveloperGatewaySettings> {
-  const [latest, status] = await Promise.all([
+  const [latestRaw, status] = await Promise.all([
     httpGet<DeveloperGatewaySettings>('/api/admin/gateway-enhancements', { skipErrorNotify: true }),
     httpGet<{ configurationError: string | null }>('/api/admin/gateway-enhancements/status', { skipErrorNotify: true })
   ])
   if (status.configurationError) throw new Error(status.configurationError)
-  const changesSecret = 'searchApiKey' in fields && fields.searchApiKey !== original.searchApiKey
-  if (changesSecret && latest.revision !== original.revision) {
+  const latest = normalizeGatewaySettings(latestRaw)
+  const normalizedOriginal = normalizeGatewaySettings(original)
+  const changesSecret = 'searchApiKey' in fields && fields.searchApiKey !== normalizedOriginal.searchApiKey
+  if (changesSecret && latest.revision !== normalizedOriginal.revision) {
     throw new Error('配置已被其他页面修改，无法确认密钥是否变化。请重新加载后再修改密钥；当前输入已保留。')
   }
   for (const name of Object.keys(fields)) {
-    if (JSON.stringify(latest[name]) !== JSON.stringify(original[name])) {
+    if (JSON.stringify(latest[name]) !== JSON.stringify(normalizedOriginal[name])) {
       throw new Error('这部分配置已被其他页面修改。请重新加载后再保存；当前输入已保留。')
     }
   }
   const merged = { ...latest, ...fields }
   const result = await httpPost<{ configuration: DeveloperGatewaySettings }>('/api/admin/gateway-enhancements', merged, { skipErrorNotify: true })
-  return result.configuration
+  return normalizeGatewaySettings(result.configuration)
 }
 
 export function gatewayError(error: unknown): string {

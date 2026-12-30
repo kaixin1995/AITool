@@ -278,6 +278,10 @@ func (g *gzipResponseWriter) Flush() {
 	}
 }
 
+func (g *gzipResponseWriter) Unwrap() http.ResponseWriter {
+	return g.ResponseWriter
+}
+
 func (g *gzipResponseWriter) closeGzip() {
 	if g.gw != nil {
 		_ = g.gw.Close()
