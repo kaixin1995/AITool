@@ -188,6 +188,10 @@ func (p *pipeline) execute(ctx context.Context, w http.ResponseWriter, r *http.R
 				}
 				enteredHooks = append(enteredHooks, h)
 			}
+			// 允许前置生命周期钩子（如网关透明自动识图桥接）改写请求体并透传给后续路由与协议转换。
+			if len(hc.Envelope.RawBody) > 0 {
+				req.RawBody = hc.Envelope.RawBody
+			}
 			if wrapFn, ok := hc.Values["http_writer_wrap"].(func(http.ResponseWriter) (http.ResponseWriter, func())); ok && wrapFn != nil && w != nil && req.EmitWSFrame == nil {
 				wrappedW, stopWrap := wrapFn(w)
 				w = wrappedW

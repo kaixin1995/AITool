@@ -41,7 +41,7 @@ type GatewayMcpServer struct {
 	AllowedKeyIDs []string `json:"allowedKeyIds"`
 }
 
-// GatewayEnhancementOptions 网关增强完整配置快照（与 .NET 1:1 字段对齐）。
+// GatewayEnhancementOptions 网关增强完整配置快照（与 .NET 1:1 字段对齐，并扩展网关透明自动识图桥接）。
 type GatewayEnhancementOptions struct {
 	Revision                  string             `json:"revision"`
 	KeepAliveEnabled          bool               `json:"keepAliveEnabled"`
@@ -52,7 +52,10 @@ type GatewayEnhancementOptions struct {
 	Budgets                   []GatewayKeyBudget `json:"budgets"`
 	SearchEndpoint            string             `json:"searchEndpoint"`
 	SearchAPIKey              string             `json:"searchApiKey"`
+	VisionBridgeEnabled       bool               `json:"visionBridgeEnabled"`
 	VisionRoute               string             `json:"visionRoute"`
+	VisionTargetRoutes        []string           `json:"visionTargetRoutes"`
+	VisionPrompt              string             `json:"visionPrompt"`
 	ToolAllowedKeyIDs         []string           `json:"toolAllowedKeyIds"`
 	McpServers                []GatewayMcpServer `json:"mcpServers"`
 }
@@ -62,6 +65,7 @@ func defaultOptions() GatewayEnhancementOptions {
 		KeepAliveSeconds:     15,
 		MetricsRetentionDays: 30,
 		Budgets:              []GatewayKeyBudget{},
+		VisionTargetRoutes:   []string{},
 		ToolAllowedKeyIDs:    []string{},
 		McpServers:           []GatewayMcpServer{},
 	}
@@ -71,21 +75,7 @@ func (o GatewayEnhancementOptions) clone() GatewayEnhancementOptions {
 	b, _ := json.Marshal(o)
 	var cp GatewayEnhancementOptions
 	_ = json.Unmarshal(b, &cp)
-	if cp.Budgets == nil {
-		cp.Budgets = []GatewayKeyBudget{}
-	}
-	if cp.ToolAllowedKeyIDs == nil {
-		cp.ToolAllowedKeyIDs = []string{}
-	}
-	if cp.McpServers == nil {
-		cp.McpServers = []GatewayMcpServer{}
-	}
-	for i := range cp.McpServers {
-		if cp.McpServers[i].AllowedKeyIDs == nil {
-			cp.McpServers[i].AllowedKeyIDs = []string{}
-		}
-	}
-	return cp
+	return normalizeSlices(cp)
 }
 
 func (o GatewayEnhancementOptions) masked() GatewayEnhancementOptions {
@@ -197,6 +187,27 @@ func normalizeSlices(opts GatewayEnhancementOptions) GatewayEnhancementOptions {
 	if opts.Budgets == nil {
 		opts.Budgets = []GatewayKeyBudget{}
 	}
+	if opts.VisionTargetRoutes == nil {
+		opts.VisionTargetRoutes = []string{}
+	} else {
+		seen := make(map[string]struct{}, len(opts.VisionTargetRoutes))
+		cleaned := make([]string, 0, len(opts.VisionTargetRoutes))
+		for _, r := range opts.VisionTargetRoutes {
+			trimmed := strings.TrimSpace(r)
+			if trimmed == "" {
+				continue
+			}
+			key := strings.ToLower(trimmed)
+			if _, ok := seen[key]; ok {
+				continue
+			}
+			seen[key] = struct{}{}
+			cleaned = append(cleaned, trimmed)
+		}
+		opts.VisionTargetRoutes = cleaned
+	}
+	opts.VisionRoute = strings.TrimSpace(opts.VisionRoute)
+	opts.VisionPrompt = strings.TrimSpace(opts.VisionPrompt)
 	if opts.ToolAllowedKeyIDs == nil {
 		opts.ToolAllowedKeyIDs = []string{}
 	}
@@ -211,16 +222,29 @@ func normalizeSlices(opts GatewayEnhancementOptions) GatewayEnhancementOptions {
 	return opts
 }
 
-// ValidateOptions 按 .NET 规则校验配置合法性。
+// ValidateOptions 按规则校验配置合法性。
 func ValidateOptions(opts *GatewayEnhancementOptions) error {
-	if opts == nil || opts.Budgets == nil || opts.McpServers == nil || opts.ToolAllowedKeyIDs == nil {
+	if opts == nil || opts.Budgets == nil || opts.McpServers == nil || opts.ToolAllowedKeyIDs == nil || opts.VisionTargetRoutes == nil {
 		return errors.New("配置字段不能为 null。")
 	}
 	if opts.KeepAliveSeconds < 5 || opts.KeepAliveSeconds > 60 || opts.MetricsRetentionDays < 1 || opts.MetricsRetentionDays > 365 {
 		return errors.New("保活间隔应为 5–60 秒，保留天数应为 1–365。")
 	}
-	if len(opts.Budgets) > 256 || len(opts.McpServers) > 32 || len(opts.ToolAllowedKeyIDs) > 256 {
-		return errors.New("最多配置 256 项预算、32 个 MCP 服务和 256 个工具访问密钥。")
+	if len(opts.Budgets) > 256 || len(opts.McpServers) > 32 || len(opts.ToolAllowedKeyIDs) > 256 || len(opts.VisionTargetRoutes) > 256 {
+		return errors.New("最多配置 256 项预算、256 个自动识图目标路由和 256 个工具访问密钥。")
+	}
+	if len([]rune(opts.VisionPrompt)) > 2000 {
+		return errors.New("自定义识图提示词不能超过 2000 个字符。")
+	}
+	if opts.VisionBridgeEnabled {
+		if opts.VisionRoute == "" {
+			return errors.New("启用自动识图时，请指定识图模型路由。")
+		}
+		for _, target := range opts.VisionTargetRoutes {
+			if strings.EqualFold(target, opts.VisionRoute) {
+				return errors.New("识图模型路由不能同时出现在需要补全识图的目标模型列表中。")
+			}
+		}
 	}
 	seenBudget := make(map[string]struct{}, len(opts.Budgets))
 	for _, b := range opts.Budgets {

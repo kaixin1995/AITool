@@ -31,7 +31,6 @@ import HeaderProfilesTab from './HeaderProfilesTab.vue'
 import ProxyProfilesTab from './ProxyProfilesTab.vue'
 import SqlMigrationsTab from './SqlMigrationsTab.vue'
 import GatewayToolsTab from './GatewayToolsTab.vue'
-import SharedMcpTab from './SharedMcpTab.vue'
 import DeveloperAiDiagnosisDrawer from './DeveloperAiDiagnosisDrawer.vue'
 import JsonDiffView from '@/components/JsonDiffView.vue'
 import { analyzeProtocolError } from '@/utils/protocolErrorAnalyzer'
@@ -111,7 +110,7 @@ const activeTab = ref<DeveloperToolTab>(developerTabFromHash(route.hash))
 // header-presets 属转发配置页，不受调试分开关控制；proxy-profiles 受网络代理池开关控制。
 const developerTabs = computed(() => auth.status?.features?.developerTabs)
 function tabVisible(tab: DeveloperToolTab): boolean {
-  if (tab === 'search-tools' || tab === 'shared-mcp') return true
+  if (tab === 'search-tools') return true
   if (!auth.status?.features?.developerEnabled) return false
   const tabs = developerTabs.value
   if (!tabs) return true
@@ -950,11 +949,8 @@ onUnmounted(() => {
         <NTabPane v-if="tabVisible('sql-migrations')" name="sql-migrations" tab="SQL 迁移">
           <SqlMigrationsTab />
         </NTabPane>
-        <NTabPane name="search-tools" tab="搜索与识图" display-directive="show:lazy">
+        <NTabPane name="search-tools" tab="自动识图" display-directive="show:lazy">
           <GatewayToolsTab />
-        </NTabPane>
-        <NTabPane name="shared-mcp" tab="共享 MCP" display-directive="show:lazy">
-          <SharedMcpTab />
         </NTabPane>
       </NTabs>
     </NCard>

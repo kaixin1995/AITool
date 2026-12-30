@@ -57,9 +57,18 @@ func (a *AdminAPI) save(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"message": "配置格式无效"})
 		return
 	}
-	if opts.ToolAllowedKeyIDs == nil || opts.Budgets == nil || opts.McpServers == nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"message": "预算和 MCP 配置不能为 null。"})
+	if opts.Budgets == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"message": "预算配置不能为 null。"})
 		return
+	}
+	if opts.ToolAllowedKeyIDs == nil {
+		opts.ToolAllowedKeyIDs = []string{}
+	}
+	if opts.McpServers == nil {
+		opts.McpServers = []GatewayMcpServer{}
+	}
+	if opts.VisionTargetRoutes == nil {
+		opts.VisionTargetRoutes = []string{}
 	}
 	for _, s := range opts.McpServers {
 		if s.AllowedKeyIDs == nil {

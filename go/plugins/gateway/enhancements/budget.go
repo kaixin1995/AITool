@@ -272,6 +272,7 @@ type LifecycleHook struct {
 	pluginsdk.HookBase
 	Settings *SettingsStore
 	Gate     *BudgetGate
+	Bridge   *VisionBridge
 	Reader   *sql.DB
 	Writer   *sql.DB
 	Pricing  *pricing.Service
@@ -295,6 +296,10 @@ type hookBudgetState struct {
 
 func (h *LifecycleHook) OnRequestReceived(ctx context.Context, hc *pluginsdk.HookContext) (pluginsdk.HookDecision, *pluginsdk.GatewayError) {
 	if hc == nil || hc.Envelope == nil {
+		return pluginsdk.DecisionContinue, nil
+	}
+	// 内部自动识图桥接调用：直接跳过预算互斥锁与识图桥接自身，防止自死锁与递归。
+	if pluginsdk.IsInternalVisionBridge(ctx) {
 		return pluginsdk.DecisionContinue, nil
 	}
 	now := time.Now().UTC()
@@ -332,7 +337,7 @@ func (h *LifecycleHook) OnRequestReceived(ctx context.Context, hc *pluginsdk.Hoo
 	}
 
 	if hc.AccessKey == nil || len(opts.Budgets) == 0 {
-		return pluginsdk.DecisionContinue, nil
+		return h.applyVisionBridge(ctx, hc, st)
 	}
 	var matching []GatewayKeyBudget
 	for _, b := range opts.Budgets {
@@ -341,7 +346,7 @@ func (h *LifecycleHook) OnRequestReceived(ctx context.Context, hc *pluginsdk.Hoo
 		}
 	}
 	if len(matching) == 0 {
-		return pluginsdk.DecisionContinue, nil
+		return h.applyVisionBridge(ctx, hc, st)
 	}
 
 	st.unlock = h.Gate.LockKey(hc.AccessKey.ID)
@@ -371,6 +376,28 @@ func (h *LifecycleHook) OnRequestReceived(ctx context.Context, hc *pluginsdk.Hoo
 		}
 	}
 	st.active = true
+	return h.applyVisionBridge(ctx, hc, st)
+}
+
+func (h *LifecycleHook) applyVisionBridge(ctx context.Context, hc *pluginsdk.HookContext, st *hookBudgetState) (pluginsdk.HookDecision, *pluginsdk.GatewayError) {
+	if h.Bridge == nil {
+		return pluginsdk.DecisionContinue, nil
+	}
+	rewritten, changed, err := h.Bridge.RewriteIfNeeded(ctx, hc)
+	if err != nil {
+		h.releaseState(st)
+		return pluginsdk.DecisionAbort, &pluginsdk.GatewayError{
+			StatusCode: http.StatusBadGateway,
+			Code:       "vision_bridge_failed",
+			Message:    "自动识图失败：" + err.Error(),
+		}
+	}
+	if changed && len(rewritten) > 0 {
+		hc.Envelope.RawBody = rewritten
+		if st != nil {
+			st.reqBytes = int64(len(rewritten))
+		}
+	}
 	return pluginsdk.DecisionContinue, nil
 }
 

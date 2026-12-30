@@ -45,9 +45,12 @@ type Plugin struct {
 func NewPlugin(d Deps) *Plugin {
 	settings := NewSettingsStore(d.ConfigPath, d.Vault)
 	gate := NewBudgetGate()
+	bridge := NewVisionBridge(settings, d.LocalChat, d.Logger)
+	bridge.Now = d.Now
 	hook := &LifecycleHook{
 		Settings: settings,
 		Gate:     gate,
+		Bridge:   bridge,
 		Reader:   d.Reader,
 		Writer:   d.Writer,
 		Pricing:  d.Pricing,

@@ -1,31 +1,67 @@
 import { httpGet, httpPost } from '@/api/http'
-
-export interface SharedMcpServer {
-  name: string
-  url: string
-  apiKey: string
-  enabled: boolean
-  allowedKeyIds: string[]
-}
+import { getRouteEntries, getRouteModels } from '@/api/routes'
 
 export interface DeveloperGatewaySettings {
   revision: string
   searchEndpoint: string
   searchApiKey: string
+  visionBridgeEnabled: boolean
   visionRoute: string
+  visionTargetRoutes: string[]
+  visionPrompt: string
   toolAllowedKeyIds: string[]
-  mcpServers: SharedMcpServer[]
+  mcpServers?: unknown[]
   [key: string]: unknown
 }
 
+export interface RouteOption {
+  label: string
+  value: string
+}
+
 export async function loadDeveloperGatewaySettings() {
-  const [settings, status, keys] = await Promise.all([
+  const [settings, status, entries, models] = await Promise.all([
     httpGet<DeveloperGatewaySettings>('/api/admin/gateway-enhancements', { skipErrorNotify: true }),
     httpGet<{ configurationError: string | null }>('/api/admin/gateway-enhancements/status', { skipErrorNotify: true }),
-    httpGet<{ id: string; keyName: string }[]>('/api/admin/access-keys', { skipErrorNotify: true })
+    getRouteEntries().catch(() => []),
+    getRouteModels().catch(() => [])
   ])
   if (status.configurationError) throw new Error(status.configurationError)
-  return { settings, keyOptions: keys.map(key => ({ label: key.keyName, value: key.id })) }
+
+  const seen = new Set<string>()
+  const routeOptions: RouteOption[] = []
+  const pushOption = (name: string, display?: string | null) => {
+    const trimmed = name.trim()
+    if (!trimmed) return
+    const key = trimmed.toLowerCase()
+    if (seen.has(key)) return
+    seen.add(key)
+    const label = display && display.trim() && display.trim() !== trimmed
+      ? `${trimmed} (${display.trim()})`
+      : trimmed
+    routeOptions.push({ label, value: trimmed })
+  }
+  for (const e of entries) {
+    if (!e.isDisabled) pushOption(e.entryName, e.displayName)
+  }
+  for (const m of models) {
+    if (m.hasRouteRules) pushOption(m.modelName, m.displayName)
+  }
+  for (const e of entries) {
+    pushOption(e.entryName, e.displayName)
+  }
+  routeOptions.sort((a, b) => a.value.localeCompare(b.value))
+
+  return {
+    settings: {
+      ...settings,
+      visionBridgeEnabled: Boolean(settings.visionBridgeEnabled),
+      visionRoute: settings.visionRoute ?? '',
+      visionTargetRoutes: Array.isArray(settings.visionTargetRoutes) ? settings.visionTargetRoutes : [],
+      visionPrompt: settings.visionPrompt ?? ''
+    },
+    routeOptions
+  }
 }
 
 /** Merge only this tab's fields into the latest snapshot; never overwrite a concurrent edit of the same fields. */
@@ -38,11 +74,7 @@ export async function saveDeveloperGatewayFields(
     httpGet<{ configurationError: string | null }>('/api/admin/gateway-enhancements/status', { skipErrorNotify: true })
   ])
   if (status.configurationError) throw new Error(status.configurationError)
-  const changesSecret = ('searchApiKey' in fields && fields.searchApiKey !== original.searchApiKey)
-    || (fields.mcpServers?.some(server => {
-      const before = original.mcpServers.find(item => item.name === server.name)
-      return server.apiKey !== (before?.apiKey ?? '')
-    }) ?? false)
+  const changesSecret = 'searchApiKey' in fields && fields.searchApiKey !== original.searchApiKey
   if (changesSecret && latest.revision !== original.revision) {
     throw new Error('配置已被其他页面修改，无法确认密钥是否变化。请重新加载后再修改密钥；当前输入已保留。')
   }
@@ -53,7 +85,6 @@ export async function saveDeveloperGatewayFields(
   }
   const merged = { ...latest, ...fields }
   const result = await httpPost<{ configuration: DeveloperGatewaySettings }>('/api/admin/gateway-enhancements', merged, { skipErrorNotify: true })
-  // Adopt the exact saved, redacted snapshot, including pruned deleted-key references and new revision.
   return result.configuration
 }
 

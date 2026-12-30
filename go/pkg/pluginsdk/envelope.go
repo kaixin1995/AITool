@@ -98,6 +98,23 @@ type ContextKey string
 // CtxKeyAuthSubject JWT 守卫注入的已认证主体。
 const CtxKeyAuthSubject ContextKey = "auth.subject"
 
+// ctxKeyInternalVisionBridge 进程内自动识图桥接调用标记（私有键，外部 HTTP 不可伪造）。
+type ctxKeyInternalVisionBridge struct{}
+
+// WithInternalVisionBridge 标记当前上下文来自网关内部自动识图桥接调用，用于防递归死循环与防预算锁自死锁。
+func WithInternalVisionBridge(ctx context.Context) context.Context {
+	return context.WithValue(ctx, ctxKeyInternalVisionBridge{}, true)
+}
+
+// IsInternalVisionBridge 判断当前请求是否为网关内部自动识图桥接发起的调用。
+func IsInternalVisionBridge(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, ok := ctx.Value(ctxKeyInternalVisionBridge{}).(bool)
+	return ok && v
+}
+
 // WithValue / ValueValue 是热路径上下文的小封装，避免各插件自造键冲突。
 func WithValue(ctx context.Context, key ContextKey, val any) context.Context {
 	return context.WithValue(ctx, key, val)

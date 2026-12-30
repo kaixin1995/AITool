@@ -1,6 +1,6 @@
 import type { CompatibilityRuleForm } from './compatibilityState'
 
-export type DeveloperToolTab = 'invocations' | 'diagnostic-dumps' | 'simulator' | 'protocol-diagnostics' | 'header-presets' | 'proxy-profiles' | 'sql-migrations' | 'search-tools' | 'shared-mcp'
+export type DeveloperToolTab = 'invocations' | 'diagnostic-dumps' | 'simulator' | 'protocol-diagnostics' | 'header-presets' | 'proxy-profiles' | 'sql-migrations' | 'search-tools'
 
 // ────────────────────────────────────────────────
 // 调用记录 → 协议诊断台 联动：详情面板把某条请求/响应体一键载入诊断表单。
@@ -48,7 +48,7 @@ const hashToTab: Record<string, DeveloperToolTab> = {
   '#developerProxyProfilesPane': 'proxy-profiles',
   '#developerSqlMigrationsPane': 'sql-migrations',
   '#search-tools': 'search-tools',
-  '#shared-mcp': 'shared-mcp',
+  '#vision-bridge': 'search-tools',
   '#diagnostic-dumps': 'diagnostic-dumps',
   '#protocol-diagnostics': 'protocol-diagnostics',
   '#header-presets': 'header-presets',
@@ -66,8 +66,7 @@ const tabToHash: Record<DeveloperToolTab, string> = {
   'header-presets': '#developerHeaderPresetsPane',
   'proxy-profiles': '#developerProxyProfilesPane',
   'sql-migrations': '#developerSqlMigrationsPane',
-  'search-tools': '#search-tools',
-  'shared-mcp': '#shared-mcp'
+  'search-tools': '#vision-bridge'
 }
 
 export function developerTabFromHash(hash: string): DeveloperToolTab {

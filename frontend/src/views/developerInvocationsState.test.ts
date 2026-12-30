@@ -33,10 +33,10 @@ describe('Developer Invocations 页签深链接', () => {
     expect(developerHashForTab('sql-migrations')).toBe('#developerSqlMigrationsPane')
   })
 
-  it('支持迁入的共享工具深链接', () => {
-    for (const tab of ['search-tools', 'shared-mcp'] as const) {
-      expect(developerTabFromHash(developerHashForTab(tab))).toBe(tab)
-    }
+  it('支持自动识图深链接（兼容旧 #search-tools）', () => {
+    expect(developerTabFromHash(developerHashForTab('search-tools'))).toBe('search-tools')
+    expect(developerTabFromHash('#search-tools')).toBe('search-tools')
+    expect(developerTabFromHash('#vision-bridge')).toBe('search-tools')
   })
 
   it('兼容旧页面的 Responses 原生能力推断', () => {

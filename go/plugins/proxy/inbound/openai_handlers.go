@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"strings"
+
+	"github.com/kaixin1995/AITool/go/pkg/pluginsdk"
 )
 
 var maxInboundBodyBytes int64 = 100 * 1024 * 1024
@@ -48,7 +50,7 @@ func (p *Plugin) handleOpenAIRequest(w http.ResponseWriter, r *http.Request, isE
 		return
 	}
 
-	if !pipe.checkAllowedRouteModel(w, ak, modelName, false) {
+	if !pluginsdk.IsInternalVisionBridge(r.Context()) && !pipe.checkAllowedRouteModel(w, ak, modelName, false) {
 		return
 	}
 
