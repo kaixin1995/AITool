@@ -1,6 +1,7 @@
 package dumps
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,8 @@ import (
 	"testing"
 
 	"github.com/go-chi/chi/v5"
+
+	"github.com/kaixin1995/AITool/go/pkg/pluginsdk"
 )
 
 func TestDumpsRecordListReadPruneAndSampling(t *testing.T) {
@@ -206,5 +209,54 @@ func TestDumpSchemaDiskHydrationAndLegacyNormalization(t *testing.T) {
 	nd, _ := normDoc["diagnostic"].(map[string]any)
 	if nd == nil || nd["siteName"] != "StarSite" || nd["httpStatusCode"] != float64(429) || normDoc["preparedRequestBody"] == nil || normDoc["upstreamResponseBody"] == nil {
 		t.Fatalf("legacy normalization failed: %s", normRaw)
+	}
+}
+
+func TestDumpHookSkipsCanceledRequests(t *testing.T) {
+	logsDir := filepath.Join(t.TempDir(), "logs")
+	svc := NewService(logsDir, nil, nil)
+	hook := &DumpHook{Svc: svc}
+
+	makeCtx := func(reqID string) *pluginsdk.HookContext {
+		return &pluginsdk.HookContext{
+			RequestID: reqID,
+			Envelope: &pluginsdk.ProxyRequestEnvelope{
+				ClientProtocol: "OpenAI",
+				Source:         "proxy",
+				Model:          "gpt-6-luna",
+				RequestPath:    "/v1/chat/completions",
+				RemoteAddr:     "106.14.11.106",
+				Headers:        http.Header{},
+				RawBody:        []byte(`{"model":"gpt-6-luna"}`),
+			},
+			Values: map[string]any{},
+		}
+	}
+
+	// 客户端主动取消（out.Canceled=true）不应落盘失败抓包。
+	hcCancel := makeCtx("req-cancel-1")
+	_, _ = hook.OnRequestReceived(context.Background(), hcCancel)
+	hook.OnRequestFinished(context.Background(), hcCancel, &pluginsdk.RequestOutcome{
+		Success:    false,
+		Canceled:   true,
+		StatusCode: 0,
+		DurationMs: 120000,
+	})
+	if items := svc.ListRecentDumps(10); len(items) != 0 {
+		t.Fatalf("canceled request must not record failure dump, got %+v", items)
+	}
+
+	// 真实失败（out.Canceled=false, out.Success=false）仍正常落盘失败抓包。
+	hcFail := makeCtx("req-fail-1")
+	_, _ = hook.OnRequestReceived(context.Background(), hcFail)
+	hook.OnRequestFinished(context.Background(), hcFail, &pluginsdk.RequestOutcome{
+		Success:      false,
+		Canceled:     false,
+		StatusCode:   502,
+		ErrorMessage: "upstream boom",
+		DurationMs:   500,
+	})
+	if items := svc.ListRecentDumps(10); len(items) != 1 || items[0].Category != "failure" {
+		t.Fatalf("real failure must record failure dump, got %+v", items)
 	}
 }

@@ -50,7 +50,7 @@ func (s *Server) Handler() http.Handler {
 	root.Use(s.securityHeaders)
 	root.Use(s.domainAndProtocolGuard)
 	root.Use(limitBody(maxRequestBody))
-	root.Use(gzipAPI)
+	root.Use(gzipMiddleware)
 
 	// 健康检查（免认证；动态内核路由中亦有同名端点，此处先行注册保证可达）
 	root.Get("/health", func(w http.ResponseWriter, r *http.Request) {
@@ -185,35 +185,80 @@ func limitBody(n int64) func(http.Handler) http.Handler {
 	}
 }
 
-// gzipAPI 仅对 /api/* 的响应启用 gzip（绝不触碰 /v1、/mcp 的 SSE 流式响应）。
+// gzipMiddleware 对 /api/* JSON 响应及前端静态文本资源（JS/CSS/HTML/SVG）启用 gzip 压缩，
+// 绝不触碰 /v1/*、/mcp/*、/sync/* 等代理与流式端点，也不干扰 Range 分片请求。
+var gzipWriterPool = sync.Pool{
+	New: func() any {
+		gw, _ := gzip.NewWriterLevel(io.Discard, gzip.BestSpeed)
+		return gw
+	},
+}
+
 type gzipResponseWriter struct {
 	http.ResponseWriter
 	acceptsGzip atomic.Bool
+	isHead      bool
 	headerOnce  syncOnce
 	gw          *gzip.Writer
 }
 
 type syncOnce struct{ done atomic.Bool }
 
-func (g *gzipResponseWriter) maybeCompress() {
-	if !g.headerOnce.done.CompareAndSwap(false, true) {
-		return
+func isCompressibleContentType(ct string) bool {
+	ct = strings.ToLower(strings.TrimSpace(ct))
+	if idx := strings.IndexByte(ct, ';'); idx >= 0 {
+		ct = strings.TrimSpace(ct[:idx])
 	}
-	ct := g.Header().Get("Content-Type")
-	if strings.Contains(ct, "application/json") && g.acceptsGzip.Load() {
-		g.Header().Set("Content-Encoding", "gzip")
-		g.Header().Del("Content-Length")
-		g.gw = gzip.NewWriter(g.ResponseWriter)
+	switch ct {
+	case "application/json",
+		"text/javascript",
+		"application/javascript",
+		"application/x-javascript",
+		"text/css",
+		"text/html",
+		"image/svg+xml",
+		"text/plain",
+		"application/xml",
+		"text/xml":
+		return true
+	default:
+		return strings.HasSuffix(ct, "+json") || strings.HasSuffix(ct, "+xml")
 	}
 }
 
+func (g *gzipResponseWriter) maybeCompress(status int) {
+	if !g.headerOnce.done.CompareAndSwap(false, true) {
+		return
+	}
+	if g.isHead || !g.acceptsGzip.Load() {
+		return
+	}
+	if status < http.StatusOK || status == http.StatusNoContent || status == http.StatusNotModified {
+		return
+	}
+	h := g.Header()
+	if h.Get("Content-Encoding") != "" {
+		return
+	}
+	if !isCompressibleContentType(h.Get("Content-Type")) {
+		return
+	}
+	h.Set("Content-Encoding", "gzip")
+	h.Add("Vary", "Accept-Encoding")
+	h.Del("Content-Length")
+	h.Del("Accept-Ranges")
+	gw := gzipWriterPool.Get().(*gzip.Writer)
+	gw.Reset(g.ResponseWriter)
+	g.gw = gw
+}
+
 func (g *gzipResponseWriter) WriteHeader(status int) {
-	g.maybeCompress()
+	g.maybeCompress(status)
 	g.ResponseWriter.WriteHeader(status)
 }
 
 func (g *gzipResponseWriter) Write(b []byte) (int, error) {
-	g.maybeCompress()
+	g.maybeCompress(http.StatusOK)
 	if g.gw != nil {
 		return g.gw.Write(b)
 	}
@@ -233,20 +278,39 @@ func (g *gzipResponseWriter) Flush() {
 	}
 }
 
-func gzipAPI(next http.Handler) http.Handler {
+func (g *gzipResponseWriter) closeGzip() {
+	if g.gw != nil {
+		_ = g.gw.Close()
+		g.gw.Reset(io.Discard)
+		gzipWriterPool.Put(g.gw)
+		g.gw = nil
+	}
+}
+
+func shouldBypassGzipPath(path string) bool {
+	return path == "/health" ||
+		strings.HasPrefix(path, "/v1/") ||
+		strings.HasPrefix(path, "/mcp/") ||
+		strings.HasPrefix(path, "/sync/")
+}
+
+func gzipMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !strings.HasPrefix(r.URL.Path, "/api/") {
+		if shouldBypassGzipPath(r.URL.Path) || r.Header.Get("Range") != "" {
 			next.ServeHTTP(w, r)
 			return
 		}
-		accepts := strings.Contains(r.Header.Get("Accept-Encoding"), "gzip")
-		gw := &gzipResponseWriter{ResponseWriter: w}
-		gw.acceptsGzip.Store(accepts)
-		defer func() {
-			if gw.gw != nil {
-				_ = gw.gw.Close()
-			}
-		}()
+		accepts := strings.Contains(strings.ToLower(r.Header.Get("Accept-Encoding")), "gzip")
+		if !accepts {
+			next.ServeHTTP(w, r)
+			return
+		}
+		gw := &gzipResponseWriter{
+			ResponseWriter: w,
+			isHead:         r.Method == http.MethodHead,
+		}
+		gw.acceptsGzip.Store(true)
+		defer gw.closeGzip()
 		next.ServeHTTP(gw, r)
 	})
 }

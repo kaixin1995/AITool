@@ -299,7 +299,7 @@ func strOr(s *string) string {
 	return *s
 }
 
-// Idle_countdown_drift_and_first_use_keep_the_original_period（weekly / five-hour）
+// 空闲倒计时漂移同步滑动起点 + 空闲→激活首用精准捕获（weekly / five-hour）
 func TestPeriodIdleDriftAndFirstUse(t *testing.T) {
 	for _, c := range []struct {
 		window   string
@@ -309,18 +309,27 @@ func TestPeriodIdleDriftAndFirstUse(t *testing.T) {
 			f := newCredFixture(t)
 			start := periodStart
 			dur := time.Duration(c.duration * float64(time.Second))
-			snapshot := func(at time.Time, used float64) *QuotaInfo {
-				return windowInfo(c.window, used, at.Add(dur), c.duration)
-			}
-			observe(t, f, snapshot(start, 0), start, nil)
+			// 1. 0% 空闲观测 + 1 小时后继续 0% 空闲前移：StartAt 同步滑动，防止窗口拉长扫入旧请求。
+			observe(t, f, windowInfo(c.window, 0, start.Add(dur), c.duration), start, nil)
 			first := mustPeriods(t, f, c.window)
 			if len(first) != 1 {
 				t.Fatalf("应 1 个周期: %d", len(first))
 			}
-			seedUsage(t, f, credSiteID, "", start.Add(45*time.Minute), 21, 0, 9, 30, "success")
-			observe(t, f, snapshot(start.Add(time.Hour), 0), start.Add(time.Hour), nil)
-			observe(t, f, snapshot(start.Add(2*time.Hour), 11), start.Add(2*time.Hour), nil)
+			// 旧请求发生在空闲前移之前，不应被算入之后才真正开始的窗口
+			seedUsage(t, f, credSiteID, "", start.Add(30*time.Minute), 99, 0, 1, 100, "success")
+			idleLater := start.Add(time.Hour)
+			observe(t, f, windowInfo(c.window, 0, idleLater.Add(dur), c.duration), idleLater, nil)
 			ps := mustPeriods(t, f, c.window)
+			if len(ps) != 1 || !ps[0].StartAt.Equal(idleLater) || ps[0].RequestCount != 0 {
+				t.Fatalf("空闲前移应同步推进 StartAt 且不扫入旧请求: %+v", ps)
+			}
+
+			// 2. 空闲→激活：2h 时刻发出首笔请求，上游锁定 reset = 2h + 4s + dur，2h15m 才巡检发现 used=11%
+			firstUseAt := start.Add(2 * time.Hour)
+			seedUsage(t, f, credSiteID, "", firstUseAt, 21, 0, 9, 30, "success")
+			lockedReset := firstUseAt.Add(4*time.Second + dur)
+			observe(t, f, windowInfo(c.window, 11, lockedReset, c.duration), firstUseAt.Add(15*time.Minute), nil)
+			ps = mustPeriods(t, f, c.window)
 			if len(ps) != 1 {
 				t.Fatalf("空闲漂移+首次使用不应切分: %d", len(ps))
 			}
@@ -328,19 +337,45 @@ func TestPeriodIdleDriftAndFirstUse(t *testing.T) {
 			if cur.Id != first[0].Id {
 				t.Fatal("周期 Id 应不变")
 			}
-			assertTime(t, "起点保留", cur.StartAt.Time, first[0].StartAt.Time)
-			assertTime(t, "重置随首次使用固定", cur.ResetAt.Time, start.Add(2*time.Hour).Add(dur))
-			assertTime(t, "起点=首次观测时刻（空闲首观测的起点即观测时刻）", cur.StartAt.Time, start)
-			if !cur.BoundaryUncertain || cur.RequestCount != 1 || cur.InputTokens != 21 || cur.OutputTokens != 9 ||
+			assertTime(t, "起点对齐到首条触发请求", cur.StartAt.Time, firstUseAt)
+			assertTime(t, "重置随首次使用固定", cur.ResetAt.Time, lockedReset)
+			if cur.RequestCount != 1 || cur.InputTokens != 21 || cur.OutputTokens != 9 ||
 				cur.UsedPercent == nil || *cur.UsedPercent != 11 {
 				t.Fatalf("周期错误: %+v", cur)
 			}
 			// 使用后截止时间固定，后续正常观测也不切分。
-			observe(t, f, snapshot(start.Add(2*time.Hour), 20), start.Add(3*time.Hour), nil)
+			observe(t, f, windowInfo(c.window, 20, lockedReset, c.duration), firstUseAt.Add(time.Hour), nil)
 			if ps = mustPeriods(t, f, c.window); len(ps) != 1 {
 				t.Fatalf("使用后不应切分: %d", len(ps))
 			}
 		})
+	}
+}
+
+func TestPeriodDriftedOpenRowSelfHeals(t *testing.T) {
+	f := newCredFixture(t)
+	now := time.Date(2026, 12, 29, 20, 0, 0, 0, time.UTC)
+	dur5h := time.Duration(fiveHourSeconds) * time.Second
+	reset := now.Add(2 * time.Hour) // 真实 5H 起点 = now - 3h (17:00)
+	// 模拟历史残留的过宽 5H 行（StartAt 被冻结在 8h 前，跨度 10h）
+	insertPeriod(t, f, &domain.CodexQuotaPeriod{
+		Id: newGUIDD(), AccountId: credAccID, SiteId: credSiteID, WindowId: "five-hour", Label: "5 小时限额",
+		DurationSeconds: fiveHourSeconds, StartAt: dt(now.Add(-8 * time.Hour)), ResetAt: dt(reset),
+		FirstObservedAt: dt(now.Add(-8 * time.Hour)), LastObservedAt: dt(now.Add(-time.Hour)),
+		UsedPercent: ptrF(25), BoundaryUncertain: true, AggregatedAt: dt(now.Add(-time.Hour)),
+	})
+	// 6 小时前的旧请求（不应计入本 5H 周期）+ 1 小时前的当前请求（应计入）
+	seedUsage(t, f, credSiteID, "gpt-x", now.Add(-6*time.Hour), 900, 0, 100, 1000, "success")
+	seedUsage(t, f, credSiteID, "gpt-x", now.Add(-time.Hour), 200, 50, 30, 280, "success")
+
+	observe(t, f, windowInfo("five-hour", 30, reset, fiveHourSeconds), now, nil)
+	ps := mustPeriods(t, f, "five-hour")
+	if len(ps) != 1 {
+		t.Fatalf("应保持 1 条: %d", len(ps))
+	}
+	assertTime(t, "自愈后的 5H 起点", ps[0].StartAt.Time, reset.Add(-dur5h))
+	if ps[0].RequestCount != 1 || ps[0].InputTokens != 200 || ps[0].CachedTokens != 50 || ps[0].OutputTokens != 30 {
+		t.Fatalf("自愈后应仅统计真实 5H 窗口内请求: %+v", ps[0])
 	}
 }
 

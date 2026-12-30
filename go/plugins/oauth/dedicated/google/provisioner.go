@@ -564,6 +564,9 @@ func (p *Provisioner) Deprovision(ctx context.Context, accountID string) error {
 				return false, err
 			}
 		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM GoogleQuotaPeriods WHERE AccountId=? COLLATE NOCASE`, accountID); err != nil {
+			return false, err
+		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM GoogleAccounts WHERE Id=? COLLATE NOCASE`, accountID); err != nil {
 			return false, err
 		}

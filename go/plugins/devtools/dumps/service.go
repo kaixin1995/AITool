@@ -1200,6 +1200,10 @@ func (h *DumpHook) OnRequestFinished(_ context.Context, hc *pluginsdk.HookContex
 	if !ok || rec == nil {
 		return
 	}
+	// 客户端主动取消（如调用方超时断开）不视为后端故障，避免落盘空错误失败抓包与误告警。
+	if out.Canceled {
+		return
+	}
 	// 快速路径：请求成功且未开启成功采样时直接返回，不做任何字符串转换与磁盘操作。
 	isFail := !out.Success || out.StatusCode >= 400
 	if !isFail && !h.Svc.GetSamplingStatus().Enabled {

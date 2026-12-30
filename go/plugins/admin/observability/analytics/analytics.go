@@ -1210,6 +1210,8 @@ func resolveSourceLabel(k string) string {
 		return "Claude Code"
 	case "codex":
 		return "Codex"
+	case "antigravity":
+		return "Antigravity"
 	case "open-code":
 		return "Open Code"
 	case "zcode":

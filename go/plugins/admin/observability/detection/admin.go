@@ -161,6 +161,8 @@ func (a *AdminAPI) nowUTC() time.Time {
 // MountDetection 注册 /api/admin/detection 路由。
 func (a *AdminAPI) MountDetection(r chi.Router) {
 	r.Get("/matrix", a.handleMatrix)
+	r.Get("/order-prefs", a.handleGetOrderPrefs)
+	r.Put("/order-prefs", a.handlePutOrderPrefs)
 	r.Post("/probe/{mappingId}", a.handleProbeSingle)
 	r.Post("/probe-model/{modelId}", a.handleProbeModel)
 	r.Post("/probe-all", a.handleProbeAll)
@@ -280,6 +282,39 @@ func (a *AdminAPI) handleMatrix(w http.ResponseWriter, r *http.Request) {
 	}
 	sort.Slice(groups, func(i, j int) bool { return groups[i].DisplayName < groups[j].DisplayName })
 
+	orderPrefs := resolveModelOrderPrefs(a.loadStoredOrderPrefs(ctx), modelsList)
+	if len(orderPrefs.PinnedIDs) > 0 || len(orderPrefs.OrderIDs) > 0 {
+		pinnedRank := make(map[string]int, len(orderPrefs.PinnedIDs))
+		for i, id := range orderPrefs.PinnedIDs {
+			pinnedRank[strings.ToLower(id)] = i
+		}
+		orderRank := make(map[string]int, len(orderPrefs.OrderIDs))
+		for i, id := range orderPrefs.OrderIDs {
+			orderRank[strings.ToLower(id)] = i
+		}
+		sort.SliceStable(groups, func(i, j int) bool {
+			ki := strings.ToLower(groups[i].ModelLibraryItemID)
+			kj := strings.ToLower(groups[j].ModelLibraryItemID)
+			pi, okPi := pinnedRank[ki]
+			pj, okPj := pinnedRank[kj]
+			if okPi != okPj {
+				return okPi
+			}
+			if okPi && okPj {
+				return pi < pj
+			}
+			oi, okOi := orderRank[ki]
+			oj, okOj := orderRank[kj]
+			if okOi != okOj {
+				return okOi
+			}
+			if okOi && okOj {
+				return oi < oj
+			}
+			return groups[i].DisplayName < groups[j].DisplayName
+		})
+	}
+
 	type filterModel struct {
 		ID          string `json:"id"`
 		DisplayName string `json:"displayName"`
@@ -291,6 +326,251 @@ func (a *AdminAPI) handleMatrix(w http.ResponseWriter, r *http.Request) {
 	writeRawJSON(w, http.StatusOK, map[string]any{
 		"modelGroups":  groups,
 		"filterModels": filters,
+		"orderPrefs":   orderPrefs,
+	})
+}
+
+// ModelOrderPrefs 检测页模型置顶与自定义排序偏好（持久存于 SystemRuntimeSettings.DetectionModelOrderJson）。
+type ModelOrderPrefs struct {
+	PinnedIDs []string `json:"pinnedIds"`
+	OrderIDs  []string `json:"orderIds"`
+}
+
+type storedModelOrderPrefs struct {
+	PinnedIDs   []string `json:"pinnedIds,omitempty"`
+	OrderIDs    []string `json:"orderIds,omitempty"`
+	PinnedNames []string `json:"pinnedNames,omitempty"`
+	OrderNames  []string `json:"orderNames,omitempty"`
+}
+
+const maxOrderPrefEntries = 5000
+
+func normalizeOrderIDList(raw []string, exclude map[string]struct{}) []string {
+	out := make([]string, 0, len(raw))
+	seen := make(map[string]struct{}, len(raw))
+	for _, item := range raw {
+		v := strings.TrimSpace(item)
+		if v == "" {
+			continue
+		}
+		k := strings.ToLower(v)
+		if _, dup := seen[k]; dup {
+			continue
+		}
+		if _, ex := exclude[k]; ex {
+			continue
+		}
+		seen[k] = struct{}{}
+		out = append(out, v)
+		if len(out) >= maxOrderPrefEntries {
+			break
+		}
+	}
+	return out
+}
+
+func (a *AdminAPI) loadStoredOrderPrefs(ctx context.Context) storedModelOrderPrefs {
+	if a.Reader == nil {
+		return storedModelOrderPrefs{}
+	}
+	var raw sql.NullString
+	if err := a.Reader.QueryRowContext(ctx, `SELECT DetectionModelOrderJson FROM SystemRuntimeSettings WHERE Id = 1`).Scan(&raw); err != nil {
+		return storedModelOrderPrefs{}
+	}
+	if !raw.Valid || strings.TrimSpace(raw.String) == "" {
+		return storedModelOrderPrefs{}
+	}
+	var stored storedModelOrderPrefs
+	if err := json.Unmarshal([]byte(raw.String), &stored); err != nil {
+		return storedModelOrderPrefs{}
+	}
+	return stored
+}
+
+// resolveModelOrderPrefs 结合当前模型库，按忽略大小写 ID 还原规范 GUID，
+// 若模型曾被重建导致 GUID 变更，则按原 ModelName 自动兜底衔接置顶/排序状态。
+func resolveModelOrderPrefs(stored storedModelOrderPrefs, models []domain.ModelLibraryItem) ModelOrderPrefs {
+	byID := make(map[string]domain.ModelLibraryItem, len(models))
+	byName := make(map[string]domain.ModelLibraryItem, len(models))
+	for _, m := range models {
+		byID[strings.ToLower(strings.TrimSpace(m.Id))] = m
+		nameKey := strings.ToLower(strings.TrimSpace(m.ModelName))
+		if nameKey != "" {
+			if _, exists := byName[nameKey]; !exists {
+				byName[nameKey] = m
+			}
+		}
+	}
+
+	pinnedOut := make([]string, 0, len(stored.PinnedIDs))
+	pinnedSeen := make(map[string]struct{}, len(stored.PinnedIDs))
+	appendPinned := func(id string) {
+		k := strings.ToLower(strings.TrimSpace(id))
+		if k == "" {
+			return
+		}
+		if _, dup := pinnedSeen[k]; dup {
+			return
+		}
+		pinnedSeen[k] = struct{}{}
+		pinnedOut = append(pinnedOut, id)
+	}
+	for i, rawID := range stored.PinnedIDs {
+		v := strings.TrimSpace(rawID)
+		if v != "" {
+			if m, ok := byID[strings.ToLower(v)]; ok {
+				appendPinned(m.Id)
+				continue
+			}
+		}
+		if i < len(stored.PinnedNames) {
+			if m, ok := byName[strings.ToLower(strings.TrimSpace(stored.PinnedNames[i]))]; ok {
+				appendPinned(m.Id)
+				continue
+			}
+		}
+		if v != "" {
+			appendPinned(v)
+		}
+	}
+	for i := len(stored.PinnedIDs); i < len(stored.PinnedNames); i++ {
+		if m, ok := byName[strings.ToLower(strings.TrimSpace(stored.PinnedNames[i]))]; ok {
+			appendPinned(m.Id)
+		}
+	}
+
+	orderOut := make([]string, 0, len(stored.OrderIDs))
+	orderSeen := make(map[string]struct{}, len(stored.OrderIDs))
+	appendOrder := func(id string) {
+		k := strings.ToLower(strings.TrimSpace(id))
+		if k == "" {
+			return
+		}
+		if _, isPin := pinnedSeen[k]; isPin {
+			return
+		}
+		if _, dup := orderSeen[k]; dup {
+			return
+		}
+		orderSeen[k] = struct{}{}
+		orderOut = append(orderOut, id)
+	}
+	for i, rawID := range stored.OrderIDs {
+		v := strings.TrimSpace(rawID)
+		if v != "" {
+			if m, ok := byID[strings.ToLower(v)]; ok {
+				appendOrder(m.Id)
+				continue
+			}
+		}
+		if i < len(stored.OrderNames) {
+			if m, ok := byName[strings.ToLower(strings.TrimSpace(stored.OrderNames[i]))]; ok {
+				appendOrder(m.Id)
+				continue
+			}
+		}
+		if v != "" {
+			appendOrder(v)
+		}
+	}
+	for i := len(stored.OrderIDs); i < len(stored.OrderNames); i++ {
+		if m, ok := byName[strings.ToLower(strings.TrimSpace(stored.OrderNames[i]))]; ok {
+			appendOrder(m.Id)
+		}
+	}
+
+	return ModelOrderPrefs{
+		PinnedIDs: pinnedOut,
+		OrderIDs:  orderOut,
+	}
+}
+
+func (a *AdminAPI) handleGetOrderPrefs(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	var modelsList []domain.ModelLibraryItem
+	_ = storage.QueryAll(ctx, a.Reader, &modelsList, "IsEnabled = 1")
+	prefs := resolveModelOrderPrefs(a.loadStoredOrderPrefs(ctx), modelsList)
+	writeRawJSON(w, http.StatusOK, prefs)
+}
+
+func (a *AdminAPI) handlePutOrderPrefs(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	raw, err := io.ReadAll(io.LimitReader(r.Body, 256<<10))
+	if err != nil {
+		writeRawJSON(w, http.StatusBadRequest, map[string]string{"message": "读取请求体失败"})
+		return
+	}
+	var in ModelOrderPrefs
+	if err := json.Unmarshal(raw, &in); err != nil {
+		writeRawJSON(w, http.StatusBadRequest, map[string]string{"message": "排序偏好 JSON 格式错误"})
+		return
+	}
+
+	pinnedIDs := normalizeOrderIDList(in.PinnedIDs, nil)
+	pinnedSet := make(map[string]struct{}, len(pinnedIDs))
+	for _, id := range pinnedIDs {
+		pinnedSet[strings.ToLower(id)] = struct{}{}
+	}
+	orderIDs := normalizeOrderIDList(in.OrderIDs, pinnedSet)
+
+	// 记录对应的 ModelName，保证即使模型后续被删除重建（GUID 变更）也能自动保持置顶与顺序。
+	var allModels []domain.ModelLibraryItem
+	_ = storage.QueryAll(ctx, a.Reader, &allModels, "1=1")
+	modelByLowerID := make(map[string]domain.ModelLibraryItem, len(allModels))
+	for _, m := range allModels {
+		modelByLowerID[strings.ToLower(strings.TrimSpace(m.Id))] = m
+	}
+
+	canonicalPinned := make([]string, 0, len(pinnedIDs))
+	pinnedNames := make([]string, 0, len(pinnedIDs))
+	for _, id := range pinnedIDs {
+		if m, ok := modelByLowerID[strings.ToLower(id)]; ok {
+			canonicalPinned = append(canonicalPinned, m.Id)
+			pinnedNames = append(pinnedNames, strings.TrimSpace(m.ModelName))
+		} else {
+			canonicalPinned = append(canonicalPinned, id)
+			pinnedNames = append(pinnedNames, "")
+		}
+	}
+
+	canonicalOrder := make([]string, 0, len(orderIDs))
+	orderNames := make([]string, 0, len(orderIDs))
+	for _, id := range orderIDs {
+		if m, ok := modelByLowerID[strings.ToLower(id)]; ok {
+			canonicalOrder = append(canonicalOrder, m.Id)
+			orderNames = append(orderNames, strings.TrimSpace(m.ModelName))
+		} else {
+			canonicalOrder = append(canonicalOrder, id)
+			orderNames = append(orderNames, "")
+		}
+	}
+
+	var serialized any
+	if len(canonicalPinned) == 0 && len(canonicalOrder) == 0 {
+		serialized = nil
+	} else {
+		payload := storedModelOrderPrefs{
+			PinnedIDs:   canonicalPinned,
+			OrderIDs:    canonicalOrder,
+			PinnedNames: pinnedNames,
+			OrderNames:  orderNames,
+		}
+		buf, merr := json.Marshal(payload)
+		if merr != nil {
+			mvcbind.WriteInternalError(w)
+			return
+		}
+		serialized = string(buf)
+	}
+
+	if _, err := a.Writer.ExecContext(ctx, `UPDATE SystemRuntimeSettings SET DetectionModelOrderJson = ? WHERE Id = 1`, serialized); err != nil {
+		mvcbind.WriteInternalError(w)
+		return
+	}
+
+	writeRawJSON(w, http.StatusOK, ModelOrderPrefs{
+		PinnedIDs: canonicalPinned,
+		OrderIDs:  canonicalOrder,
 	})
 }
 

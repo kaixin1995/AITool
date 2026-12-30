@@ -20,6 +20,7 @@ import (
 
 	"github.com/kaixin1995/AITool/go/internal/domain"
 	"github.com/kaixin1995/AITool/go/internal/netpolicy"
+	"github.com/kaixin1995/AITool/go/internal/pricing"
 	"github.com/kaixin1995/AITool/go/pkg/pluginsdk"
 	oauthcore "github.com/kaixin1995/AITool/go/plugins/oauth/core"
 )
@@ -45,6 +46,8 @@ type PluginDeps struct {
 	Operations netpolicy.OperationPreparer
 	// StateWriter 配额启停与复查排程写入器（nil = 按库默认构造）。
 	StateWriter *oauthcore.StateWriter
+	// Pricing 额度周期成本估算（可空）。
+	Pricing *pricing.Service
 	// Cache 配置变更后的缓存失效（可空）。
 	Cache  CacheInvalidator
 	Logger *slog.Logger
@@ -172,6 +175,9 @@ func (p *Plugin) build() *services {
 	quota := NewQuotaService(d.Writer, d.Reader, refresher, invalidator, state, logger)
 	quota.HTTP, quota.Network, quota.Now = client(30*time.Second), d.Network, p.now()
 	quota.Headers = &DesktopHeaders{Profiles: d.Profiles}
+	if d.Pricing != nil {
+		quota.Pricing = d.Pricing
+	}
 	var policies PolicyStore
 	if ps, ok := d.Operations.(PolicyStore); ok {
 		policies = ps
@@ -181,7 +187,7 @@ func (p *Plugin) build() *services {
 	recovery := &oauthcore.ModelRefetch{Writer: d.Writer, Reader: d.Reader, Invalidator: invalidator,
 		Providers: map[string]oauthcore.RefreshProvider{ProviderKey: refresher}}
 	admin := NewAdminAPI(AdminDeps{Writer: d.Writer, Reader: d.Reader, OAuth: oauth, ModelFetcher: models, Provisioner: provisioner,
-		Quota: quota, Refresher: refresher, ModelRecovery: recovery, Invalidator: invalidator, Network: d.Network, Operations: d.Operations,
+		Quota: quota, Refresher: refresher, ModelRecovery: recovery, Invalidator: invalidator, Pricing: d.Pricing, Network: d.Network, Operations: d.Operations,
 		FeatureEnabled: p.settingEnabled("CodexFeaturesEnabled"), Now: p.now(), Logger: logger})
 	return &services{oauth: oauth, models: models, refresher: refresher, renewal: renewal, quota: quota, provisioner: provisioner,
 		recovery: recovery, admin: admin}

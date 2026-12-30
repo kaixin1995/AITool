@@ -439,17 +439,31 @@ func TestCredentialRefresh(t *testing.T) {
 func TestRenewalRefreshesDueAccounts(t *testing.T) {
 	f := newKFixture(t)
 	ctx := context.Background()
-	// 临期账号（30 分钟内到期；时间统一用 f.clock 避免 wand）。
-	expiring := f.clock.Add(10 * time.Minute)
+	// 临期账号（6 分钟内到期；时间统一用 f.clock 避免时钟漂移）。
+	expiring := f.clock.Add(5 * time.Minute)
 	acct, err := f.prov.ProvisionFromTokens(ctx, ProvisionInput{Email: strPtr("e@example.com"), AccessToken: "stale",
 		RefreshToken: strPtr("rt"), TokenExpiresAt: &expiring}, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
 	// .NET 的 MinRefreshInterval 过滤会跳过「未过期且刚刷新过」的账号：
 	// 把临期账号的 LastRefreshAt 拨老（超出 recentFloor）让本轮真正刷新。
 	if _, err := f.writer.ExecContext(ctx, `UPDATE KimiAccounts SET LastRefreshAt=? WHERE Id=?`,
 		domain.FormatDbTime(f.clock.Add(-6*time.Minute)), acct.Id); err != nil {
 		t.Fatal(err)
 	}
-	// 刚刷新过的账号跳过（未到期 + LastRefreshAt 在 recentFloor 内）。
+	// 15 分钟 TTL 令牌在 5 分钟扫描后仍剩 10 分钟（> 6 分钟提前量），本轮必须跳过避免每 5 分钟死循环刷新。
+	midTTL := f.clock.Add(10 * time.Minute)
+	midAcct, err := f.prov.ProvisionFromTokens(ctx, ProvisionInput{Email: strPtr("m@example.com"), AccessToken: "mid-at",
+		RefreshToken: strPtr("rt-mid"), TokenExpiresAt: &midTTL}, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.writer.ExecContext(ctx, `UPDATE KimiAccounts SET LastRefreshAt=? WHERE Id=?`,
+		domain.FormatDbTime(f.clock.Add(-6*time.Minute)), midAcct.Id); err != nil {
+		t.Fatal(err)
+	}
+	// 远期未到期账号跳过。
 	freshAt := f.clock.Add(time.Hour)
 	fresh, err := f.prov.ProvisionFromTokens(ctx, ProvisionInput{Email: strPtr("f@example.com"), AccessToken: "fresh-at",
 		RefreshToken: strPtr("rt-2"), TokenExpiresAt: &freshAt}, nil, false)
@@ -465,13 +479,19 @@ func TestRenewalRefreshesDueAccounts(t *testing.T) {
 	if deref(f.account(acct.Id).AccessToken) != "refreshed" {
 		t.Fatal("临期账号应刷新")
 	}
+	if site, err := loadSiteT(ctx, f.reader, acct.LinkedSiteId); err != nil || site == nil || site.ApiKey != "refreshed" {
+		t.Fatalf("后台续期后必须同步 Sites.ApiKey，got=%+v err=%v", site, err)
+	}
+	if deref(f.account(midAcct.Id).AccessToken) != "mid-at" {
+		t.Fatal("剩余 10 分钟（> 6m 提前量）的账号应跳过，不得每 5 分钟重复刷新")
+	}
 	if deref(f.account(fresh.Id).AccessToken) != "fresh-at" {
 		t.Fatal("刚刷新过的账号应跳过")
 	}
 	// 刷新失败 → 退避表记录。
 	f.refreshResponder = func(url.Values) (int, string) { return 400, `{"error":"invalid_grant"}` }
-	if _, err := f.writer.ExecContext(ctx, `UPDATE KimiAccounts SET AccessToken='stale2', RefreshToken='rt3', TokenExpiresAt=? WHERE Id=?`,
-		domain.FormatDbTime(time.Now().Add(5*time.Minute)), acct.Id); err != nil {
+	if _, err := f.writer.ExecContext(ctx, `UPDATE KimiAccounts SET AccessToken='stale2', RefreshToken='rt3', TokenExpiresAt=?, LastRefreshAt=? WHERE Id=?`,
+		domain.FormatDbTime(f.clock.Add(4*time.Minute)), domain.FormatDbTime(f.clock.Add(-6*time.Minute)), acct.Id); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := refresher.RefreshDueAccounts(ctx); err != nil {

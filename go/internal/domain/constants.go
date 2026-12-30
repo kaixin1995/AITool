@@ -100,6 +100,7 @@ const (
 	SourceDetectionTask   = "detection-task"
 	SourceClaudeCode      = "claude-code"
 	SourceCodex           = "codex"
+	SourceAntigravity     = "antigravity"
 	SourceOpenCode        = "open-code"
 	SourceZCode           = "zcode"
 	SourceDeepseekHarness = "deepseek-harness"

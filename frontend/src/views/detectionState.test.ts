@@ -108,6 +108,16 @@ describe('Detection 页面状态', () => {
     store.set('aitool.detection.modelOrder.v1', '{invalid-json')
     expect(loadDetectionModelOrderPrefs(mockStorage)).toEqual({ pinnedIds: [], orderIds: [] })
   })
+
+  it('置顶与排序匹配忽略 GUID 大小写差异', () => {
+    const groups = createMultiGroups()
+    const prefs = { pinnedIds: ['M3'], orderIds: ['M4', 'm3', 'M2'] }
+    expect(sortDetectionModelGroups(groups, prefs).map(g => g.modelLibraryItemId))
+      .toEqual(['m3', 'm4', 'm2', 'm1'])
+    const unpinned = togglePinDetectionModel(groups, prefs, 'm3')
+    expect(unpinned.pinnedIds).toEqual([])
+    expect(unpinned.orderIds[0]).toBe('m3')
+  })
   it('使用检测结果即时更新对应站点状态和耗时', () => {
     const groups = createGroups()
 

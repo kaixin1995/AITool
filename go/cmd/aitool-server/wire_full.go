@@ -598,6 +598,7 @@ func setupFullOrMinimalStackWithSecurity(
 	}))
 	googlePlugin := google.NewPlugin(gw.wireGoogleDeps(google.PluginDeps{
 		Writer: backend.Writer(), Reader: backend.Reader(), HTTP: http.DefaultClient,
+		Pricing: pricingSvc,
 		Cache: google.NewCacheAdapter(metaCache.Invalidate), Logger: logger,
 	}))
 	kimiPlugin := kimi.NewPlugin(gw.wireKimiDeps(kimi.PluginDeps{

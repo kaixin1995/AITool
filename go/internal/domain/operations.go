@@ -40,6 +40,7 @@ type SystemRuntimeSettings struct {
 	CodexInspectionCacheEnabled         bool    `db:"CodexInspectionCacheEnabled"     json:"oauthInspectionCacheEnabled"`
 	ResponsesUnknownItemPolicy          *string `db:"ResponsesUnknownItemPolicy"      json:"responsesUnknownItemPolicy"`
 	DefaultAiTargetMappingId            *string `db:"DefaultAiTargetMappingId"       json:"defaultAiTargetMappingId"`
+	DetectionModelOrderJson             *string `db:"DetectionModelOrderJson"        json:"-"`
 }
 
 // EffectiveResponsesUnknownItemPolicy 返回有效的 Responses 未知条目家族策略（缺省/无法识别按 "warn" 处理）。

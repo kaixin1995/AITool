@@ -744,19 +744,21 @@ func TestGoogleSync_DeviceProfileIsolation_ExclusiveDesktop_AndUsageIngest(t *te
 		t.Fatalf("expected list to expose hasDeviceProfile & short fingerprint, got %d %s", wl.Code, wl.Body.String())
 	}
 
-	// 3. Google 用量日志批量幂等入库（复用 ProtocolType=Gemini / Source=proxy / TargetSiteId=LinkedSiteId）
+	// 3. Google 用量日志批量幂等入库（Source=antigravity，且展示名/占位符自动解析为真实上游模型 slug）
+	_, _ = f.db.Writer().Exec(`UPDATE GoogleAccounts SET LastQuotaRawJson=? WHERE Id=?`,
+		`{"models":{"gemini-4-neon-high":{"displayName":"Gemini Neon (High)","model":"MODEL_PLACEHOLDER_M532"}}}`, g1)
 	gUsage, _ := json.Marshal(map[string]any{
 		"entries": []map[string]any{
 			{
 				"eventKey": "agy-req-001", "accountId": g1, "sessionId": "conv-1",
-				"model": "gemini-4-hydrogen", "status": "success",
+				"model": "Gemini Neon (High)", "status": "success",
 				"inputTokens": 1200, "cachedTokens": 3400, "outputTokens": 250,
 				"firstTokenLatencyMs": 420, "totalDurationMs": 2500,
 				"requestedAt": f.now.Format(time.RFC3339),
 			},
 			{
 				"eventKey": "agy-req-002", "accountId": g1, "sessionId": "conv-1",
-				"model": "claude-sonnet-5-5", "status": "error", "errorMessage": "rate limited",
+				"model": "MODEL_PLACEHOLDER_M532", "status": "error", "errorMessage": "rate limited",
 				"requestedAt": f.now.Format(time.RFC3339),
 			},
 		},
@@ -772,12 +774,27 @@ func TestGoogleSync_DeviceProfileIsolation_ExclusiveDesktop_AndUsageIngest(t *te
 	if wu2.Code != http.StatusOK || !strings.Contains(wu2.Body.String(), `"inserted":0`) || !strings.Contains(wu2.Body.String(), `"duplicates":2`) {
 		t.Fatalf("expected google usage idempotent duplicates=2, got %d %s", wu2.Code, wu2.Body.String())
 	}
-	var protoType, mode, src string
-	if err := f.db.Reader().QueryRow(`SELECT ProtocolType, ForwardingMode, Source FROM ProxyUsageLogs WHERE TargetSiteId=? LIMIT 1`, s1).Scan(&protoType, &mode, &src); err != nil {
-		t.Fatalf("query google usage row: %v", err)
+	rows, err := f.db.Reader().Query(`SELECT ProtocolType, ForwardingMode, Source, RequestModel, AttemptedModel FROM ProxyUsageLogs WHERE TargetSiteId=? ORDER BY Status DESC`, s1)
+	if err != nil {
+		t.Fatalf("query google usage rows: %v", err)
 	}
-	if protoType != "Gemini" || mode != "local-direct" || src != domain.SourceProxy {
-		t.Fatalf("unexpected google usage columns: proto=%s mode=%s src=%s", protoType, mode, src)
+	defer rows.Close()
+	rowCount := 0
+	for rows.Next() {
+		var protoType, mode, src, reqModel, attModel string
+		if err := rows.Scan(&protoType, &mode, &src, &reqModel, &attModel); err != nil {
+			t.Fatalf("scan google usage row: %v", err)
+		}
+		rowCount++
+		if protoType != "Gemini" || mode != "local-direct" || src != domain.SourceAntigravity {
+			t.Fatalf("unexpected google usage columns: proto=%s mode=%s src=%s", protoType, mode, src)
+		}
+		if reqModel != "gemini-4-neon-high" || attModel != "gemini-4-neon-high" {
+			t.Fatalf("expected resolved model gemini-4-neon-high, got req=%q att=%q", reqModel, attModel)
+		}
+	}
+	if rowCount != 2 {
+		t.Fatalf("expected 2 google usage rows, got %d", rowCount)
 	}
 
 	// 4. 跨账号设备指纹碰撞硬拒：试图将 g1 正在使用的 machineId 绑定到 g2（即使 force=true）必须 409 profile_conflict
@@ -831,9 +848,9 @@ func TestGoogleSync_DeviceProfileIsolation_ExclusiveDesktop_AndUsageIngest(t *te
 		t.Fatalf("expected codex status 'error' normalized to 'fail', got %q", codexStatus)
 	}
 
-	// 7. 桌面独占账号（IsEnabled=0）回传 Google 用量日志时，绝不触发 SiteUsageHook 唤醒服务端 IP 额度巡检，但仍刷新看板
-	if _, woke := f.sites[s1]; woke {
-		t.Fatalf("desktop-exclusive disabled google account s1 must NOT trigger SiteUsageHook")
+	// 7. 桌面独占账号（IsEnabled=0, ManuallyDisabled=1）回传 Google 用量日志时，同样通知 SiteUsageHook 失效巡检缓存并刷新看板
+	if _, woke := f.sites[s1]; !woke {
+		t.Fatalf("expected google usage ingest to notify SiteUsageHook for site %s", s1)
 	}
 	if f.invCnt < 1 {
 		t.Fatalf("expected AnalyticsInvalidator to fire on google usage ingest")

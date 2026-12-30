@@ -85,6 +85,7 @@ type UnifiedAccount = OAuthAccount & {
   accountKind?: string | null
   projectId?: string | null
   creditAmount?: number | null
+  linkedSiteId?: string | null
   requiresReauth?: boolean
   modelImportSupported?: boolean
 }
@@ -102,7 +103,7 @@ const quotaWindowCards = computed(() => {
   const selected = quotaPeriodAccount.value
   const account = selected ? accounts.value.find(a => a.id === selected.id && a.provider === selected.provider) ?? selected : null
   return (account?.windows ?? [])
-  .filter(w => /^(five-hour|weekly|monthly|window-[12])$/.test(w.id))
+  .filter(w => /^(five-hour|weekly|monthly|window-[12]|gemini-5h|gemini-weekly)$/.test(w.id))
   .map(window => {
     const period = selectedQuotaPeriods.value.find(p => p.windowId === window.id && p.isCurrent)
     // 周期百分比和预测取自同一次额度观测，避免账户列表与周期接口更新先后不同导致显示不一致。
@@ -768,16 +769,19 @@ const modelSyncHint = computed(() => {
     : '只有勾选项会导入或启用，本次清单内未勾选的既有映射会禁用；清单外映射保持不变。'
 })
 
-// —— 批量应用到同组 ——
-// 旧批量接口保留逐项结果；其他账号的权限无法推断，会被跳过。
+// —— 批量应用到同套餐分组（Codex / Antigravity） ——
 const applyToGroup = ref(false)
 const modelGroupAccounts = computed<UnifiedAccount[]>(() => {
   const acc = modelAccount.value
   if (!acc) return []
-  return accounts.value.filter(x => (
-    x.provider === acc.provider
-    && (acc.provider !== 'codex' || (x.planType ?? '') === (acc.planType ?? ''))
-  ))
+  const plan = (acc.planType ?? '').trim().toLowerCase()
+  return accounts.value.filter(x => {
+    if (x.provider !== acc.provider) return false
+    if (acc.provider === 'codex' || acc.provider === 'antigravity') {
+      return (x.planType ?? '').trim().toLowerCase() === plan
+    }
+    return true
+  })
 })
 const modelGroupCount = computed(() => modelGroupAccounts.value.length)
 const modelGroupMode = computed(() => applyToGroup.value && modelGroupCount.value > 1 && canImportModels.value)
@@ -891,16 +895,20 @@ async function loadAccountsRequest(showError: boolean): Promise<void> {
     : []
 
   accounts.value = [...codexAccounts, ...googleAccounts, ...kimiAccounts, ...xaiAccounts, ...deviceAccounts].sort(compareAccountsByProviderAndName)
-  void Promise.allSettled(codexAccounts.map(async account => {
+  const periodTargets: Array<{ id: string; fetch: () => Promise<CodexQuotaPeriod[]> }> = [
+    ...codexAccounts.map(account => ({ id: account.id, fetch: () => api.getCodexQuotaPeriods(account.id) })),
+    ...googleAccounts.map(account => ({ id: account.id, fetch: () => api.getGoogleQuotaPeriods(account.id) }))
+  ]
+  void Promise.allSettled(periodTargets.map(async target => {
     try {
-      const periods = await api.getCodexQuotaPeriods(account.id)
+      const periods = await target.fetch()
       if (requestId !== accountsRequestId) return
-      quotaPeriods.value = { ...quotaPeriods.value, [account.id]: periods }
-      quotaPeriodErrors.value = { ...quotaPeriodErrors.value, [account.id]: false }
+      quotaPeriods.value = { ...quotaPeriods.value, [target.id]: periods }
+      quotaPeriodErrors.value = { ...quotaPeriodErrors.value, [target.id]: false }
     } catch {
       if (requestId === accountsRequestId) {
-        quotaPeriods.value = { ...quotaPeriods.value, [account.id]: [] }
-        quotaPeriodErrors.value = { ...quotaPeriodErrors.value, [account.id]: true }
+        quotaPeriods.value = { ...quotaPeriods.value, [target.id]: [] }
+        quotaPeriodErrors.value = { ...quotaPeriodErrors.value, [target.id]: true }
       }
     }
   }))
@@ -1017,17 +1025,28 @@ function workBuddyBarColor(remainingPercent: number): string {
 }
 
 async function resolveAntigravitySitesSafe(
-  targets: Array<{ id: string; displayName: string; email?: string | null }>
+  targets: Array<{ id: string; displayName: string; email?: string | null; linkedSiteId?: string | null }>
 ): Promise<Record<string, string | null>> {
   if (targets.length === 0) return {}
+  const direct: Record<string, string | null> = {}
+  const fallbackTargets: Array<{ id: string; displayName: string; email?: string | null }> = []
+  for (const acc of targets) {
+    const sid = (acc.linkedSiteId ?? '').trim()
+    if (sid) {
+      direct[acc.id] = sid
+    } else {
+      fallbackTargets.push(acc)
+    }
+  }
+  if (fallbackTargets.length === 0) return direct
   try {
     const [allRes, visibleRes] = await Promise.allSettled([listSites(true), listSites(false)])
     const allSites = allRes.status === 'fulfilled' && Array.isArray(allRes.value) ? allRes.value : []
     const visibleSites = visibleRes.status === 'fulfilled' && Array.isArray(visibleRes.value) ? visibleRes.value : []
-    if (allSites.length === 0) return {}
-    return resolveAntigravitySiteIds(targets, allSites, visibleSites)
+    if (allSites.length === 0) return direct
+    return { ...direct, ...resolveAntigravitySiteIds(fallbackTargets, allSites, visibleSites) }
   } catch {
-    return {}
+    return direct
   }
 }
 
@@ -1864,7 +1883,10 @@ async function openFetchModels(acc: UnifiedAccount): Promise<void> {
   modelAccount.value = acc
   modelList.value = []
   checkedModels.value = []
-  applyToGroup.value = false
+  const hasKnownPlan = (acc.planType ?? '').trim() !== ''
+  applyToGroup.value = (acc.provider === 'codex' || acc.provider === 'antigravity')
+    && hasKnownPlan
+    && modelGroupCount.value > 1
   modelModal.value = true
   modelLoading.value = true
   try {
@@ -1972,9 +1994,9 @@ async function handleImportModels(): Promise<void> {
         throw new Error('该厂商不支持导入模型')
       }
       if (summary.failed > 0) {
-        message.warning(`已应用到 ${summary.succeeded} 个账号，${summary.failed} 个未同步：账号模型权限可能不同，请逐账号拉取并同步`)
+        message.warning(`已同步应用到 ${summary.succeeded} 个账号，${summary.failed} 个失败，请稍后重试或单独检查`)
       } else {
-        message.success(`已应用到 ${summary.succeeded} 个账号`)
+        message.success(`已同步应用到同套餐 ${summary.succeeded} 个账号`)
       }
     } else if (deviceVendorOf(modelAccount.value.provider)) {
       await importSelectedDeviceModels(
@@ -2451,41 +2473,6 @@ onUnmounted(() => {
                 </div>
 
                 <div v-if="acc.provider === 'antigravity'" class="oauth-ag-panel">
-                  <div class="oauth-ag-models-row">
-                    <template v-if="antigravityGoogleModels(acc).length > 0">
-                      <div class="oauth-ag-model-chips">
-                        <span
-                          v-for="modelName in antigravityGoogleModels(acc).slice(0, 2)"
-                          :key="modelName"
-                          class="oauth-ag-model-chip"
-                          :title="modelName"
-                        >{{ modelName }}</span>
-                        <NPopover v-if="antigravityGoogleModels(acc).length > 2" trigger="hover" placement="top">
-                          <template #trigger>
-                            <span class="oauth-ag-model-more">+{{ antigravityGoogleModels(acc).length - 2 }}</span>
-                          </template>
-                          <div class="oauth-ag-model-popover">
-                            <div class="oauth-ag-model-popover-title">已启用 Google / Gemini 模型（{{ antigravityGoogleModels(acc).length }}）</div>
-                            <div class="oauth-ag-model-popover-list">
-                              <span v-for="m in antigravityGoogleModels(acc)" :key="m" class="oauth-ag-model-chip">{{ m }}</span>
-                            </div>
-                          </div>
-                        </NPopover>
-                      </div>
-                    </template>
-                    <button
-                      v-else
-                      type="button"
-                      class="oauth-ag-models-empty"
-                      @click.stop="openFetchModels(acc)"
-                    >暂无 Gemini 模型 · 导入 ›</button>
-                    <span
-                      v-if="antigravityCardStats[acc.id]?.week?.totalCostUsd != null && antigravityCardStats[acc.id]!.week!.totalCostUsd! > 0"
-                      class="oauth-ag-cost-pill"
-                      :title="`本周估算 ${formatTotalCost(antigravityCardStats[acc.id]!.week!.totalCostUsd)}`"
-                    >本周 {{ formatTotalCost(antigravityCardStats[acc.id]!.week!.totalCostUsd) }}</span>
-                  </div>
-
                   <div v-if="antigravityGoogleWindows(acc).length > 0" class="oauth-ag-quota-list">
                     <div
                       v-for="w in antigravityGoogleWindows(acc)"
@@ -2517,56 +2504,28 @@ onUnmounted(() => {
                         :border-radius="4"
                       />
                       <div v-else class="oauth-ag-quota-empty-bar">暂无进度数据，请刷新额度</div>
+                      <button
+                        v-if="currentPeriod(acc, w.id)"
+                        class="oauth-period-trigger oauth-ag-period-trigger"
+                        type="button"
+                        @click.stop="openQuotaPeriods(acc)"
+                      >
+                        <span>本周期 {{ formatCompactCount(currentPeriod(acc, w.id)!.requestCount) }} 次</span>
+                        <strong>{{ formatPeriodTokens(currentPeriod(acc, w.id)!.totalTokens) }}</strong>
+                        <span class="oauth-period-arrow">查看 ›</span>
+                      </button>
+                      <button
+                        v-else-if="/^(gemini-5h|gemini-weekly)$/.test(w.id)"
+                        class="oauth-period-unavailable"
+                        type="button"
+                        @click.stop="openQuotaPeriods(acc)"
+                      >{{ quotaPeriodErrors[acc.id] ? '周期用量加载失败 · 查看' : '周期用量等待额度刷新 · 查看' }}</button>
                     </div>
                   </div>
                   <div v-else class="oauth-ag-quota-empty">
                     <span>暂无 Gemini 额度数据</span>
                     <small>点击下方刷新按钮获取最新谷歌配额</small>
                   </div>
-
-                  <button
-                    type="button"
-                    class="oauth-ag-traffic-card"
-                    @click.stop="openAntigravityStats(acc)"
-                  >
-                    <div class="oauth-ag-traffic-metrics">
-                      <div class="oauth-ag-metric">
-                        <span class="oauth-ag-metric-label">今日请求</span>
-                        <strong class="oauth-ag-metric-value">
-                          {{ antigravityCardStats[acc.id]?.day ? `${formatCompactCount(antigravityCardStats[acc.id]!.day!.totalRequests)} 次` : (antigravityCardStats[acc.id]?.loading ? '…' : '0 次') }}
-                        </strong>
-                      </div>
-                      <div class="oauth-ag-metric">
-                        <span class="oauth-ag-metric-label">今日 Token</span>
-                        <strong class="oauth-ag-metric-value">
-                          {{ antigravityCardStats[acc.id]?.day ? formatPeriodTokens(antigravityCardStats[acc.id]!.day!.totalTokens) : (antigravityCardStats[acc.id]?.loading ? '…' : '0') }}
-                        </strong>
-                      </div>
-                      <div class="oauth-ag-metric">
-                        <span class="oauth-ag-metric-label">今日金额</span>
-                        <strong class="oauth-ag-metric-value accent">
-                          {{ antigravityCardStats[acc.id]?.day?.totalCostUsd != null ? formatTotalCost(antigravityCardStats[acc.id]!.day!.totalCostUsd) : (antigravityCardStats[acc.id]?.loading ? '…' : formatTotalCost(0)) }}
-                        </strong>
-                      </div>
-                    </div>
-                    <div class="oauth-ag-traffic-foot">
-                      <span class="oauth-ag-traffic-sub">
-                        <template v-if="antigravityCardStats[acc.id]?.week">
-                          本周 {{ formatCompactCount(antigravityCardStats[acc.id]!.week!.totalRequests) }} 次 · {{ formatPeriodTokens(antigravityCardStats[acc.id]!.week!.totalTokens) }} · 成功率 {{ Math.round(antigravityCardStats[acc.id]!.week!.successRate) }}%
-                        </template>
-                        <template v-else-if="antigravityCardStats[acc.id]?.loading">
-                          正在加载流量统计…
-                        </template>
-                        <template v-else-if="antigravityCardStats[acc.id]?.loaded && !antigravityCardStats[acc.id]?.siteId">
-                          点击查看额度详情
-                        </template>
-                        <template v-else>
-                          查看流量统计与谷歌模型明细
-                        </template>
-                      </span>
-                      <span class="oauth-period-arrow">流量与额度 ›</span>
-                    </div>
-                  </button>
                 </div>
 
                 <div v-else-if="isWorkBuddyProvider(acc.provider)" class="oauth-wb-panel">
@@ -2696,7 +2655,7 @@ onUnmounted(() => {
                     </template>
                     <div v-if="w.resetLabel" class="oauth-window-reset">于 {{ w.resetLabel }}</div>
                     <button v-if="acc.provider === 'codex' && currentPeriod(acc, w.id)" class="oauth-period-trigger" type="button" @click.stop="openQuotaPeriods(acc)">
-                      <span>本周期 Token</span><strong>{{ formatPeriodTokens(currentPeriod(acc, w.id)!.totalTokens) }}</strong><span class="oauth-period-arrow">查看 ›</span>
+                      <span>本周期 {{ formatCompactCount(currentPeriod(acc, w.id)!.requestCount) }} 次</span><strong>{{ formatPeriodTokens(currentPeriod(acc, w.id)!.totalTokens) }}</strong><span class="oauth-period-arrow">查看 ›</span>
                     </button>
                     <button v-else-if="acc.provider === 'codex' && /^(five-hour|weekly|monthly|window-[12])$/.test(w.id)" class="oauth-period-unavailable" type="button" @click.stop="openQuotaPeriods(acc)">{{ quotaPeriodErrors[acc.id] ? '周期用量加载失败 · 查看' : '周期用量等待额度刷新 · 查看' }}</button>
                   </div>
@@ -3009,11 +2968,19 @@ onUnmounted(() => {
         </section>
       </div>
       <NEmpty v-else description="暂无额度窗口，请先刷新额度" />
-      <div class="quota-period-note">
+      <div class="quota-period-note quota-period-note-bar">
         <NPopover trigger="click" :style="{ maxWidth: '320px' }">
           <template #trigger><button type="button" class="quota-projection-info">统计说明 ⓘ</button></template>
-          模型明细按实际调用汇总；上游没有提供各模型独立的额度扣减比例。请求数与成功率按上游调用尝试统计。参考金额按模型价格表估算，并非 Codex 订阅实际账单；当前周期使用当前价格表，上个周期使用最后保存时的价格。日志清理、外部使用或中断请求可能造成缺失。周期开始时间为推算值，不同窗口的用量会重叠，请勿相加。
+          模型明细按实际调用汇总；上游没有提供各模型独立的额度扣减比例。请求数与成功率按上游调用尝试统计。参考金额按模型价格表估算，并非订阅实际账单；当前周期使用当前价格表，上个周期使用最后保存时的价格。日志清理、外部使用或中断请求可能造成缺失。周期开始时间为推算值，不同窗口的用量会重叠，请勿相加。
         </NPopover>
+        <button
+          v-if="quotaPeriodAccount?.provider === 'antigravity'"
+          type="button"
+          class="quota-projection-info"
+          @click="quotaPeriodModal = false; openAntigravityStats(quotaPeriodAccount)"
+        >
+          按日/周/月流量统计 ›
+        </button>
       </div>
     </NModal>
 
@@ -3275,7 +3242,13 @@ onUnmounted(() => {
           </div>
           <div class="oauth-model-hint">{{ modelSyncHint }}</div>
           <div v-if="canImportModels && modelGroupCount > 1" class="oauth-model-group-apply">
-            各账号的模型权限可能不同，请逐账号拉取并同步模型，其他账号不会自动应用。
+            <NCheckbox
+              v-if="modelAccount?.provider === 'codex' || modelAccount?.provider === 'antigravity'"
+              v-model:checked="applyToGroup"
+            >
+              同步应用到同套餐（{{ modelAccount?.planType || '默认' }}）全部 {{ modelGroupCount }} 个账号：{{ modelGroupAccounts.map(a => a.displayName).join('、') }}
+            </NCheckbox>
+            <span v-else>各账号的模型权限可能不同，请逐账号拉取并同步模型，其他账号不会自动应用。</span>
           </div>
           <div class="oauth-model-list-header">
             <span class="col-check"></span>
@@ -3317,8 +3290,8 @@ onUnmounted(() => {
               <NButton type="primary" :disabled="!canSubmitModelSync" :loading="modelLoading">{{ isCodexImportOnly ? `导入到组（${modelGroupCount} 个账号）` : `应用到组（${modelGroupCount} 个账号）` }}</NButton>
             </template>
             {{ isCodexImportOnly
-              ? `将把勾选项导入到：${modelGroupAccounts.map(a => a.displayName).join('、')}。Codex 只增：未勾选项不会被导入或停用，仅源账号会被写入；各账号模型权限可能不同。确定继续？`
-              : `将应用到：${modelGroupAccounts.map(a => a.displayName).join('、')}。未勾选的清单内模型会被禁用；各账号模型权限可能不同。确定继续？` }}
+              ? `将把勾选项同步导入到同套餐（${modelAccount?.planType || '默认'}）的 ${modelGroupCount} 个账号：${modelGroupAccounts.map(a => a.displayName).join('、')}。Codex 只增：未勾选项不会被导入或停用。确定继续？`
+              : `将把当前模型选择同步应用到同套餐（${modelAccount?.planType || '默认'}）的 ${modelGroupCount} 个账号：${modelGroupAccounts.map(a => a.displayName).join('、')}。清单内未勾选的既有映射会被禁用。确定继续？` }}
           </NPopconfirm>
           <NButton v-else-if="canImportModels" type="primary" :disabled="!canSubmitModelSync" :loading="modelLoading" @click="handleImportModels">
             <template v-if="modelGroupMode">{{ isCodexImportOnly ? `导入到组（${modelGroupCount} 个账号）` : `应用到组（${modelGroupCount} 个账号）` }}</template>
@@ -3815,7 +3788,7 @@ onUnmounted(() => {
 }
 
 .oauth-card.disabled .oauth-window,
-.oauth-card.disabled .oauth-ag-quota-list,
+.oauth-card.disabled .oauth-ag-quota-item,
 .oauth-card.disabled .oauth-ag-traffic-card,
 .oauth-card.disabled .oauth-wb-group,
 .oauth-card.disabled .oauth-wb-total-card {
@@ -4060,6 +4033,7 @@ onUnmounted(() => {
 .oauth-period-unavailable { padding: 0; border: 0; background: none; color: var(--text-color-secondary); text-align: left; cursor: pointer; }
 .quota-period-note { color: var(--text-color-secondary); font-size: 12px; line-height: 1.7; }
 .quota-period-note { margin-top: 16px; }
+.quota-period-note-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .quota-dashboard-list { display: grid; gap: 14px; max-height: min(70vh, 720px); overflow-y: auto; padding: 1px 3px 1px 1px; }
 .quota-dashboard { padding: 14px; border: 1px solid var(--border-color-global); border-radius: 10px; }
 .quota-window-empty { padding: 24px 0 10px; color: var(--text-color-secondary); font-size: 12px; text-align: center; }
@@ -4318,16 +4292,25 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 10px 12px;
-  border-radius: 10px;
-  background: var(--bg-surface-soft);
-  border: 1px solid var(--border-color-global);
 }
 
 .oauth-ag-quota-item {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 7px;
+  padding: 12px 14px;
+  border: 1px solid var(--border-color-soft);
+  border-radius: 10px;
+  background: var(--bg-surface-soft);
+  box-sizing: border-box;
+}
+
+.oauth-ag-quota-item :deep(.n-progress-graph-line-rail) {
+  background: color-mix(in srgb, var(--border-color-global) 75%, transparent);
+}
+
+.oauth-ag-period-trigger {
+  margin-top: 2px;
 }
 
 .oauth-ag-quota-head {
@@ -4684,7 +4667,7 @@ onUnmounted(() => {
   font-weight: 600;
 }
 
-[data-theme='dark'] .oauth-ag-cost-pill {
+:global([data-theme='dark']) .oauth-ag-cost-pill {
   background: color-mix(in srgb, #818cf8 18%, transparent);
   color: #a5b4fc;
 }

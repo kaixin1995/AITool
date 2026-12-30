@@ -215,3 +215,146 @@ func TestProbeResponsesAnthropicAndCascadeHeaders(t *testing.T) {
 		t.Fatalf("expected mapping emulation override claude_code, got %q", c1.Target.ClientEmulation)
 	}
 }
+
+func TestDetectionOrderPrefsPersistenceAcrossRestartAndModelRecreate(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "order_prefs.db")
+	b, err := sqlite.Open(dbPath, nil)
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	if err := b.InitializeDatabase(ctx); err != nil {
+		t.Fatalf("init db: %v", err)
+	}
+
+	now := domain.FormatDbTime(time.Now().UTC())
+	siteID := "11111111-aaaa-1111-1111-111111111111"
+	mAlpha := "aaaaaaaa-1111-1111-1111-111111111111"
+	mBeta := "bbbbbbbb-2222-2222-2222-222222222222"
+	mLuna := "cccccccc-3333-3333-3333-333333333333"
+	if _, err := b.Writer().ExecContext(ctx,
+		`INSERT INTO Sites(Id, Name, BaseUrl, EndpointPathMode, ApiKey, ProtocolType, SupportsOpenAi, SupportsAnthropic, SupportsResponses, IsEnabled, CreatedAt, ClientEmulation)
+		 VALUES(?,'S1','https://s1.invalid/v1','standard-root','sk-1','openai',1,0,0,1,?,'default')`, siteID, now); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range []struct{ id, name string }{
+		{mAlpha, "alpha-model"},
+		{mBeta, "beta-model"},
+		{mLuna, "gpt-6-luna"},
+	} {
+		if _, err := b.Writer().ExecContext(ctx,
+			`INSERT INTO ModelLibraryItems(Id, ModelName, DisplayName, ModelType, OverrideReasoningEffort, ClientEmulation, IsEnabled, CreatedAt)
+			 VALUES(?,?,?,'chat','','default',1,?)`, m.id, m.name, m.name, now); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := b.Writer().ExecContext(ctx,
+			`INSERT INTO SiteModelMappings(Id, SiteId, ModelLibraryItemId, RemoteModelName, LastStatus, MaxConcurrency, IsEnabled, ClientEmulation)
+			 VALUES(?,?,?,?,'unknown',0,1,'default')`, "map-"+m.id[:8], siteID, m.id, m.name); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	pl := NewPlugin(Deps{Writer: b.Writer(), Reader: b.Reader(), Forwarder: &fakeForwarder{}})
+	r := chi.NewRouter()
+	r.Route(AdminDetectionPrefix, pl.Admin().MountDetection)
+
+	// 1. PUT 置顶 gpt-6-luna（传入大写 GUID 校验大小写归一化与去重）
+	putBody := `{"pinnedIds":["` + strings.ToUpper(mLuna) + `","` + mLuna + `"],"orderIds":["` + mBeta + `","` + mLuna + `","` + mAlpha + `"]}`
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/admin/detection/order-prefs", strings.NewReader(putBody)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("put order-prefs status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var saved ModelOrderPrefs
+	if err := json.Unmarshal(rec.Body.Bytes(), &saved); err != nil {
+		t.Fatal(err)
+	}
+	if len(saved.PinnedIDs) != 1 || saved.PinnedIDs[0] != mLuna {
+		t.Fatalf("expected canonical pinned=[%s], got %+v", mLuna, saved.PinnedIDs)
+	}
+	if len(saved.OrderIDs) != 2 || saved.OrderIDs[0] != mBeta || saved.OrderIDs[1] != mAlpha {
+		t.Fatalf("expected order=[beta, alpha], got %+v", saved.OrderIDs)
+	}
+
+	// 2. 模拟服务重启：关闭数据库与插件并重新打开
+	_ = pl.Stop(ctx)
+	_ = b.Close()
+
+	b2, err := sqlite.Open(dbPath, nil)
+	if err != nil {
+		t.Fatalf("reopen db: %v", err)
+	}
+	defer b2.Close()
+	if err := b2.InitializeDatabase(ctx); err != nil {
+		t.Fatalf("re-init db: %v", err)
+	}
+	pl2 := NewPlugin(Deps{Writer: b2.Writer(), Reader: b2.Reader(), Forwarder: &fakeForwarder{}})
+	defer pl2.Stop(ctx)
+	r2 := chi.NewRouter()
+	r2.Route(AdminDetectionPrefix, pl2.Admin().MountDetection)
+
+	rec = httptest.NewRecorder()
+	r2.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/admin/detection/matrix", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("matrix after restart status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var matrix struct {
+		ModelGroups []struct {
+			ModelLibraryItemID string `json:"modelLibraryItemId"`
+			ModelName          string `json:"modelName"`
+		} `json:"modelGroups"`
+		OrderPrefs ModelOrderPrefs `json:"orderPrefs"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &matrix); err != nil {
+		t.Fatal(err)
+	}
+	if len(matrix.ModelGroups) != 3 ||
+		matrix.ModelGroups[0].ModelName != "gpt-6-luna" ||
+		matrix.ModelGroups[1].ModelName != "beta-model" ||
+		matrix.ModelGroups[2].ModelName != "alpha-model" {
+		t.Fatalf("matrix order lost after restart: %+v", matrix.ModelGroups)
+	}
+	if len(matrix.OrderPrefs.PinnedIDs) != 1 || matrix.OrderPrefs.PinnedIDs[0] != mLuna {
+		t.Fatalf("orderPrefs lost after restart: %+v", matrix.OrderPrefs)
+	}
+
+	// 3. 模拟模型被重建（新 GUID，同名 gpt-6-luna），置顶应按 ModelName 自动衔接
+	mLunaNew := "dddddddd-4444-4444-4444-444444444444"
+	if _, err := b2.Writer().ExecContext(ctx, `UPDATE ModelLibraryItems SET Id=? WHERE Id=?`, mLunaNew, mLuna); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b2.Writer().ExecContext(ctx, `UPDATE SiteModelMappings SET ModelLibraryItemId=? WHERE ModelLibraryItemId=?`, mLunaNew, mLuna); err != nil {
+		t.Fatal(err)
+	}
+	rec = httptest.NewRecorder()
+	r2.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/admin/detection/matrix", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("matrix after model recreate status=%d", rec.Code)
+	}
+	matrix.ModelGroups = nil
+	matrix.OrderPrefs = ModelOrderPrefs{}
+	_ = json.Unmarshal(rec.Body.Bytes(), &matrix)
+	if len(matrix.ModelGroups) != 3 || matrix.ModelGroups[0].ModelLibraryItemID != mLunaNew {
+		t.Fatalf("expected recreated gpt-6-luna to stay pinned first, got %+v", matrix.ModelGroups)
+	}
+	if len(matrix.OrderPrefs.PinnedIDs) != 1 || matrix.OrderPrefs.PinnedIDs[0] != mLunaNew {
+		t.Fatalf("expected pinnedIds remapped to %s, got %+v", mLunaNew, matrix.OrderPrefs)
+	}
+
+	// 4. 恢复默认排序后，数据库置空且矩阵回到字母顺序
+	rec = httptest.NewRecorder()
+	r2.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/admin/detection/order-prefs", strings.NewReader(`{"pinnedIds":[],"orderIds":[]}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("reset status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	r2.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/admin/detection/matrix", nil))
+	matrix.ModelGroups = nil
+	_ = json.Unmarshal(rec.Body.Bytes(), &matrix)
+	if len(matrix.ModelGroups) != 3 ||
+		matrix.ModelGroups[0].ModelName != "alpha-model" ||
+		matrix.ModelGroups[1].ModelName != "beta-model" ||
+		matrix.ModelGroups[2].ModelName != "gpt-6-luna" {
+		t.Fatalf("expected default alphabetical order after reset, got %+v", matrix.ModelGroups)
+	}
+}

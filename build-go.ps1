@@ -10,6 +10,7 @@
 #>
 param(
     [string]$Version = "",
+    [switch]$BumpPatch,
     [string]$OutputDir = "dist",
     [switch]$EmbedFrontend,
     [switch]$IncludeWasm,
@@ -33,16 +34,33 @@ if ([string]::IsNullOrWhiteSpace($GoBin)) {
     }
 }
 
+$verFile = Join-Path $GoDir "internal\config\version.go"
 if ([string]::IsNullOrWhiteSpace($Version)) {
-    $verFile = Join-Path $GoDir "internal\config\version.go"
     if (Test-Path $verFile) {
-        $m = Select-String -Path $verFile -Pattern 'Version\s*=\s*"([^"]+)"' | Select-Object -First 1
+        $m = Select-String -Path $verFile -Pattern '(?:DefaultVersion|Version)\s*=\s*"([^"]+)"' | Select-Object -First 1
         if ($m -and $m.Matches.Count -gt 0) {
             $Version = $m.Matches[0].Groups[1].Value.Trim()
         }
     }
     if ([string]::IsNullOrWhiteSpace($Version)) {
         $Version = "2.0.0"
+    }
+}
+if ($BumpPatch) {
+    $parts = $Version.TrimStart('v') -split '\.'
+    if ($parts.Length -ge 2 -and ($parts[-1] -match '^\d+$')) {
+        $parts[-1] = ([int]$parts[-1] + 1).ToString()
+        $Version = ($parts -join '.')
+        if (Test-Path $verFile) {
+            $verContent = Get-Content -Raw -Encoding UTF8 $verFile
+            $updatedContent = [regex]::Replace($verContent, '((?:DefaultVersion|Version)\s*=\s*")([^"]+)(")', { param($mm) $mm.Groups[1].Value + $Version + $mm.Groups[3].Value }, 1)
+            if ($updatedContent -ne $verContent) {
+                [System.IO.File]::WriteAllText($verFile, $updatedContent, [System.Text.UTF8Encoding]::new($false))
+                Write-Host "[version] 已自动递增版本号并同步至 version.go -> $Version" -ForegroundColor Cyan
+            }
+        }
+    } else {
+        throw "无法递增版本号 '$Version'，请使用数字点分格式（如 2.2.4）"
     }
 }
 $BuildTime = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")

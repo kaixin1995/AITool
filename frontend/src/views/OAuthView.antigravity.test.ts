@@ -18,7 +18,8 @@ vi.mock('naive-ui', () => ({
 }))
 vi.mock('@/api/oauth', async (original) => ({
   ...await original<typeof import('@/api/oauth')>(),
-  listOAuthAccounts: vi.fn(), listGoogleAccounts: vi.fn(), listKimiAccounts: vi.fn(), listXaiAccounts: vi.fn()
+  listOAuthAccounts: vi.fn(), listGoogleAccounts: vi.fn(), listKimiAccounts: vi.fn(), listXaiAccounts: vi.fn(),
+  getGoogleQuotaPeriods: vi.fn()
 }))
 vi.mock('@/api/deviceOauth', async (original) => ({
   ...await original<typeof import('@/api/deviceOauth')>(), fetchDeviceOAuthAccounts: vi.fn(), fetchDeviceOAuthVendors: vi.fn()
@@ -39,6 +40,8 @@ vi.mock('@/api/analytics', async (original) => ({
 interface AntigravityOAuthSetup {
   accounts: Ref<Array<api.GoogleAccountSummary & { provider: string }>>
   accountTableRows: Ref<Array<{ id: string; windows: Array<{ label: string }> }>>
+  quotaPeriods: Ref<Record<string, api.CodexQuotaPeriod[]>>
+  quotaWindowCards: Ref<Array<{ window: { id: string }; period?: { requestCount: number; totalTokens: number } }>>
   antigravityCardStats: Ref<Record<string, { siteId: string | null; day: { totalRequests: number } | null; week: { totalRequests: number } | null; loading: boolean; loaded: boolean }>>
   antigravityStatsModal: Ref<boolean>
   antigravityStatsLoading: Ref<boolean>
@@ -48,6 +51,7 @@ interface AntigravityOAuthSetup {
   antigravityModalLogsPartial: Ref<boolean>
   antigravityGoogleWindows(acc: unknown): Array<{ id: string; label: string }>
   antigravityGoogleModels(acc: unknown): string[]
+  openQuotaPeriods(acc: unknown): void
   openAntigravityStats(acc: unknown): Promise<void>
 }
 
@@ -79,6 +83,7 @@ beforeEach(() => {
   vi.mocked(api.listOAuthAccounts).mockResolvedValue([])
   vi.mocked(api.listKimiAccounts).mockResolvedValue([])
   vi.mocked(api.listXaiAccounts).mockResolvedValue([])
+  vi.mocked(api.getGoogleQuotaPeriods).mockResolvedValue([])
   vi.mocked(deviceApi.fetchDeviceOAuthAccounts).mockResolvedValue([])
   vi.mocked(deviceApi.fetchDeviceOAuthVendors).mockResolvedValue([{ vendorKey: 'claude', label: 'Claude', chatSupported: true, modelFetchSupported: true }])
   vi.mocked(getAccountNetworkCapabilities).mockResolvedValue({ ready: false })
@@ -115,8 +120,11 @@ describe('OAuthView Antigravity card & traffic modal integration', () => {
     createdAt: '2026-11-20T00:00:00Z'
   }
 
-  it('filters out Claude buckets/models on both cards and table rows and keeps card grid dimensions untouched', async () => {
+  it('filters out Claude buckets/models on both cards and table rows, hides card model chips and traffic box, and keeps card grid dimensions untouched', async () => {
     expect(oauthTemplate).toContain("v-if=\"acc.provider === 'antigravity'\" class=\"oauth-ag-panel\"")
+    expect(oauthTemplate).not.toContain('class="oauth-ag-models-row"')
+    expect(oauthTemplate).not.toContain('class="oauth-ag-traffic-card"')
+    expect(oauthTemplate).toContain('oauth-ag-period-trigger')
     expect(oauthTemplate).toContain('min-height: 440px;')
 
     vi.mocked(api.listGoogleAccounts).mockResolvedValue([googleAccount])
@@ -227,5 +235,53 @@ describe('OAuthView Antigravity card & traffic modal integration', () => {
     expect(state.antigravityModalFromFallbackLogs.value).toBe(true)
     expect(state.antigravityModalLogsPartial.value).toBe(false)
     expect(state.antigravityModalModels.value.map(m => m.model)).toEqual(['gemini-3-flash'])
+  })
+
+  it('loads 5H and weekly quota periods for Antigravity accounts and resolves linkedSiteId directly', async () => {
+    const dualWithSite: api.GoogleAccountSummary = {
+      ...googleAccount,
+      linkedSiteId: 'site-direct-1',
+      windows: [
+        { id: 'gemini-5h', label: 'Gemini 5H', usedPercent: 20, resetLabel: '4小时后重置' },
+        { id: 'gemini-weekly', label: 'Gemini 周配额', usedPercent: 10, resetLabel: '6天后重置' }
+      ]
+    }
+    vi.mocked(api.listGoogleAccounts).mockResolvedValue([dualWithSite])
+    vi.mocked(api.getGoogleQuotaPeriods).mockResolvedValue([
+      {
+        id: 'p-5h', windowId: 'gemini-5h', label: 'Gemini 5H',
+        startAt: '2026-12-29T10:00:00Z', resetAt: '2026-12-29T15:00:00Z', endAt: null,
+        firstObservedAt: '2026-12-29T10:05:00Z', lastObservedAt: '2026-12-29T11:00:00Z',
+        aggregatedAt: '2026-12-29T11:00:00Z', usedPercent: 20, boundaryUncertain: false, isCurrent: true,
+        inputTokens: 1000, cachedTokens: 2000, outputTokens: 300, totalTokens: 3300,
+        requestCount: 5, successCount: 5, lastUsageAt: '2026-12-29T10:59:00Z',
+        unknownCount: 0, estimatedCostUsd: null, unpricedCount: 5, models: []
+      },
+      {
+        id: 'p-wk', windowId: 'gemini-weekly', label: 'Gemini 周配额',
+        startAt: '2026-12-25T10:00:00Z', resetAt: '2027-01-01T10:00:00Z', endAt: null,
+        firstObservedAt: '2026-12-29T10:05:00Z', lastObservedAt: '2026-12-29T11:00:00Z',
+        aggregatedAt: '2026-12-29T11:00:00Z', usedPercent: 10, boundaryUncertain: false, isCurrent: true,
+        inputTokens: 5000, cachedTokens: 10000, outputTokens: 1500, totalTokens: 16500,
+        requestCount: 18, successCount: 18, lastUsageAt: '2026-12-29T10:59:00Z',
+        unknownCount: 0, estimatedCostUsd: null, unpricedCount: 18, models: []
+      }
+    ])
+    vi.mocked(usageLogsApi.getUsageLogSummary).mockResolvedValue({
+      totalRequests: 5, failedRequests: 0, successRate: 100, totalTokens: 3300, totalCostUsd: 0, maxDurationMs: 900
+    })
+
+    const state = await mountOAuth()
+    await flushAsync()
+
+    expect(api.getGoogleQuotaPeriods).toHaveBeenCalledWith('ag-1')
+    expect(sitesApi.listSites).not.toHaveBeenCalled()
+    expect(state.antigravityCardStats.value['ag-1']?.siteId).toBe('site-direct-1')
+    expect(state.quotaPeriods.value['ag-1']).toHaveLength(2)
+
+    state.openQuotaPeriods(state.accounts.value[0])
+    expect(state.quotaWindowCards.value.map(c => c.window.id)).toEqual(['gemini-5h', 'gemini-weekly'])
+    expect(state.quotaWindowCards.value[0].period?.requestCount).toBe(5)
+    expect(state.quotaWindowCards.value[1].period?.totalTokens).toBe(16500)
   })
 })

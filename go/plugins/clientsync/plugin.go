@@ -796,6 +796,7 @@ func (p *Plugin) handleIngestCodexUsageLogs(w http.ResponseWriter, r *http.Reque
 		writeSyncError(w, http.StatusInternalServerError, "加载 Codex 站点映射失败", domain.ErrInternal)
 		return
 	}
+	codexModelAliases := p.loadModelLibraryDisplayMap(r.Context())
 
 	tx, err := p.d.Writer.BeginTx(r.Context(), nil)
 	if err != nil {
@@ -883,6 +884,8 @@ func (p *Plugin) handleIngestCodexUsageLogs(w http.ResponseWriter, r *http.Reque
 		model := strings.TrimSpace(e.Model)
 		if model == "" {
 			model = "codex"
+		} else if canonical, ok := codexModelAliases[strings.ToLower(model)]; ok && canonical != "" {
+			model = canonical
 		}
 		if len(model) > 190 {
 			model = model[:190]
@@ -1346,11 +1349,12 @@ func (p *Plugin) handleIngestGoogleUsageLogs(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	acctToSite, validSites, enabledSites, err := p.loadGoogleSiteLookup(r.Context())
+	acctToSite, validSites, err := p.loadGoogleSiteLookup(r.Context())
 	if err != nil {
 		writeSyncError(w, http.StatusInternalServerError, "加载 Google 站点映射失败", domain.ErrInternal)
 		return
 	}
+	modelResolver, _ := google.BuildModelAliasResolver(r.Context(), p.d.Reader)
 
 	tx, err := p.d.Writer.BeginTx(r.Context(), nil)
 	if err != nil {
@@ -1437,6 +1441,10 @@ func (p *Plugin) handleIngestGoogleUsageLogs(w http.ResponseWriter, r *http.Requ
 		model := strings.TrimSpace(e.Model)
 		if model == "" {
 			model = "antigravity"
+		} else if modelResolver != nil {
+			if resolved, ok := modelResolver.Resolve(e.AccountID, targetSiteID, model); ok && resolved != "" {
+				model = resolved
+			}
 		}
 		if len(model) > 190 {
 			model = model[:190]
@@ -1481,7 +1489,7 @@ func (p *Plugin) handleIngestGoogleUsageLogs(w http.ResponseWriter, r *http.Requ
 
 		res, ierr := stmt.ExecContext(r.Context(),
 			rowID, sessionDigest, nil, reqID, codexLocalAccessKeyID, "Gemini", "local-direct",
-			model, model, targetSiteID, status, domain.SourceProxy, 0, 0,
+			model, model, targetSiteID, status, domain.SourceAntigravity, 0, 0,
 			1, 1, 0, errMsg, httpCode, errCat,
 			inTok, cachedTok, outTok, totalTok, boolToInt(e.IsStreaming), 0,
 			ttft, streamDur, totalDur, effort, domain.FormatDbTime(reqAt),
@@ -1508,12 +1516,10 @@ func (p *Plugin) handleIngestGoogleUsageLogs(w http.ResponseWriter, r *http.Requ
 	committed = true
 
 	if p.d.SiteUsageHook != nil {
-		// 仅对仍在 AI-Tool 代理池启用的 Google 站点通知巡检器失效缓存；
-		// 桌面独占（IsEnabled=0）账号绝不借此唤醒服务端 IP 额度轮询，杜绝双 IP 撞车风控。
+		// 无论账号是否处于桌面独占禁用态，收到新用量日志后均通知巡检器失效额度缓存；
+		// 巡检器内建 ManuallyDisabled 守卫，仅刷新额度与周期统计，绝不会自动重新启用桌面独占号。
 		for siteID, at := range seenSiteTimes {
-			if enabledSites[siteID] {
-				p.d.SiteUsageHook(siteID, at)
-			}
+			p.d.SiteUsageHook(siteID, at)
 		}
 	}
 	if inserted > 0 && p.d.AnalyticsInvalidator != nil {
@@ -1592,6 +1598,34 @@ func (p *Plugin) disableGoogleProxyForDesktopExclusivity(ctx context.Context, ac
 
 // ---- 数据库与辅助方法 ----
 
+// loadModelLibraryDisplayMap 构建模型库 DisplayName/ModelName（忽略大小写）→ 规范 ModelName 映射，
+// 用于将客户端上报的展示名自动归一化为模型库规范 slug。
+func (p *Plugin) loadModelLibraryDisplayMap(ctx context.Context) map[string]string {
+	out := map[string]string{}
+	rows, err := p.d.Reader.QueryContext(ctx, `SELECT ModelName, DisplayName FROM ModelLibraryItems`)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var modelName, displayName sql.NullString
+		if rows.Scan(&modelName, &displayName) != nil {
+			continue
+		}
+		slug := strings.TrimSpace(modelName.String)
+		if slug == "" {
+			continue
+		}
+		out[strings.ToLower(slug)] = slug
+		if dn := strings.ToLower(strings.TrimSpace(displayName.String)); dn != "" {
+			if _, exists := out[dn]; !exists {
+				out[dn] = slug
+			}
+		}
+	}
+	return out
+}
+
 func (p *Plugin) loadCodexAccountFull(ctx context.Context, id string) (*domain.CodexAccount, error) {
 	acct := &domain.CodexAccount{}
 	var email, accountID, plan, access, refresh, idToken, expiresAt, lastRefresh sql.NullString
@@ -1664,33 +1698,8 @@ func (p *Plugin) loadCodexSiteLookup(ctx context.Context) (acctToSite map[string
 	return p.loadAccountSiteLookup(ctx, `SELECT Id, LinkedSiteId FROM CodexAccounts`)
 }
 
-func (p *Plugin) loadGoogleSiteLookup(ctx context.Context) (acctToSite map[string]string, validSites map[string]bool, enabledSites map[string]bool, err error) {
-	acctToSite = map[string]string{}
-	validSites = map[string]bool{}
-	enabledSites = map[string]bool{}
-	rows, err := p.d.Reader.QueryContext(ctx, `SELECT Id, LinkedSiteId, IsEnabled FROM GoogleAccounts`)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var id, sid string
-		var enabledInt int
-		if err := rows.Scan(&id, &sid, &enabledInt); err != nil {
-			return nil, nil, nil, err
-		}
-		if nid, ok := mvcbind.ParseGuid(id); ok {
-			if nsid, sok := mvcbind.ParseGuid(sid); sok {
-				lowerSite := strings.ToLower(nsid)
-				acctToSite[strings.ToLower(nid)] = lowerSite
-				validSites[lowerSite] = true
-				if enabledInt != 0 {
-					enabledSites[lowerSite] = true
-				}
-			}
-		}
-	}
-	return acctToSite, validSites, enabledSites, rows.Err()
+func (p *Plugin) loadGoogleSiteLookup(ctx context.Context) (acctToSite map[string]string, validSites map[string]bool, err error) {
+	return p.loadAccountSiteLookup(ctx, `SELECT Id, LinkedSiteId FROM GoogleAccounts`)
 }
 
 func (p *Plugin) loadAccountSiteLookup(ctx context.Context, query string) (acctToSite map[string]string, validSites map[string]bool, err error) {

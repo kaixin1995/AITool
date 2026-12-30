@@ -20,6 +20,7 @@ import (
 const (
 	periodMaxDurationSeconds = 31536000
 	periodToleranceSeconds   = 120
+	periodStartGrace         = 30 * time.Second
 	// periodMaxObservationGap 关联修复时允许的最大观测间隔。
 	periodMaxObservationGap = 2 * time.Hour
 )
@@ -175,39 +176,73 @@ func observeWindow(ctx context.Context, db *sql.DB, accountID, siteID string, w 
 	if err != nil {
 		return err
 	}
+	var excludeID string
+	if current != nil {
+		excludeID = current.Id
+	}
+	prevClosedEndAt, err := loadPrevClosedEndAt(ctx, db, accountID, w.ID, excludeID)
+	if err != nil {
+		return err
+	}
+
+	dur := time.Duration(duration * float64(time.Second))
+	inferredStart := reset.Add(-dur)
+	if current != nil {
+		// 自愈历史漂移导致的过宽未关闭周期（如 5H 被拉成 8h20m、周被拉成 8d21h）。
+		normalizeOpenPeriodWindow(ctx, db, current, prevClosedEndAt)
+	}
+
 	uncertainStart := false
-	// 空闲倒计时前移不是额度重置；保留已知起点和日志区间，直至窗口真正到期。
+	// 1. 纯空闲倒计时前移（0% → 0%，reset ≈ observedAt + duration）：同步前移 StartAt 与 ResetAt，避免窗口超长膨胀扫入旧周期日志。
 	if current != nil && current.ResetAt.After(observedAt) &&
 		abs64(current.DurationSeconds-duration) <= 1 && current.UsedPercent != nil && *current.UsedPercent == 0 &&
-		w.UsedPercent != nil && *w.UsedPercent >= 0 && reset.After(current.ResetAt.Time) &&
-		abs64(reset.Add(-time.Duration(duration*float64(time.Second))).Sub(observedAt).Seconds()) <= periodToleranceSeconds {
+		w.UsedPercent != nil && *w.UsedPercent == 0 && reset.After(current.ResetAt.Time) &&
+		abs64(inferredStart.Sub(observedAt).Seconds()) <= periodToleranceSeconds {
+		start := clampPeriodStart(inferredStart, observedAt, prevClosedEndAt)
+		current.StartAt = domain.NewDbTime(start)
 		current.ResetAt = domain.NewDbTime(reset)
 		current.BoundaryUncertain = true
+	} else if current != nil && current.ResetAt.After(observedAt) &&
+		abs64(current.DurationSeconds-duration) <= 1 && current.UsedPercent != nil && *current.UsedPercent == 0 &&
+		w.UsedPercent != nil && *w.UsedPercent > 0 && reset.After(current.ResetAt.Time) &&
+		!inferredStart.After(observedAt.Add(periodToleranceSeconds*time.Second)) &&
+		!inferredStart.Before(current.StartAt.Add(-periodToleranceSeconds*time.Second)) {
+		// 2. 空闲 → 激活首次使用（0% → >0%）：原地将窗口对齐至上游锁定的 [reset-duration, reset]，
+		// 避免把首用至本次巡检期间的调用误关进旧 0% 空闲周期导致本周期少计。
+		start := clampPeriodStart(inferredStart, observedAt, prevClosedEndAt)
+		start = snapStartWithGrace(ctx, db, siteID, start, prevClosedEndAt)
+		current.StartAt = domain.NewDbTime(start)
+		current.ResetAt = domain.NewDbTime(reset)
+		current.BoundaryUncertain = prevClosedEndAt != nil && inferredStart.Before(*prevClosedEndAt)
 	}
-	// 相对倒计时可能有数秒抖动；提前重置或周期长度变化则保留不确定边界。
+	// 3. 相对倒计时可能有数秒抖动；真正重置、提前重置或周期长度变化时关旧开新。
 	percentReset := current != nil && current.UsedPercent != nil && w.UsedPercent != nil && *current.UsedPercent-*w.UsedPercent >= 5
 	if current != nil && (abs64(current.ResetAt.Sub(reset).Seconds()) > periodToleranceSeconds ||
 		abs64(current.DurationSeconds-duration) > 1 || percentReset) {
+		var endAt time.Time
 		if !current.ResetAt.After(observedAt) {
-			current.EndAt = dbTimePtr(current.ResetAt.Time)
+			endAt = current.ResetAt.Time
 		} else {
-			current.EndAt = dbTimePtr(observedAt)
+			endAt = observedAt
 		}
-		uncertainStart = current.ResetAt.After(observedAt) ||
-			abs64(reset.Add(-time.Duration(duration*float64(time.Second))).Sub(current.EndAt.Time).Seconds()) > periodToleranceSeconds
-		current.BoundaryUncertain = current.BoundaryUncertain || uncertainStart
+		current.EndAt = dbTimePtr(endAt)
+		earlyClose := current.ResetAt.After(observedAt)
+		overlapped := inferredStart.Before(endAt.Add(-periodToleranceSeconds * time.Second))
+		uncertainStart = earlyClose || overlapped
+		current.BoundaryUncertain = current.BoundaryUncertain || earlyClose
 		if err := aggregatePeriod(ctx, db, current, observedAt, pricing); err != nil {
 			return err
 		}
 		if err := updatePeriod(ctx, db, current); err != nil {
 			return err
 		}
+		prevClosedEndAt = &endAt
 		current = nil
 	}
 	if current == nil {
-		start := reset.Add(-time.Duration(duration * float64(time.Second)))
-		if uncertainStart {
-			start = observedAt
+		start := clampPeriodStart(inferredStart, observedAt, prevClosedEndAt)
+		if !uncertainStart || prevClosedEndAt == nil || !inferredStart.Before(*prevClosedEndAt) {
+			start = snapStartWithGrace(ctx, db, siteID, start, prevClosedEndAt)
 		}
 		current = &domain.CodexQuotaPeriod{
 			Id: newGUIDD(), AccountId: accountID, SiteId: siteID, WindowId: w.ID,
@@ -236,6 +271,157 @@ func observeWindow(ctx context.Context, db *sql.DB, accountID, siteID string, w 
 		return err
 	}
 	return updatePeriod(ctx, db, current)
+}
+
+func clampPeriodStart(inferredStart, observedAt time.Time, prevClosedEndAt *time.Time) time.Time {
+	start := inferredStart
+	if prevClosedEndAt != nil && start.Before(*prevClosedEndAt) {
+		start = *prevClosedEndAt
+	}
+	if start.After(observedAt) {
+		start = observedAt
+	}
+	return start
+}
+
+// snapStartWithGrace 容忍上游 reset_at 与首条触发请求间 ≤30s 时钟/记账偏移；绝不越过上一已关闭周期 EndAt。
+func snapStartWithGrace(ctx context.Context, db *sql.DB, siteID string, start time.Time, minBound *time.Time) time.Time {
+	if db == nil || strings.TrimSpace(siteID) == "" {
+		return start
+	}
+	lo := start.Add(-periodStartGrace)
+	if minBound != nil && lo.Before(*minBound) {
+		lo = *minBound
+	}
+	if !lo.Before(start) {
+		return start
+	}
+	var earliest sql.NullString
+	err := db.QueryRowContext(ctx,
+		`SELECT MIN(RequestedAt) FROM ProxyUsageLogs WHERE TargetSiteId=? COLLATE NOCASE AND RequestedAt>=? AND RequestedAt<?`,
+		siteID, domain.FormatDbTime(lo), domain.FormatDbTime(start)).Scan(&earliest)
+	if err != nil || !earliest.Valid {
+		return start
+	}
+	if t := parseTimePtr(earliest); t != nil && !t.Before(lo) && t.Before(start) {
+		return *t
+	}
+	return start
+}
+
+// normalizeOpenPeriodWindow 自愈历史漂移导致的过宽未关闭周期（ResetAt - StartAt > duration + 120s）。
+func normalizeOpenPeriodWindow(ctx context.Context, db *sql.DB, p *domain.CodexQuotaPeriod, prevClosedEndAt *time.Time) {
+	if p == nil || p.EndAt != nil || p.DurationSeconds <= 0 || p.DurationSeconds > periodMaxDurationSeconds {
+		return
+	}
+	dur := time.Duration(p.DurationSeconds * float64(time.Second))
+	if p.ResetAt.Sub(p.StartAt.Time) <= dur+periodToleranceSeconds*time.Second {
+		return
+	}
+	repaired := p.ResetAt.Add(-dur)
+	if prevClosedEndAt != nil && repaired.Before(*prevClosedEndAt) {
+		repaired = *prevClosedEndAt
+	}
+	repaired = snapStartWithGrace(ctx, db, p.SiteId, repaired, prevClosedEndAt)
+	p.StartAt = domain.NewDbTime(repaired)
+}
+
+func loadPrevClosedEndAt(ctx context.Context, db *sql.DB, accountID, windowID, excludeID string) (*time.Time, error) {
+	var raw sql.NullString
+	var err error
+	if excludeID != "" {
+		err = db.QueryRowContext(ctx,
+			`SELECT MAX(EndAt) FROM CodexQuotaPeriods WHERE AccountId=? COLLATE NOCASE AND WindowId=? AND EndAt IS NOT NULL AND Id<>? COLLATE NOCASE`,
+			accountID, windowID, excludeID).Scan(&raw)
+	} else {
+		err = db.QueryRowContext(ctx,
+			`SELECT MAX(EndAt) FROM CodexQuotaPeriods WHERE AccountId=? COLLATE NOCASE AND WindowId=? AND EndAt IS NOT NULL`,
+			accountID, windowID).Scan(&raw)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return parseTimePtr(raw), nil
+}
+
+// buildCodexSnapshotFallbackPeriods 当库内缺失当前活动窗口的 CodexQuotaPeriods 行时，
+// 只读解析 LastQuotaRawJson 构造活动周期以便即时展示，不发起上游网络请求。
+func buildCodexSnapshotFallbackPeriods(ctx context.Context, db *sql.DB, acct *domain.CodexAccount, existing []*domain.CodexQuotaPeriod, now time.Time) []*domain.CodexQuotaPeriod {
+	if acct == nil || isBlank(acct.LastQuotaRawJson) || strings.TrimSpace(acct.LinkedSiteId) == "" {
+		return nil
+	}
+	hasActive := map[string]bool{}
+	for _, p := range existing {
+		if p.EndAt == nil && p.ResetAt.After(now) {
+			hasActive[strings.ToLower(p.WindowId)] = true
+		}
+	}
+	observedAt := now
+	if acct.LastQuotaCheckedAt != nil && !acct.LastQuotaCheckedAt.IsZero() {
+		observedAt = acct.LastQuotaCheckedAt.Time
+	}
+	info := ParseCachedQuota(*acct.LastQuotaRawJson, &observedAt)
+	if info == nil {
+		return nil
+	}
+	var extra []*domain.CodexQuotaPeriod
+	for _, w := range info.Windows {
+		if !IsGeneralWindow(w.ID) || w.ResetAtUTC == nil || w.LimitWindowSeconds == nil {
+			continue
+		}
+		if hasActive[strings.ToLower(w.ID)] {
+			continue
+		}
+		duration := *w.LimitWindowSeconds
+		if duration <= 0 || duration > periodMaxDurationSeconds {
+			continue
+		}
+		reset := *w.ResetAtUTC
+		if !reset.After(now) {
+			continue
+		}
+		if reset.Sub(observedAt).Seconds() > duration+periodToleranceSeconds {
+			continue
+		}
+		prevClosedEndAt, _ := loadPrevClosedEndAt(ctx, db, acct.Id, w.ID, "")
+		inferredStart := reset.Add(-time.Duration(duration * float64(time.Second)))
+		start := clampPeriodStart(inferredStart, now, prevClosedEndAt)
+		start = snapStartWithGrace(ctx, db, acct.LinkedSiteId, start, prevClosedEndAt)
+		extra = append(extra, &domain.CodexQuotaPeriod{
+			Id:                "snapshot-" + strings.ToLower(acct.Id) + "-" + strings.ToLower(w.ID),
+			AccountId:         acct.Id,
+			SiteId:            acct.LinkedSiteId,
+			WindowId:          w.ID,
+			Label:             w.Label,
+			DurationSeconds:   duration,
+			StartAt:           domain.NewDbTime(start),
+			ResetAt:           domain.NewDbTime(reset),
+			BoundaryUncertain: false,
+			FirstObservedAt:   domain.NewDbTime(observedAt),
+			LastObservedAt:    domain.NewDbTime(observedAt),
+			UsedPercent:       w.UsedPercent,
+		})
+	}
+	return extra
+}
+
+func totalTokensForPeriod(p *domain.CodexQuotaPeriod) int64 {
+	base := p.InputTokens + p.CachedTokens + p.OutputTokens
+	if p.ModelsJson == nil || *p.ModelsJson == "" {
+		return base
+	}
+	var models []periodModelUsage
+	if json.Unmarshal([]byte(*p.ModelsJson), &models) != nil {
+		return base
+	}
+	var sum int64
+	for _, m := range models {
+		sum += m.TotalTokens
+	}
+	if sum > base {
+		return sum
+	}
+	return base
 }
 
 const periodColumns = `Id, AccountId, SiteId, WindowId, Label, DurationSeconds, StartAt, ResetAt, EndAt,

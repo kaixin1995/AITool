@@ -91,10 +91,25 @@ func (p *Plugin) prepareTargetForward(
 
 	apiKey := cand.ApiKey
 	var oauthLease *OAuthLease
+	oauthReleased := false
+	releaseOAuthLease := func() {
+		if oauthReleased || oauthLease == nil || oauthLease.Release == nil {
+			return
+		}
+		oauthReleased = true
+		oauthLease.Release()
+	}
+	defer releaseOAuthLease()
 	if p.d.OAuth != nil {
 		lease, lerr := p.d.OAuth.ResolveCredential(ctx, cand)
 		if lerr != nil {
 			releaseAll()
+			if isRequestCanceledErr(ctx, lerr) {
+				return nil, actualProto, nil, nil, nil, nil, &core.ForwardResult{
+					IsCanceled:   true,
+					ErrorMessage: lerr.Error(),
+				}
+			}
 			return nil, actualProto, nil, nil, nil, nil, &core.ForwardResult{
 				StatusCode:   http.StatusBadGateway,
 				ErrorMessage: "forward_credential_invalid: " + lerr.Error(),
@@ -102,9 +117,6 @@ func (p *Plugin) prepareTargetForward(
 		}
 		if lease != nil {
 			oauthLease = lease
-			if lease.Release != nil {
-				rels = append(rels, lease.Release)
-			}
 			if lease.APIKey != "" {
 				apiKey = lease.APIKey
 			}
@@ -119,7 +131,14 @@ func (p *Plugin) prepareTargetForward(
 	if p.d.Egress != nil {
 		eg, egErr := p.d.Egress.ResolveForForward(ctx, cand, purpose)
 		if egErr != nil {
+			releaseOAuthLease()
 			releaseAll()
+			if isRequestCanceledErr(ctx, egErr) {
+				return nil, actualProto, nil, nil, nil, nil, &core.ForwardResult{
+					IsCanceled:   true,
+					ErrorMessage: egErr.Error(),
+				}
+			}
 			return nil, actualProto, nil, nil, nil, nil, &core.ForwardResult{
 				StatusCode:   http.StatusBadGateway,
 				ErrorMessage: "egress policy failed: " + egErr.Error(),
@@ -130,6 +149,8 @@ func (p *Plugin) prepareTargetForward(
 			rels = append(rels, eg.Release)
 		}
 	}
+	// 凭据与出口策略均已读取完毕，立即释放 device-oauth 门锁，避免阻塞并发或 401 刷新自死锁。
+	releaseOAuthLease()
 
 	var extraCompat []protocore.CompatibilityRule
 	if p.d.DeclarativeCompat != nil && cand != nil {

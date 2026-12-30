@@ -27,10 +27,12 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/kaixin1995/AITool/go/internal/decimal"
 	"github.com/kaixin1995/AITool/go/internal/domain"
-	"github.com/kaixin1995/AITool/go/internal/storage"
 	"github.com/kaixin1995/AITool/go/internal/mvcbind"
 	"github.com/kaixin1995/AITool/go/internal/netpolicy"
+	"github.com/kaixin1995/AITool/go/internal/pricing"
+	"github.com/kaixin1995/AITool/go/internal/storage"
 	oauthcore "github.com/kaixin1995/AITool/go/plugins/oauth/core"
 )
 
@@ -38,10 +40,11 @@ import (
 const AdminRoutePrefix = "/api/admin/google-accounts"
 
 const (
-	sessionTTL         = 10 * time.Minute
-	persistTimeout     = 30 * time.Second
-	fetchModelsLead    = 2 * time.Minute
-	importRequestLimit = 10 * 1024 * 1024
+	sessionTTL          = 10 * time.Minute
+	persistTimeout      = 30 * time.Second
+	fetchModelsLead     = 2 * time.Minute
+	importRequestLimit  = 10 * 1024 * 1024
+	quotaUsageMaxSpread = 366 * 24 * time.Hour
 )
 
 // AdminDeps 管理端点依赖。
@@ -58,6 +61,8 @@ type AdminDeps struct {
 	ModelRecovery *oauthcore.ModelRefetch
 	// Invalidator 凭据失效服务。
 	Invalidator *oauthcore.InvalidationService
+	// Pricing 额度周期成本估算（可空）。
+	Pricing *pricing.Service
 	// Network 账号 / 操作级出口网络绑定（可空 = 不绑定）。
 	Network netpolicy.BoundClientFactory
 	// Operations 登录 / 导入的操作级网络上下文构造方（nil = 策略服务不可用）。
@@ -112,6 +117,8 @@ func (a *AdminAPI) Mount(r chi.Router) {
 	r.Get("/accounts/{id}/fetch-models", a.fetchModels)
 	r.Post("/accounts/{id}/import-selected-models", a.importSelectedModels)
 	r.Post("/accounts/batch-apply-models", a.batchApplyModels)
+	r.Get("/accounts/{id}/quota-periods", a.quotaPeriods)
+	r.Get("/accounts/{id}/quota-usage", a.quotaUsage)
 }
 
 // ---- 守卫与绑定 ----
@@ -255,6 +262,7 @@ type accountSummary struct {
 	ProjectID          *string         `json:"projectId"`
 	SubscriptionTier   *string         `json:"subscriptionTier"`
 	CreditAmount       *int            `json:"creditAmount"`
+	LinkedSiteID       string          `json:"linkedSiteId"`
 	IsEnabled          bool            `json:"isEnabled"`
 	DisabledByUpstream bool            `json:"disabledByUpstream"`
 	RequiresReauth     bool            `json:"requiresReauth"`
@@ -282,7 +290,7 @@ func (a *AdminAPI) summary(acct *domain.GoogleAccount, message *string, selected
 	sort.Slice(names, func(i, j int) bool { return strings.ToLower(names[i]) < strings.ToLower(names[j]) })
 	s := accountSummary{
 		ID: acct.Id, DisplayName: acct.DisplayName, Email: acct.Email, AccountKind: acct.AccountKind, ProjectID: acct.ProjectId,
-		SubscriptionTier: acct.SubscriptionTier, CreditAmount: acct.CreditAmount, IsEnabled: acct.IsEnabled,
+		SubscriptionTier: acct.SubscriptionTier, CreditAmount: acct.CreditAmount, LinkedSiteID: acct.LinkedSiteId, IsEnabled: acct.IsEnabled,
 		DisabledByUpstream: acct.DisabledByUpstream, RequiresReauth: acct.RequiresReauth, IsQuotaCooling: acct.IsQuotaCooling,
 		QuotaCoolingUntil: stjTimeDb(acct.QuotaCoolingUntil), SelectedModels: names,
 		LastQuotaCheckedAt: stjTimeDb(acct.LastQuotaCheckedAt), TokenExpiresAt: stjTimeDb(acct.TokenExpiresAt),
@@ -1485,7 +1493,7 @@ func (a *AdminAPI) importSelectedModels(w http.ResponseWriter, r *http.Request) 
 	}{imported, disabled})
 }
 
-// batchApplyModels 仅对源账号应用选择；其他账号权限无法从源账号清单推断，跳过并报告风险。
+// batchApplyModels 将所选模型同步应用到同类型、同套餐分组内的全部 Google / Antigravity 账号。
 func (a *AdminAPI) batchApplyModels(w http.ResponseWriter, r *http.Request) {
 	var req *batchApplyModelsRequest
 	isNull, ok := bindNullable(w, r, &req)
@@ -1516,16 +1524,21 @@ func (a *AdminAPI) batchApplyModels(w http.ResponseWriter, r *http.Request) {
 		writeBare(w, http.StatusBadRequest, bareMessage{"未收到模型清单"})
 		return
 	}
-	members, err := (&Provisioner{Reader: a.d.Reader}).listAccounts(r.Context(), a.d.Reader)
+	allAccounts, err := (&Provisioner{Reader: a.d.Reader}).listAccounts(r.Context(), a.d.Reader)
 	if err != nil {
 		a.internalError(w, err)
 		return
 	}
+	var members []*domain.GoogleAccount
+	for _, acct := range allAccounts {
+		if sameGooglePlanGroup(acct, source) {
+			members = append(members, acct)
+		}
+	}
 	results := make([]batchApplyResult, 0, len(members))
 	for _, member := range members {
-		if !strings.EqualFold(member.Id, source.Id) {
-			results = append(results, batchApplyResult{AccountID: member.Id, DisplayName: strPtr(member.DisplayName),
-				Error: strPtr("无法验证该账号的模型权限，已跳过；请逐账号拉取并同步模型")})
+		if strings.TrimSpace(member.LinkedSiteId) == "" || member.LinkedSiteId == emptyGUID {
+			results = append(results, batchApplyResult{AccountID: member.Id, DisplayName: strPtr(member.DisplayName), Error: strPtr("关联站点缺失")})
 			continue
 		}
 		if err := a.d.Provisioner.SyncRemoteModels(r.Context(), member.LinkedSiteId, selections); err != nil {
@@ -1551,4 +1564,227 @@ func (a *AdminAPI) batchApplyModels(w http.ResponseWriter, r *http.Request) {
 		Succeeded int                `json:"succeeded"`
 		Failed    int                `json:"failed"`
 	}{results, succeeded, failed})
+}
+
+func sameGooglePlanGroup(a, b *domain.GoogleAccount) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	if !strings.EqualFold(NormalizeKind(a.AccountKind), NormalizeKind(b.AccountKind)) {
+		return false
+	}
+	tierA := strings.ToLower(strings.TrimSpace(deref(a.SubscriptionTier)))
+	tierB := strings.ToLower(strings.TrimSpace(deref(b.SubscriptionTier)))
+	return tierA == tierB
+}
+
+// ---- 额度周期（5H / 周配额） ----
+
+type decimalValue struct{ text *string }
+
+func decimalValueOf(d *decimal.Decimal) decimalValue {
+	if d == nil {
+		return decimalValue{}
+	}
+	return decimalValue{text: strPtr(d.String())}
+}
+
+func (d decimalValue) MarshalJSON() ([]byte, error) {
+	if d.text == nil {
+		return []byte("null"), nil
+	}
+	return []byte(*d.text), nil
+}
+
+type projectionBasisDTO struct {
+	ObservedAt       stjTime      `json:"observedAt"`
+	RequestCount     int          `json:"requestCount"`
+	TotalTokens      int64        `json:"totalTokens"`
+	UnknownCount     int          `json:"unknownCount"`
+	EstimatedCostUsd decimalValue `json:"estimatedCostUsd"`
+	UnpricedCount    *int         `json:"unpricedCount"`
+}
+
+type quotaPeriodDTO struct {
+	Id                string              `json:"id"`
+	WindowId          string              `json:"windowId"`
+	Label             string              `json:"label"`
+	StartAt           stjTime             `json:"startAt"`
+	ResetAt           stjTime             `json:"resetAt"`
+	EndAt             stjTime             `json:"endAt"`
+	FirstObservedAt   stjTime             `json:"firstObservedAt"`
+	LastObservedAt    stjTime             `json:"lastObservedAt"`
+	UsedPercent       *float64            `json:"usedPercent"`
+	BoundaryUncertain bool                `json:"boundaryUncertain"`
+	AggregatedAt      stjTime             `json:"aggregatedAt"`
+	InputTokens       int64               `json:"inputTokens"`
+	CachedTokens      int64               `json:"cachedTokens"`
+	OutputTokens      int64               `json:"outputTokens"`
+	TotalTokens       int64               `json:"totalTokens"`
+	RequestCount      int                 `json:"requestCount"`
+	SuccessCount      *int                `json:"successCount"`
+	LastUsageAt       stjTime             `json:"lastUsageAt"`
+	UnknownCount      int                 `json:"unknownCount"`
+	EstimatedCostUsd  decimalValue        `json:"estimatedCostUsd"`
+	UnpricedCount     *int                `json:"unpricedCount"`
+	ProjectionBasis   *projectionBasisDTO `json:"projectionBasis"`
+	HistoryNormalized bool                `json:"historyNormalized"`
+	PreviousPeriodId  *string             `json:"previousPeriodId"`
+	Models            json.RawMessage     `json:"models"`
+	IsCurrent         bool                `json:"isCurrent"`
+}
+
+type quotaUsageDTO struct {
+	InputTokens      int64           `json:"inputTokens"`
+	CachedTokens     int64           `json:"cachedTokens"`
+	OutputTokens     int64           `json:"outputTokens"`
+	TotalTokens      int64           `json:"totalTokens"`
+	RequestCount     int             `json:"requestCount"`
+	SuccessCount     *int            `json:"successCount"`
+	UnknownCount     int             `json:"unknownCount"`
+	EstimatedCostUsd decimalValue    `json:"estimatedCostUsd"`
+	UnpricedCount    *int            `json:"unpricedCount"`
+	Models           json.RawMessage `json:"models"`
+}
+
+func (a *AdminAPI) periodPricing(r *http.Request) PeriodPricing {
+	if a.d.Pricing == nil {
+		return nil
+	}
+	_ = a.d.Pricing.Catalog(r.Context())
+	return a.d.Pricing
+}
+
+func googleModelsJSON(raw *string) json.RawMessage {
+	if raw == nil || *raw == "" || !json.Valid([]byte(*raw)) {
+		return json.RawMessage("[]")
+	}
+	return json.RawMessage(*raw)
+}
+
+// quotaPeriods 返回 Google / Antigravity 账号的 5H / 周配额周期消耗（当前周期实时聚合 ProxyUsageLogs）。
+func (a *AdminAPI) quotaPeriods(w http.ResponseWriter, r *http.Request) {
+	if !a.featureOn(w, r) {
+		return
+	}
+	acct, err := a.account(r, accountIDParam(r))
+	if err != nil {
+		a.internalError(w, err)
+		return
+	}
+	if acct == nil {
+		mvcbind.WriteNotFound(w)
+		return
+	}
+	periods, err := listRecentGooglePeriods(r.Context(), a.d.Reader, acct.Id, 100)
+	if err != nil {
+		a.internalError(w, err)
+		return
+	}
+	now := a.now()
+	if extra := buildSnapshotFallbackPeriods(r.Context(), a.d.Reader, acct, periods, now); len(extra) > 0 {
+		periods = append(extra, periods...)
+	}
+	pricer := a.periodPricing(r)
+	bases := map[string]*domain.GoogleQuotaPeriod{}
+	for _, p := range periods {
+		if p.EndAt != nil || !p.ResetAt.After(now) {
+			continue
+		}
+		prevClosedEndAt, _ := loadPrevClosedGoogleEndAt(r.Context(), a.d.Reader, acct.Id, p.WindowId, p.Id)
+		normalizeOpenGooglePeriodWindow(r.Context(), a.d.Reader, p, prevClosedEndAt)
+		if err := AggregateGooglePeriod(r.Context(), a.d.Reader, p, now, pricer); err != nil {
+			a.internalError(w, err)
+			return
+		}
+		snapshot, err := AggregateGooglePeriodAtObservation(r.Context(), a.d.Reader, p, now, pricer)
+		if err != nil {
+			a.internalError(w, err)
+			return
+		}
+		if snapshot != nil {
+			bases[p.Id] = snapshot
+		}
+	}
+	out := make([]quotaPeriodDTO, 0, len(periods))
+	for _, p := range periods {
+		dto := quotaPeriodDTO{
+			Id: p.Id, WindowId: p.WindowId, Label: p.Label,
+			StartAt: stjTimeDb(&p.StartAt), ResetAt: stjTimeDb(&p.ResetAt), EndAt: stjTimeDb(p.EndAt),
+			FirstObservedAt: stjTimeDb(&p.FirstObservedAt), LastObservedAt: stjTimeDb(&p.LastObservedAt),
+			UsedPercent: p.UsedPercent, BoundaryUncertain: p.BoundaryUncertain, AggregatedAt: stjTimeDb(&p.AggregatedAt),
+			InputTokens: p.InputTokens, CachedTokens: p.CachedTokens, OutputTokens: p.OutputTokens,
+			TotalTokens:  totalTokensForPeriod(p),
+			RequestCount: p.RequestCount, SuccessCount: p.SuccessCount, LastUsageAt: stjTimeDb(p.LastUsageAt),
+			UnknownCount: p.UnknownCount, EstimatedCostUsd: decimalValueOf(p.EstimatedCostUsd), UnpricedCount: p.UnpricedCount,
+			Models:    googleModelsJSON(p.ModelsJson),
+			IsCurrent: p.EndAt == nil && p.ResetAt.After(now),
+		}
+		if basis := bases[p.Id]; basis != nil {
+			dto.ProjectionBasis = &projectionBasisDTO{
+				ObservedAt:       stjTimeDb(&p.LastObservedAt),
+				RequestCount:     basis.RequestCount,
+				TotalTokens:      totalTokensForPeriod(basis),
+				UnknownCount:     basis.UnknownCount,
+				EstimatedCostUsd: decimalValueOf(basis.EstimatedCostUsd),
+				UnpricedCount:    basis.UnpricedCount,
+			}
+		}
+		out = append(out, dto)
+	}
+	writeBare(w, http.StatusOK, out)
+}
+
+// quotaUsage 按自定义时间范围查询该 Google 账号对应站点的用量汇总。
+func (a *AdminAPI) quotaUsage(w http.ResponseWriter, r *http.Request) {
+	if !a.featureOn(w, r) {
+		return
+	}
+	rawStart, hasStart := queryValue(r, "start")
+	rawEnd, hasEnd := queryValue(r, "end")
+	if !hasStart || !hasEnd {
+		writeBare(w, http.StatusBadRequest, bareMessage{"请选择不超过 366 天的有效时间范围"})
+		return
+	}
+	start, err1 := mvcbind.ParseDateTimeOffset(rawStart)
+	end, err2 := mvcbind.ParseDateTimeOffset(rawEnd)
+	if err1 != nil || err2 != nil || start.IsZero() || !end.After(start) || end.Sub(start) > quotaUsageMaxSpread {
+		writeBare(w, http.StatusBadRequest, bareMessage{"请选择不超过 366 天的有效时间范围"})
+		return
+	}
+	acct, err := a.account(r, accountIDParam(r))
+	if err != nil {
+		a.internalError(w, err)
+		return
+	}
+	if acct == nil {
+		mvcbind.WriteNotFound(w)
+		return
+	}
+	now := a.now()
+	if !start.Before(now) {
+		writeBare(w, http.StatusBadRequest, bareMessage{"开始时间须早于当前时间"})
+		return
+	}
+	period := &domain.GoogleQuotaPeriod{
+		SiteId:  acct.LinkedSiteId,
+		StartAt: domain.NewDbTime(start),
+		ResetAt: domain.NewDbTime(end),
+	}
+	if end.Before(now) {
+		period.EndAt = toDbTimePtr(end)
+	} else {
+		period.EndAt = toDbTimePtr(now)
+	}
+	if err := AggregateGooglePeriod(r.Context(), a.d.Reader, period, now, a.periodPricing(r)); err != nil {
+		a.internalError(w, err)
+		return
+	}
+	writeBare(w, http.StatusOK, quotaUsageDTO{
+		InputTokens: period.InputTokens, CachedTokens: period.CachedTokens, OutputTokens: period.OutputTokens,
+		TotalTokens:  totalTokensForPeriod(period),
+		RequestCount: period.RequestCount, SuccessCount: period.SuccessCount, UnknownCount: period.UnknownCount,
+		EstimatedCostUsd: decimalValueOf(period.EstimatedCostUsd), UnpricedCount: period.UnpricedCount,
+		Models: googleModelsJSON(period.ModelsJson),
+	})
 }

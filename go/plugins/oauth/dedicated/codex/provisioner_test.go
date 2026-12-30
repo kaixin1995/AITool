@@ -831,8 +831,8 @@ func TestProvisionConcurrentMixedIdentities(t *testing.T) {
 	}
 }
 
-func TestProvisionBatchApplySkipsUnverifiedSamePlan(t *testing.T) {
-	// 同套餐不同 workspace 的权限不一定相同，不能同步其他账号。
+func TestProvisionBatchApplySyncsSamePlanGroup(t *testing.T) {
+	// 同套餐组内的全部账号同步选中模型，不同套餐账号不受影响。
 	f := newProvFixture(t)
 	teamA := mustProvision(f, provInput(sp("acc-b1"), sp("a@example.com"), sp("team"), "at-1"))
 	teamB := mustProvision(f, provInput(sp("acc-b2"), sp("b@example.com"), sp("team"), "at-2"))
@@ -843,20 +843,19 @@ func TestProvisionBatchApplySkipsUnverifiedSamePlan(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(results) != 2 {
-		t.Fatalf("原分组内的未验证账号应报告跳过: %+v", results)
+		t.Fatalf("同套餐组应包含 2 个 team 账号: %+v", results)
 	}
 	byID := map[string]BatchApplyResult{}
 	for _, r := range results {
 		byID[r.AccountID] = r
 	}
-	if !byID[teamA.Id].Ok || intDeref(byID[teamA.Id].ImportedCount) != 2 || byID[teamA.Id].Error != nil {
-		t.Fatalf("源账号: %+v", byID[teamA.Id])
+	for _, id := range []string{teamA.Id, teamB.Id} {
+		r := byID[id]
+		if !r.Ok || intDeref(r.ImportedCount) != 2 || r.Error != nil {
+			t.Fatalf("同套餐账号 %s 应同步成功: %+v", id, r)
+		}
 	}
-	skipped := byID[teamB.Id]
-	if skipped.Ok || !strings.Contains(derefPtr(skipped.Error), "权限") || !strings.Contains(derefPtr(skipped.Error), "跳过") || skipped.ImportedCount != nil {
-		t.Fatalf("同套餐账号: %+v", skipped)
-	}
-	for siteID, want := range map[string]int{teamA.LinkedSiteId: 2, teamB.LinkedSiteId: 0, plus.LinkedSiteId: 0} {
+	for siteID, want := range map[string]int{teamA.LinkedSiteId: 2, teamB.LinkedSiteId: 2, plus.LinkedSiteId: 0} {
 		if n := f.count("SiteModelMappings", "SiteId = ? AND RemoteModelName IN ('gpt-5','gpt-5-codex')", siteID); n != want {
 			t.Fatalf("站点 %s 映射 %d want %d", siteID, n, want)
 		}

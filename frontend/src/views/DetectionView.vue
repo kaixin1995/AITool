@@ -11,8 +11,11 @@ import {
   applyDetectionProbeResult,
   canMoveDetectionModel,
   formatDetectionDateTime,
+  hasDetectionModelOrderPrefs,
   loadDetectionModelOrderPrefs,
   moveDetectionModel,
+  normalizeDetectionModelId,
+  normalizeDetectionModelOrderPrefs,
   reorderDetectionModelToTarget,
   saveDetectionModelOrderPrefs,
   shouldRetryDetectionProgress,
@@ -41,10 +44,16 @@ const probingMappingIds = ref<Set<string>>(new Set())
 const probingModelId = ref<string | null>(null)
 const probingAll = ref(false)
 let progressTimer: number | undefined
+let orderSaveSeq = 0
+let orderSaveInFlight = false
+let pendingOrderSave: { seq: number; prefs: DetectionModelOrderPrefs; silent: boolean } | null = null
+let hasMigratedLocalOrder = false
 
-const pinnedModelIdSet = computed(() => new Set(modelOrderPrefs.value.pinnedIds))
+const pinnedModelIdSet = computed(
+  () => new Set(modelOrderPrefs.value.pinnedIds.map(normalizeDetectionModelId))
+)
 const pinnedCount = computed(
-  () => groups.value.filter(g => pinnedModelIdSet.value.has(g.modelLibraryItemId)).length
+  () => groups.value.filter(g => pinnedModelIdSet.value.has(normalizeDetectionModelId(g.modelLibraryItemId))).length
 )
 const hasCustomOrder = computed(
   () => modelOrderPrefs.value.pinnedIds.length > 0 || modelOrderPrefs.value.orderIds.length > 0
@@ -88,13 +97,47 @@ function getStatusDisplay(status: string): { label: string; kind: 'success' | 'd
   return { label: status, kind: 'neutral' }
 }
 
+async function flushOrderPrefsSave(): Promise<void> {
+  if (orderSaveInFlight) return
+  orderSaveInFlight = true
+  try {
+    while (pendingOrderSave) {
+      const task = pendingOrderSave
+      pendingOrderSave = null
+      try {
+        const saved = await api.saveDetectionOrderPrefsApi(task.prefs)
+        if (task.seq === orderSaveSeq) {
+          const normalized = normalizeDetectionModelOrderPrefs(saved)
+          modelOrderPrefs.value = normalized
+          saveDetectionModelOrderPrefs(normalized)
+        }
+      } catch (error) {
+        if (!task.silent && task.seq === orderSaveSeq) {
+          message.error(`保存模型置顶/排序失败：${(error as Error).message || '请稍后重试'}`)
+        }
+      }
+    }
+  } finally {
+    orderSaveInFlight = false
+  }
+}
+
+function enqueueOrderPrefsSave(prefs: DetectionModelOrderPrefs, silent = false): void {
+  const normalized = normalizeDetectionModelOrderPrefs(prefs)
+  orderSaveSeq += 1
+  pendingOrderSave = { seq: orderSaveSeq, prefs: normalized, silent }
+  void flushOrderPrefsSave()
+}
+
 function updateOrderPrefs(next: DetectionModelOrderPrefs): void {
-  modelOrderPrefs.value = next
-  saveDetectionModelOrderPrefs(next)
+  const normalized = normalizeDetectionModelOrderPrefs(next)
+  modelOrderPrefs.value = normalized
+  saveDetectionModelOrderPrefs(normalized)
+  enqueueOrderPrefsSave(normalized)
 }
 
 function isPinned(modelId: string): boolean {
-  return pinnedModelIdSet.value.has(modelId)
+  return pinnedModelIdSet.value.has(normalizeDetectionModelId(modelId))
 }
 
 function handleTogglePin(modelId: string): void {
@@ -161,9 +204,26 @@ const hasSingleProbe = computed(() => probingMappingIds.value.size > 0)
 
 async function load(): Promise<void> {
   loading.value = true
+  const seqBeforeLoad = orderSaveSeq
   try {
     const response = await api.getDetectionMatrix()
     groups.value = response.modelGroups
+    if (orderSaveSeq === seqBeforeLoad && response.orderPrefs) {
+      const serverPrefs = normalizeDetectionModelOrderPrefs(response.orderPrefs)
+      if (hasDetectionModelOrderPrefs(serverPrefs)) {
+        hasMigratedLocalOrder = true
+        modelOrderPrefs.value = serverPrefs
+        saveDetectionModelOrderPrefs(serverPrefs)
+      } else if (!hasMigratedLocalOrder && hasDetectionModelOrderPrefs(modelOrderPrefs.value)) {
+        // 首次升级迁移：服务端尚无记录时将浏览器已有的本地置顶/排序自动同步到数据库。
+        hasMigratedLocalOrder = true
+        enqueueOrderPrefsSave(modelOrderPrefs.value, true)
+      } else {
+        hasMigratedLocalOrder = true
+        modelOrderPrefs.value = serverPrefs
+        saveDetectionModelOrderPrefs(serverPrefs)
+      }
+    }
   } finally {
     loading.value = false
   }

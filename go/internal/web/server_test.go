@@ -1,6 +1,8 @@
 package web
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -300,5 +302,87 @@ func TestServerSinglePortLiveProtocolSwitchAndCertReload(t *testing.T) {
 	respBack.Body.Close()
 	if respBack.StatusCode != 200 {
 		t.Fatalf("expected 200 after switching back to HTTP, got %d", respBack.StatusCode)
+	}
+}
+
+func TestServerGzipStaticAssetsAndBypassProxyPaths(t *testing.T) {
+	k := kernel.New(kernel.Options{})
+	defer k.Shutdown(t.Context())
+
+	www := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(www, "assets"), 0o755)
+	jsPayload := strings.Repeat("export const hello = 'aitool-static-gzip-check';\n", 100)
+	cssPayload := strings.Repeat(".card { color: #3366ff; margin: 12px; }\n", 100)
+	htmlPayload := "<!doctype html><html><body><div id='app'>AI Tool</div></body></html>"
+	pngPayload := []byte{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d}
+	_ = os.WriteFile(filepath.Join(www, "index.html"), []byte(htmlPayload), 0o644)
+	_ = os.WriteFile(filepath.Join(www, "assets", "chunk.js"), []byte(jsPayload), 0o644)
+	_ = os.WriteFile(filepath.Join(www, "assets", "style.css"), []byte(cssPayload), 0o644)
+	_ = os.WriteFile(filepath.Join(www, "assets", "logo.png"), pngPayload, 0o644)
+
+	srv := &Server{Kernel: k, WWWRoot: www}
+	h := srv.Handler()
+
+	// 1. JS / CSS / SPA index.html 带 Accept-Encoding: gzip 时应返回有效 gzip 压缩内容
+	for _, tc := range []struct {
+		path string
+		want string
+	}{
+		{"/assets/chunk.js", jsPayload},
+		{"/assets/style.css", cssPayload},
+		{"/", htmlPayload},
+	} {
+		req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+		req.Header.Set("Accept-Encoding", "gzip, br")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s status=%d", tc.path, rec.Code)
+		}
+		if rec.Header().Get("Content-Encoding") != "gzip" {
+			t.Fatalf("%s expected Content-Encoding=gzip, got %q", tc.path, rec.Header().Get("Content-Encoding"))
+		}
+		if !strings.Contains(rec.Header().Get("Vary"), "Accept-Encoding") {
+			t.Fatalf("%s expected Vary: Accept-Encoding, got %q", tc.path, rec.Header().Get("Vary"))
+		}
+		gr, err := gzip.NewReader(bytes.NewReader(rec.Body.Bytes()))
+		if err != nil {
+			t.Fatalf("%s gzip reader: %v", tc.path, err)
+		}
+		plain, err := io.ReadAll(gr)
+		_ = gr.Close()
+		if err != nil || string(plain) != tc.want {
+			t.Fatalf("%s decompressed mismatch: err=%v len=%d want=%d", tc.path, err, len(plain), len(tc.want))
+		}
+		if tc.path != "/" && rec.Body.Len() >= len(tc.want) {
+			t.Fatalf("%s gzip did not shrink payload: gz=%d raw=%d", tc.path, rec.Body.Len(), len(tc.want))
+		}
+	}
+
+	// 2. 二进制图片资源不应启用 gzip
+	reqImg := httptest.NewRequest(http.MethodGet, "/assets/logo.png", nil)
+	reqImg.Header.Set("Accept-Encoding", "gzip")
+	recImg := httptest.NewRecorder()
+	h.ServeHTTP(recImg, reqImg)
+	if recImg.Code != http.StatusOK || recImg.Header().Get("Content-Encoding") != "" {
+		t.Fatalf("png should not be gzipped: code=%d ce=%q", recImg.Code, recImg.Header().Get("Content-Encoding"))
+	}
+
+	// 3. HEAD 请求不应写入 gzip 响应体
+	reqHead := httptest.NewRequest(http.MethodHead, "/assets/chunk.js", nil)
+	reqHead.Header.Set("Accept-Encoding", "gzip")
+	recHead := httptest.NewRecorder()
+	h.ServeHTTP(recHead, reqHead)
+	if recHead.Code != http.StatusOK || recHead.Body.Len() != 0 || recHead.Header().Get("Content-Encoding") != "" {
+		t.Fatalf("HEAD should have empty body and no gzip: code=%d len=%d ce=%q", recHead.Code, recHead.Body.Len(), recHead.Header().Get("Content-Encoding"))
+	}
+
+	// 4. /v1/* 代理路径绝不触碰 gzip
+	reqV1 := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+	reqV1.Header.Set("Accept-Encoding", "gzip")
+	recV1 := httptest.NewRecorder()
+	h.ServeHTTP(recV1, reqV1)
+	if recV1.Header().Get("Content-Encoding") != "" {
+		t.Fatalf("/v1/* must bypass gzip, got ce=%q", recV1.Header().Get("Content-Encoding"))
 	}
 }

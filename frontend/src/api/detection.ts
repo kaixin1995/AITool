@@ -1,4 +1,9 @@
-import { httpGet, httpPost } from './http'
+import { httpGet, httpPost, httpPut } from './http'
+
+export interface DetectionModelOrderPrefs {
+  pinnedIds: string[]
+  orderIds: string[]
+}
 
 export interface DetectionSiteStatus {
   mappingId: string
@@ -20,6 +25,7 @@ export interface DetectionModelGroup {
 export interface DetectionMatrix {
   modelGroups: DetectionModelGroup[]
   filterModels: { id: string; displayName: string }[]
+  orderPrefs?: DetectionModelOrderPrefs
 }
 
 export interface ProbeResultItem {
@@ -41,6 +47,20 @@ export interface ProbeProgress {
 
 export async function getDetectionMatrix(): Promise<DetectionMatrix> {
   return httpGet<DetectionMatrix>('/api/admin/detection/matrix')
+}
+
+export async function getDetectionOrderPrefs(): Promise<DetectionModelOrderPrefs> {
+  return httpGet<DetectionModelOrderPrefs>('/api/admin/detection/order-prefs')
+}
+
+export async function saveDetectionOrderPrefsApi(
+  prefs: DetectionModelOrderPrefs
+): Promise<DetectionModelOrderPrefs> {
+  return httpPut<DetectionModelOrderPrefs>(
+    '/api/admin/detection/order-prefs',
+    prefs,
+    { skipErrorNotify: true }
+  )
 }
 
 export async function probeMapping(mappingId: string): Promise<ProbeResultItem> {

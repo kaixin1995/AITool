@@ -2,6 +2,18 @@ import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { isChunkLoadError, recoverFromChunkError } from './chunkRecovery'
 
+export interface RouteLoadingBar {
+  start: () => void
+  finish: () => void
+  error: () => void
+}
+
+let routeLoadingBar: RouteLoadingBar | null = null
+
+export function setRouteLoadingBar(bar: RouteLoadingBar | null): void {
+  routeLoadingBar = bar
+}
+
 // 路由定义：与原 Razor Pages 导航一一对应。
 // 第一批（API 已就绪）的页面先占位，阶段 4 逐步实现。
 const routes: RouteRecordRaw[] = [
@@ -91,20 +103,29 @@ const router = createRouter({
 // 发布新版本前端后，已打开的旧标签页按需加载路由 chunk 会因旧 hash 404 失败；
 // 捕获动态导入 / Vite 预加载失败后自动跳转到目标路由拉取最新 index.html（内置 15s 防死循环冷却）。
 router.onError((error, to) => {
+  routeLoadingBar?.error()
   if (isChunkLoadError(error)) {
     recoverFromChunkError(to?.fullPath)
   }
 })
 
+router.afterEach(() => {
+  routeLoadingBar?.finish()
+})
+
 if (typeof window !== 'undefined') {
   window.addEventListener('vite:preloadError', (event) => {
     event.preventDefault()
+    routeLoadingBar?.error()
     recoverFromChunkError(`${window.location.pathname}${window.location.search}${window.location.hash}`)
   })
 }
 
 // 全局前置守卫：未登录跳登录页（公开页除外）；功能开关控制菜单可访问性。
-router.beforeEach(async (to) => {
+router.beforeEach(async (to, from) => {
+  if (to.path !== from.path) {
+    routeLoadingBar?.start()
+  }
   const auth = useAuthStore()
 
   // 公开页面（登录页）直接放行。

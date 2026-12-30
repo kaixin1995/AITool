@@ -92,7 +92,7 @@ func TestInboundHeaderMergeAndPresetLogging(t *testing.T) {
 	t.Run("default_logger_persists_to_aitool_log", func(t *testing.T) {
 		prev := slog.Default()
 		logDir := t.TempDir()
-		logger, closeLog := logging.NewWithCloser(logDir, "info")
+		logger, closeLog := logging.NewWithCloser(logDir, "debug")
 		t.Cleanup(func() {
 			slog.SetDefault(prev)
 			_ = closeLog()

@@ -9,40 +9,70 @@ import (
 	"testing"
 )
 
-func TestNewPersistsDebugJSONToFileAndRespectsConsoleLevel(t *testing.T) {
-	dir := t.TempDir()
-	logger, closeLog := NewWithCloser(dir, "info")
-	t.Cleanup(func() { _ = closeLog() })
+func TestNewRespectsConfiguredLevelForFileJSON(t *testing.T) {
+	// level="info" 时文件日志也应过滤 DEBUG，仅写入 INFO 及以上记录。
+	t.Run("info_filters_debug", func(t *testing.T) {
+		dir := t.TempDir()
+		logger, closeLog := NewWithCloser(dir, "info")
+		t.Cleanup(func() { _ = closeLog() })
 
-	logger.Debug("debug-event", "key", "debug-val")
-	logger.Info("info-event", "key", "info-val")
+		logger.Debug("debug-event", "key", "debug-val")
+		logger.Info("info-event", "key", "info-val")
 
-	logPath := filepath.Join(dir, "aitool.log")
-	raw, err := os.ReadFile(logPath)
-	if err != nil {
-		t.Fatalf("read aitool.log: %v", err)
-	}
-	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
-	if len(lines) < 2 {
-		t.Fatalf("expected at least 2 JSON log lines in %s, got %d: %q", logPath, len(lines), string(raw))
-	}
-
-	var sawDebug, sawInfo bool
-	for _, line := range lines {
+		logPath := filepath.Join(dir, "aitool.log")
+		raw, err := os.ReadFile(logPath)
+		if err != nil {
+			t.Fatalf("read aitool.log: %v", err)
+		}
+		lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+		if len(lines) != 1 {
+			t.Fatalf("expected 1 JSON log line at info level in %s, got %d: %q", logPath, len(lines), string(raw))
+		}
 		var rec map[string]any
-		if err := json.Unmarshal([]byte(line), &rec); err != nil {
-			t.Fatalf("invalid JSON line %q: %v", line, err)
+		if err := json.Unmarshal([]byte(lines[0]), &rec); err != nil {
+			t.Fatalf("invalid JSON line %q: %v", lines[0], err)
 		}
-		if rec["msg"] == "debug-event" && rec["level"] == "DEBUG" && rec["key"] == "debug-val" {
-			sawDebug = true
+		if rec["msg"] != "info-event" || rec["level"] != "INFO" || rec["key"] != "info-val" {
+			t.Fatalf("unexpected info record: %+v", rec)
 		}
-		if rec["msg"] == "info-event" && rec["level"] == "INFO" && rec["key"] == "info-val" {
-			sawInfo = true
+	})
+
+	// level="debug" 时文件日志持久化 DEBUG 与 INFO 记录。
+	t.Run("debug_persists_debug_and_info", func(t *testing.T) {
+		dir := t.TempDir()
+		logger, closeLog := NewWithCloser(dir, "debug")
+		t.Cleanup(func() { _ = closeLog() })
+
+		logger.Debug("debug-event", "key", "debug-val")
+		logger.Info("info-event", "key", "info-val")
+
+		logPath := filepath.Join(dir, "aitool.log")
+		raw, err := os.ReadFile(logPath)
+		if err != nil {
+			t.Fatalf("read aitool.log: %v", err)
 		}
-	}
-	if !sawDebug || !sawInfo {
-		t.Fatalf("expected both debug and info records persisted, got sawDebug=%v sawInfo=%v raw=%s", sawDebug, sawInfo, string(raw))
-	}
+		lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+		if len(lines) < 2 {
+			t.Fatalf("expected at least 2 JSON log lines in %s, got %d: %q", logPath, len(lines), string(raw))
+		}
+
+		var sawDebug, sawInfo bool
+		for _, line := range lines {
+			var rec map[string]any
+			if err := json.Unmarshal([]byte(line), &rec); err != nil {
+				t.Fatalf("invalid JSON line %q: %v", line, err)
+			}
+			if rec["msg"] == "debug-event" && rec["level"] == "DEBUG" && rec["key"] == "debug-val" {
+				sawDebug = true
+			}
+			if rec["msg"] == "info-event" && rec["level"] == "INFO" && rec["key"] == "info-val" {
+				sawInfo = true
+			}
+		}
+		if !sawDebug || !sawInfo {
+			t.Fatalf("expected both debug and info records persisted, got sawDebug=%v sawInfo=%v raw=%s", sawDebug, sawInfo, string(raw))
+		}
+	})
 }
 
 func TestNewWithCloserFallbackWhenDirUncreatable(t *testing.T) {

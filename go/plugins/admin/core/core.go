@@ -298,8 +298,8 @@ func (p *Plugin) listSites(w http.ResponseWriter, r *http.Request) {
 			"protocolType":      metadata.ResolveSiteProtocolType(s.SupportsOpenAi, s.SupportsAnthropic, s.SupportsResponses, s.ProtocolType),
 			"clientEmulation":   s.ClientEmulation,
 			"extraHeadersJson":  deref(s.ExtraHeadersJson), "egressProxyUrl": deref(s.EgressProxyUrl),
-			"quotaBalanceJson":  deref(s.QuotaBalanceJson),
-			"isEnabled":         s.IsEnabled, "createdAt": domain.FormatDbTimeJSON(s.CreatedAt.Time),
+			"quotaBalanceJson": deref(s.QuotaBalanceJson),
+			"isEnabled":        s.IsEnabled, "createdAt": domain.FormatDbTimeJSON(s.CreatedAt.Time),
 		})
 	}
 	ok(w, items, "")
@@ -607,13 +607,13 @@ func (p *Plugin) exportSites(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, map[string]any{
 			"id": s.Id, "name": s.Name, "baseUrl": s.BaseUrl, "endpointPathMode": s.EndpointPathMode,
-			"apiKey":            primarySiteKey(siteKeys, s.ApiKey),
-			"supportsOpenAi":    s.SupportsOpenAi, "supportsAnthropic": s.SupportsAnthropic,
+			"apiKey":         primarySiteKey(siteKeys, s.ApiKey),
+			"supportsOpenAi": s.SupportsOpenAi, "supportsAnthropic": s.SupportsAnthropic,
 			"supportsResponses": metadata.SupportsResponses(s.SupportsOpenAi, s.SupportsAnthropic, s.SupportsResponses, s.ProtocolType),
 			"clientEmulation":   s.ClientEmulation,
 			"extraHeadersJson":  deref(s.ExtraHeadersJson), "egressProxyUrl": deref(s.EgressProxyUrl),
-			"quotaBalanceJson":  deref(s.QuotaBalanceJson),
-			"isEnabled":         s.IsEnabled, "keys": keyArr,
+			"quotaBalanceJson": deref(s.QuotaBalanceJson),
+			"isEnabled":        s.IsEnabled, "keys": keyArr,
 		})
 	}
 	ok(w, out, "")
@@ -1238,6 +1238,7 @@ func (p *Plugin) putSettings(w http.ResponseWriter, r *http.Request) {
 	// 不可经 API 修改的字段保持原值
 	in.LastUsageLogPrunedAt = cur.LastUsageLogPrunedAt
 	in.LastUsageLogPrunedCount = cur.LastUsageLogPrunedCount
+	in.DetectionModelOrderJson = cur.DetectionModelOrderJson
 	if err := storage.Update(r.Context(), p.d.Writer, &in, `Id = 1`); err != nil {
 		fail(w, 500, err.Error(), domain.ErrInternal)
 		return

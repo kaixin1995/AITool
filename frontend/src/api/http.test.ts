@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   clearTokens,
+  getAccessTokenExpiresAt,
   getAuthSessionKey,
+  isAccessTokenExpiringSoon,
   saveTokens,
   isApiResponse,
   isRequestCanceled,
@@ -76,5 +78,46 @@ describe('HTTP 响应识别', () => {
 
     expect(isApiResponse(resetCredits)).toBe(false)
     expect(unwrapResponseData(resetCredits)).toEqual(resetCredits)
+  })
+})
+
+describe('Access Token 临期预刷新判断', () => {
+  function stubStorage() {
+    const values = new Map<string, string>()
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => values.set(key, value),
+      removeItem: (key: string) => values.delete(key)
+    })
+    return values
+  }
+
+  it('持久化并在退出时清理 accessTokenExpiresAt，临期 60s 内判定需预刷新', () => {
+    stubStorage()
+    const now = Date.parse('2026-12-30T08:00:00Z')
+    saveTokens({
+      accessToken: 'tok-fresh',
+      refreshToken: 'ref-1',
+      accessTokenExpiresAt: '2026-12-30T08:15:00Z',
+      refreshTokenExpiresAt: '2027-01-06T08:00:00Z'
+    })
+    expect(getAccessTokenExpiresAt()).toBe('2026-12-30T08:15:00Z')
+    expect(isAccessTokenExpiringSoon(now)).toBe(false)
+    expect(isAccessTokenExpiringSoon(Date.parse('2026-12-30T08:14:30Z'))).toBe(true)
+
+    clearTokens()
+    expect(getAccessTokenExpiresAt()).toBe('')
+    expect(isAccessTokenExpiringSoon(now)).toBe(false)
+  })
+
+  it('无缓存过期时间时自动回退解析 JWT exp 字段', () => {
+    const values = stubStorage()
+    const expSec = Math.floor(Date.parse('2026-12-30T08:00:30Z') / 1000)
+    const header = btoa(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).replace(/=+$/, '')
+    const payload = btoa(JSON.stringify({ sub: 'admin', exp: expSec })).replace(/=+$/, '')
+    values.set('aitool.accessToken', `${header}.${payload}.sig`)
+
+    expect(isAccessTokenExpiringSoon(Date.parse('2026-12-30T07:50:00Z'))).toBe(false)
+    expect(isAccessTokenExpiringSoon(Date.parse('2026-12-30T07:59:45Z'))).toBe(true)
   })
 })

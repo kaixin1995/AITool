@@ -11,10 +11,14 @@ const props = defineProps<{ source: string | null | undefined }>()
 const AGENT_TITLES: Record<string, string> = {
   'claude-code': 'Claude Code',
   codex: 'Codex',
+  antigravity: 'Antigravity',
   'open-code': 'Open Code',
   'deepseek-harness': 'DeepSeek Harness',
   zcode: 'ZCode'
 }
+
+const ANTIGRAVITY_PATH =
+  'M12 1.5c.6 4.7 4.2 8.3 8.9 8.9.8.1.8 1.3 0 1.4-4.7.6-8.3 4.2-8.9 8.9-.1.8-1.3.8-1.4 0-.6-4.7-4.2-8.3-8.9-8.9-.8-.1-.8-1.3 0-1.4 4.7-.6 8.3-4.2 8.9-8.9.1-.8 1.3-.8 1.4 0Z'
 
 const ANTHROPIC_PATH =
   'M17.3041 3.541h-3.6718l6.696 16.918H24Zm-10.6082 0L0 20.459h3.7442l1.3693-3.5527h7.0052l1.3693 3.5528h3.7442L10.5363 3.5409Zm-.3712 10.2232 2.2914-5.9456 2.2914 5.9456Z'
@@ -29,7 +33,7 @@ const OPENCODE_PATH = 'M22 24H2V0h20zM17 4.8H7v14.4h10z'
 </script>
 
 <template>
-  <span class="source-icon-wrap" :title="AGENT_TITLES[props.source ?? ''] ?? ''">
+  <span class="source-icon-wrap" :title="AGENT_TITLES[(props.source ?? '').toLowerCase()] ?? ''">
     <svg
       v-if="props.source === 'claude-code'"
       class="source-icon"
@@ -47,6 +51,15 @@ const OPENCODE_PATH = 'M22 24H2V0h20zM17 4.8H7v14.4h10z'
       aria-hidden="true"
     >
       <path :d="OPENAI_PATH" />
+    </svg>
+    <svg
+      v-else-if="(props.source ?? '').toLowerCase() === 'antigravity'"
+      class="source-icon"
+      viewBox="0 0 24 24"
+      role="img"
+      aria-hidden="true"
+    >
+      <path :d="ANTIGRAVITY_PATH" />
     </svg>
     <svg
       v-else-if="props.source === 'open-code'"

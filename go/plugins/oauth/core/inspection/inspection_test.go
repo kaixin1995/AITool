@@ -3,6 +3,7 @@ package inspection
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -205,5 +206,73 @@ func TestCachePolicyAndScheduleStoreLeaseAndHysteresis(t *testing.T) {
 	}
 	if rp.recovered == 0 {
 		t.Fatal("expected RoutePolicy OnAccountQuotaRecovered called")
+	}
+}
+
+func TestGoogleManuallyDisabledDesktopAccountRefreshesOnUsageAndStaysDisabled(t *testing.T) {
+	ctx := context.Background()
+	clk := time.Date(2026, 12, 30, 3, 0, 0, 0, time.UTC)
+	expired := clk.Add(-10 * time.Minute)
+	lastChecked := clk.Add(-20 * time.Minute)
+	reset := clk.Add(4 * time.Hour)
+	accID := "google-desktop-1"
+	siteID := "site-google-desktop-1"
+
+	queryCount := 0
+	pct25 := 25.0
+	prov := &memProvider{
+		key: "google",
+		accounts: map[string]*AccountTarget{
+			accID: {
+				ProviderKey:        "google",
+				AccountID:          accID,
+				DisplayName:        "GeminiPro3",
+				LinkedSiteID:       siteID,
+				IsEnabled:          false,
+				ManuallyDisabled:   true,
+				TokenExpiresAt:     &expired,
+				LastQuotaCheckedAt: &lastChecked,
+				LastQuotaRawJson:   `pct98`,
+			},
+		},
+		queryFn: func(AccountTarget) QuotaSnapshot {
+			queryCount++
+			return QuotaSnapshot{
+				Success: true, CheckedAt: clk,
+				Windows: []QuotaWindow{{ID: "gemini-5h", Label: "Gemini 5H", UsedPercent: &pct25, ResetAtUtc: &reset}},
+			}
+		},
+	}
+
+	tracker := NewSiteUsageTracker()
+	svc := NewService([]QuotaProvider{prov}, nil, tracker, nil, func(context.Context) (InspectionSettings, error) {
+		return InspectionSettings{
+			OAuthFeaturesEnabled: true, OAuthInspectionEnabled: true,
+			OAuthInspectionIntervalSeconds: 60, OAuthQuotaMaxCacheHours: 1,
+			OAuthAutoDisableThresholdPercent: 99, OAuthInspectionCacheEnabled: true,
+		}, nil
+	}, nil)
+	svc.Now = func() time.Time { return clk }
+
+	// 1. 闲置且 token 已过期：无新调用时跳过，不额外唤醒上游查询
+	resIdle, err := svc.RunManual(ctx, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if queryCount != 0 || len(resIdle.Accounts) != 1 || !strings.Contains(resIdle.Accounts[0].Reason, "access_token 已过期") {
+		t.Fatalf("idle expired desktop Google account should be skipped, got queryCount=%d res=%+v", queryCount, resIdle)
+	}
+
+	// 2. 收到桌面端用量上报触发 SiteUsageHook：即使 token 已过期也放行给 Query 按需刷新，且绝不重新启用账号
+	tracker.Record(siteID, clk.Add(-1*time.Minute))
+	resActive, err := svc.RunManual(ctx, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if queryCount != 1 || resActive.RealRefreshCount != 1 || resActive.EnableCount != 0 {
+		t.Fatalf("active desktop Google account should refresh on usage and stay disabled: queryCount=%d res=%+v", queryCount, resActive)
+	}
+	if a, _ := prov.GetAccount(ctx, accID); a.IsEnabled || !a.ManuallyDisabled {
+		t.Fatalf("ManuallyDisabled desktop Google account must remain disabled: %+v", a)
 	}
 }

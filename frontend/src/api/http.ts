@@ -3,13 +3,26 @@ import type { ApiResponse, TokenPair } from '@/types/api'
 
 const ACCESS_TOKEN_KEY = 'aitool.accessToken'
 const REFRESH_TOKEN_KEY = 'aitool.refreshToken'
+const ACCESS_TOKEN_EXPIRES_AT_KEY = 'aitool.accessTokenExpiresAt'
+const ACCESS_TOKEN_REFRESH_LEAD_MS = 60_000
 let authSessionVersion = 0
+let tokenChangeListener: ((accessToken: string) => void) | null = null
+
+export function setTokenChangeListener(fn: typeof tokenChangeListener): void {
+  tokenChangeListener = fn
+}
 
 // 同一页面内的登录、登出及跨标签页令牌变化都使会话相关缓存失效。
 if (typeof window !== 'undefined') {
   window.addEventListener('storage', event => {
-    if (event.key === ACCESS_TOKEN_KEY || event.key === REFRESH_TOKEN_KEY || event.key === null) {
+    if (
+      event.key === ACCESS_TOKEN_KEY
+      || event.key === REFRESH_TOKEN_KEY
+      || event.key === ACCESS_TOKEN_EXPIRES_AT_KEY
+      || event.key === null
+    ) {
       authSessionVersion++
+      tokenChangeListener?.(getAccessToken())
     }
   })
 }
@@ -26,15 +39,74 @@ export function getAccessToken(): string {
 export function getRefreshToken(): string {
   return localStorage.getItem(REFRESH_TOKEN_KEY) ?? ''
 }
+export function getAccessTokenExpiresAt(): string {
+  return localStorage.getItem(ACCESS_TOKEN_EXPIRES_AT_KEY) ?? ''
+}
 export function saveTokens(tokens: TokenPair): void {
   authSessionVersion++
   localStorage.setItem(ACCESS_TOKEN_KEY, tokens.accessToken)
   localStorage.setItem(REFRESH_TOKEN_KEY, tokens.refreshToken)
+  if (tokens.accessTokenExpiresAt) {
+    localStorage.setItem(ACCESS_TOKEN_EXPIRES_AT_KEY, tokens.accessTokenExpiresAt)
+  } else {
+    localStorage.removeItem(ACCESS_TOKEN_EXPIRES_AT_KEY)
+  }
+  tokenChangeListener?.(tokens.accessToken)
 }
 export function clearTokens(): void {
   authSessionVersion++
   localStorage.removeItem(ACCESS_TOKEN_KEY)
   localStorage.removeItem(REFRESH_TOKEN_KEY)
+  localStorage.removeItem(ACCESS_TOKEN_EXPIRES_AT_KEY)
+  tokenChangeListener?.('')
+}
+
+function decodeJwtExpMs(token: string): number | null {
+  const parts = token.split('.')
+  if (parts.length !== 3 || !parts[1]) return null
+  try {
+    const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/')
+    const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4)
+    const raw = typeof atob === 'function' ? atob(padded) : ''
+    if (!raw) return null
+    const payload = JSON.parse(raw) as { exp?: unknown }
+    if (typeof payload.exp === 'number' && Number.isFinite(payload.exp)) {
+      return payload.exp * 1000
+    }
+  } catch {
+    // 非标准 JWT 或解码失败时忽略
+  }
+  return null
+}
+
+// 判断当前 access token 是否已过期或距离过期不足 leadMs（默认 60s），用于发业务请求前静默预刷新，
+// 避免首屏先撞一次 401 再重试的额外跨境往返与控制台红字。
+export function isAccessTokenExpiringSoon(
+  nowMs = Date.now(),
+  leadMs = ACCESS_TOKEN_REFRESH_LEAD_MS
+): boolean {
+  const token = getAccessToken()
+  if (!token) return false
+  const stored = getAccessTokenExpiresAt()
+  let expiresMs = stored ? Date.parse(stored) : Number.NaN
+  if (!Number.isFinite(expiresMs)) {
+    const jwtExp = decodeJwtExpMs(token)
+    if (jwtExp === null) return false
+    expiresMs = jwtExp
+  }
+  return expiresMs - nowMs <= leadMs
+}
+
+function shouldSkipProactiveRefresh(url?: string): boolean {
+  if (!url) return false
+  const path = url.split('?')[0]
+  return path === '/api/auth/login'
+    || path === '/api/auth/refresh'
+    || path === '/api/auth/logout'
+    || path === '/api/auth/setup'
+    || path === '/api/auth/status'
+    || path === '/api/auth/captcha'
+    || path.startsWith('/api/auth/oidc/')
 }
 
 // 全局消息回调（由 App.vue 注入，避免这里直接依赖 naive-ui 的 useMessage）。
@@ -86,8 +158,17 @@ const instance: AxiosInstance = axios.create({
   headers: { 'Content-Type': 'application/json' }
 })
 
-// 请求拦截器：自动注入 Authorization Bearer
-instance.interceptors.request.use((config) => {
+// 请求拦截器：临期自动预刷新 + 自动注入 Authorization Bearer
+instance.interceptors.request.use(async (config) => {
+  if (
+    !config.headers.Authorization
+    && !shouldSkipProactiveRefresh(config.url)
+    && getAccessToken()
+    && getRefreshToken()
+    && isAccessTokenExpiringSoon()
+  ) {
+    await refreshAccessToken()
+  }
   const token = getAccessToken()
   if (token && !config.headers.Authorization) {
     config.headers.Authorization = `Bearer ${token}`

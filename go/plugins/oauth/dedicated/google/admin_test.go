@@ -701,14 +701,26 @@ func TestAdminFetchModelsAndSync(t *testing.T) {
 	if status != 500 || body != `{"message":"服务器内部异常"}` {
 		t.Fatalf("null model: %d %s", status, body)
 	}
-	// batch-apply：其它账号跳过。
-	other, _ := f.prov.ProvisionFromTokens(ctx, ProvisionInput{AccountKind: KindAntigravity, Email: strp("other@example.com"),
-		AccessToken: "at2", RefreshToken: strp("rt2"), TokenExpiresAt: f.clock.Add(time.Hour)}, ProvisionOptions{})
+	// batch-apply：同套餐同类型账号同步成功，不同套餐账号不受影响。
+	if _, err := f.writer.Exec(`UPDATE GoogleAccounts SET SubscriptionTier='pro' WHERE Id=?`, acct.Id); err != nil {
+		t.Fatal(err)
+	}
+	sameTier, _ := f.prov.ProvisionFromTokens(ctx, ProvisionInput{AccountKind: KindAntigravity, Email: strp("same-pro@example.com"),
+		SubscriptionTier: strp("PRO"), AccessToken: "at2", RefreshToken: strp("rt2"), TokenExpiresAt: f.clock.Add(time.Hour)}, ProvisionOptions{})
+	otherTier, _ := f.prov.ProvisionFromTokens(ctx, ProvisionInput{AccountKind: KindAntigravity, Email: strp("other-free@example.com"),
+		SubscriptionTier: strp("free"), AccessToken: "at3", RefreshToken: strp("rt3"), TokenExpiresAt: f.clock.Add(time.Hour)}, ProvisionOptions{})
 	status, body = f.call("POST", "/api/admin/google-accounts/accounts/batch-apply-models", "application/json",
-		`{"sourceAccountId":"`+acct.Id+`","models":[{"remoteModelName":"gemini-3-pro","selected":true}]}`)
-	if status != 200 || !strings.Contains(body, `"succeeded":1,"failed":1`) || !strings.Contains(body, "无法验证该账号的模型权限，已跳过") ||
-		!strings.Contains(body, `"accountId":"`+other.Id+`","displayName":"other@example.com","ok":false`) {
+		`{"sourceAccountId":"`+acct.Id+`","models":[{"remoteModelName":"gemini-3-pro","displayName":"Gemini 3 Pro","selected":true}]}`)
+	if status != 200 || !strings.Contains(body, `"succeeded":2,"failed":0`) ||
+		!strings.Contains(body, `"accountId":"`+sameTier.Id+`","displayName":"same-pro@example.com","ok":true`) ||
+		strings.Contains(body, otherTier.Id) {
 		t.Fatalf("batch-apply: %d %s", status, body)
+	}
+	if n := count(t, f.reader, "SiteModelMappings", "SiteId=? AND RemoteModelName='gemini-3-pro' AND IsEnabled=1", sameTier.LinkedSiteId); n != 1 {
+		t.Fatalf("同套餐账号应同步启用映射: %d", n)
+	}
+	if n := count(t, f.reader, "SiteModelMappings", "SiteId=?", otherTier.LinkedSiteId); n != 0 {
+		t.Fatalf("不同套餐账号不应被批量同步改动: %d", n)
 	}
 	_ = ctx
 }

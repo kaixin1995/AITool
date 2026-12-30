@@ -8,22 +8,30 @@ import {
   NLoadingBarProvider,
   zhCN,
   dateZhCN,
-  useMessage
+  useMessage,
+  useLoadingBar
 } from 'naive-ui'
 import { useTheme } from '@/composables/useTheme'
 import { setMessageHandler } from '@/api/http'
+import { setRouteLoadingBar } from '@/router'
 import ZeroGateApprovalModal from '@/components/ZeroGateApprovalModal.vue'
 
-// 消息注入桥：把 naive-ui 的 useMessage 注入到 http.ts 的全局处理器。
-// 必须作为 NMessageProvider 的子组件存在，才能调用 useMessage。
+// 全局 UI 桥：把 naive-ui 的 useMessage 与 useLoadingBar 注入到 http.ts 与路由守卫。
+// 必须作为 NMessageProvider / NLoadingBarProvider 的子组件存在。
 const MessageBridge = defineComponent({
   name: 'MessageBridge',
   setup() {
     const message = useMessage()
+    const loadingBar = useLoadingBar()
     setMessageHandler((type, content) => {
       if (type === 'success') message.success(content)
       else if (type === 'error') message.error(content)
       else message.warning(content)
+    })
+    setRouteLoadingBar({
+      start: () => loadingBar.start(),
+      finish: () => loadingBar.finish(),
+      error: () => loadingBar.error()
     })
     return () => null
   }

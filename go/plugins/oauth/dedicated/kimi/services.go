@@ -23,10 +23,11 @@ import (
 // QuotaResultCacheTtl 结果缓存时长（防抖：非强制刷新走缓存）。
 const QuotaResultCacheTtl = 30 * time.Second
 
-// Renewal 常量（对齐 KimiTokenRefreshService）。
+// Renewal 常量（对齐 KimiTokenRefreshService；Kimi access_token 实际 TTL 约 15 分钟，
+// 提前量须大于扫描周期 5m 以保证到期前完成续期，且小于 TTL-扫描周期 10m 以避免每轮 5 分钟空转刷新）。
 const (
 	RenewalScanInterval       = 5 * time.Minute
-	renewalRefreshLead        = 30 * time.Minute
+	renewalRefreshLead        = 6 * time.Minute
 	renewalMinRefreshInterval = 5 * time.Minute
 	renewalInterAccountDelay  = 500 * time.Millisecond
 	renewalFailureBackoff     = 30 * time.Minute
@@ -573,7 +574,7 @@ type RenewalOutcome struct {
 	Refreshed  int
 }
 
-// TokenRefresher 周期扫描临期的 Kimi 账号（RefreshLead 30 分钟）。
+// TokenRefresher 周期扫描临期的 Kimi 账号（RefreshLead 6 分钟，适配 15 分钟 TTL）。
 type TokenRefresher struct {
 	Writer         *sql.DB
 	Reader         dbQuerier
@@ -709,9 +710,18 @@ func (t *TokenRefresher) refreshOne(ctx context.Context, account *domain.KimiAcc
 		if refresh == "" {
 			refresh = deref(current.RefreshToken)
 		}
-		if _, err := t.Writer.ExecContext(ctx, `UPDATE KimiAccounts SET AccessToken=?, RefreshToken=?, TokenExpiresAt=?, LastRefreshAt=?, UpdatedAt=? WHERE Id=?`,
+		if _, err := t.Writer.ExecContext(ctx, `UPDATE KimiAccounts SET AccessToken=?, RefreshToken=?, TokenExpiresAt=?, LastRefreshAt=?, UpdatedAt=? WHERE Id=? COLLATE NOCASE`,
 			storage.SealText(access), storage.SealText(refresh), timeArg(dbTimePtrOrNil(tokens.ExpiresAt)), domain.FormatDbTime(now), domain.FormatDbTime(now), current.Id); err != nil {
 			return false, err
+		}
+		site, err := loadSiteT(ctx, t.Reader, current.LinkedSiteId)
+		if err != nil {
+			return false, err
+		}
+		if site != nil && access != "" {
+			if _, err := t.Writer.ExecContext(ctx, `UPDATE Sites SET ApiKey=? WHERE Id=? COLLATE NOCASE`, storage.SealText(access), site.Id); err != nil {
+				return false, err
+			}
 		}
 		t.mu.Lock()
 		delete(t.retryAt, strings.ToLower(current.Id))

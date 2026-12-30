@@ -28,13 +28,13 @@ func TestInitializeDatabaseFresh(t *testing.T) {
 	if err := b.InitializeDatabase(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	// 30 张 .NET 表 + PluginStates + ClientSyncClients + ClientSyncAuditLogs
+	// 30 张 .NET 表 + PluginStates + ClientSyncClients + ClientSyncAuditLogs + GoogleQuotaPeriods
 	var n int
 	if err := b.reader.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'`).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
-	if n != 33 {
-		t.Fatalf("表数应为 33（30+PluginStates+ClientSync*）, got %d", n)
+	if n != 34 {
+		t.Fatalf("表数应为 34（30+PluginStates+ClientSync*+GoogleQuotaPeriods）, got %d", n)
 	}
 	// 幂等：二次初始化不报错
 	if err := b.InitializeDatabase(context.Background()); err != nil {

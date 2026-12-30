@@ -1,13 +1,17 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import * as authApi from '@/api/auth'
-import { clearTokens, getAccessToken, getRefreshToken, saveTokens } from '@/api/http'
+import { clearTokens, getAccessToken, getRefreshToken, saveTokens, setTokenChangeListener } from '@/api/http'
 import type { AuthStatus } from '@/types/api'
 
 export const useAuthStore = defineStore('auth', () => {
   const accessToken = ref<string>(getAccessToken())
   const status = ref<AuthStatus | null>(null)
   const loading = ref(false)
+
+  setTokenChangeListener((token) => {
+    accessToken.value = token
+  })
 
   const isAuthenticated = () => !!accessToken.value
 

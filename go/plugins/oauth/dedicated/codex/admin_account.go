@@ -742,12 +742,17 @@ func (a *AdminAPI) quotaPeriods(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := a.now()
+	if extra := buildCodexSnapshotFallbackPeriods(r.Context(), a.d.Writer, acct, periods, now); len(extra) > 0 {
+		periods = append(extra, periods...)
+	}
 	pricer := a.periodPricing(r)
 	bases := map[string]*domain.CodexQuotaPeriod{}
 	for _, p := range periods {
 		if p.EndAt != nil || !p.ResetAt.After(now) {
 			continue
 		}
+		prevClosedEndAt, _ := loadPrevClosedEndAt(r.Context(), a.d.Writer, acct.Id, p.WindowId, p.Id)
+		normalizeOpenPeriodWindow(r.Context(), a.d.Writer, p, prevClosedEndAt)
 		if err := AggregatePeriod(r.Context(), a.d.Writer, p, now, pricer); err != nil {
 			a.internalError(w, err)
 			return
@@ -789,7 +794,7 @@ func periodDTOOf(p *domain.CodexQuotaPeriod, basis *domain.CodexQuotaPeriod, lin
 		FirstObservedAt: dtoTimeDb(p.FirstObservedAt), LastObservedAt: dtoTimeDb(p.LastObservedAt),
 		UsedPercent: p.UsedPercent, BoundaryUncertain: p.BoundaryUncertain, AggregatedAt: dtoTimeDb(p.AggregatedAt),
 		InputTokens: p.InputTokens, CachedTokens: p.CachedTokens, OutputTokens: p.OutputTokens,
-		TotalTokens:  p.InputTokens + p.CachedTokens + p.OutputTokens,
+		TotalTokens:  totalTokensForPeriod(p),
 		RequestCount: p.RequestCount, SuccessCount: p.SuccessCount, LastUsageAt: dtoTimePtrDb(p.LastUsageAt),
 		UnknownCount: p.UnknownCount, EstimatedCostUsd: decimalValueOf(p.EstimatedCostUsd), UnpricedCount: p.UnpricedCount,
 		Models:    modelsJSON(p.ModelsJson),
@@ -802,7 +807,7 @@ func periodDTOOf(p *domain.CodexQuotaPeriod, basis *domain.CodexQuotaPeriod, lin
 	if basis != nil {
 		dto.ProjectionBasis = &projectionBasisDTO{
 			ObservedAt: dtoTimeDb(p.LastObservedAt), RequestCount: basis.RequestCount,
-			TotalTokens: basis.InputTokens + basis.CachedTokens + basis.OutputTokens, UnknownCount: basis.UnknownCount,
+			TotalTokens: totalTokensForPeriod(basis), UnknownCount: basis.UnknownCount,
 			EstimatedCostUsd: decimalValueOf(basis.EstimatedCostUsd), UnpricedCount: basis.UnpricedCount,
 		}
 	}
@@ -874,7 +879,7 @@ func (a *AdminAPI) quotaUsage(w http.ResponseWriter, r *http.Request) {
 	}
 	writeBare(w, http.StatusOK, quotaUsageDTO{
 		InputTokens: period.InputTokens, CachedTokens: period.CachedTokens, OutputTokens: period.OutputTokens,
-		TotalTokens:  period.InputTokens + period.CachedTokens + period.OutputTokens,
+		TotalTokens:  totalTokensForPeriod(period),
 		RequestCount: period.RequestCount, SuccessCount: period.SuccessCount, UnknownCount: period.UnknownCount,
 		EstimatedCostUsd: decimalValueOf(period.EstimatedCostUsd), UnpricedCount: period.UnpricedCount,
 		Models: modelsJSON(period.ModelsJson),

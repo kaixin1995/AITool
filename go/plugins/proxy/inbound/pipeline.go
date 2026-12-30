@@ -288,7 +288,11 @@ func (p *pipeline) execute(ctx context.Context, w http.ResponseWriter, r *http.R
 
 	for i, cand := range ordered {
 		if ctx.Err() != nil {
-			break
+			outcome.Canceled = true
+			if outcome.ErrorMessage == "" {
+				outcome.ErrorMessage = ctx.Err().Error()
+			}
+			return false, &proxycore.ForwardResult{IsCanceled: true, ErrorMessage: ctx.Err().Error()}, nil
 		}
 		if !tracker.CanAttempt(cand) {
 			continue
@@ -428,9 +432,28 @@ func (p *pipeline) runSingleAttempt(
 	// 发送边界凭据校验
 	apiKey := cand.ApiKey
 	var oauthLease *OAuthLease
+	oauthReleased := false
+	releaseOAuthLease := func() {
+		if oauthReleased || oauthLease == nil || oauthLease.Release == nil {
+			return
+		}
+		oauthReleased = true
+		oauthLease.Release()
+	}
+	defer releaseOAuthLease()
 	if p.d.OAuth != nil {
 		lease, lerr := p.d.OAuth.ResolveCredential(ctx, cand)
 		if lerr != nil {
+			if isRequestCanceledErr(ctx, lerr) {
+				cancelRes := &proxycore.ForwardResult{
+					IsCanceled:   true,
+					ErrorMessage: lerr.Error(),
+				}
+				convertedAttempt := !strings.EqualFold(req.ClientProtocol, actualProto)
+				p.recordUsage(ak, req, cand, actualProto, reqID, attemptIdx, false, convertedAttempt, cancelRes)
+				p.notifyAttemptHooks(ctx, hc, enteredHooks, cand, actualProto, convertedAttempt, req.EnableStreaming, req.RawBody, req.IncomingHeaders, "", "", "application/json", cancelRes)
+				return cancelRes, false, nil, "", "", 0
+			}
 			failRes := &proxycore.ForwardResult{
 				StatusCode:   http.StatusBadGateway,
 				ErrorMessage: "forward_credential_invalid: " + lerr.Error(),
@@ -442,20 +465,28 @@ func (p *pipeline) runSingleAttempt(
 		}
 		if lease != nil {
 			oauthLease = lease
-			if lease.Release != nil {
-				defer lease.Release()
-			}
 			if lease.APIKey != "" {
 				apiKey = lease.APIKey
 			}
 		}
 	}
 
-	// 出口网络解析（Fail-Closed，不得静音回退直连）
+	// 出口网络解析（Fail-Closed，不得静音回退直连；在凭据门内读取以对齐 .NET StartForwardAsync）
 	var egressClient *http.Client
 	if p.d.Egress != nil {
 		eg, egErr := p.d.Egress.ResolveForForward(ctx, cand, "proxy")
 		if egErr != nil {
+			releaseOAuthLease()
+			if isRequestCanceledErr(ctx, egErr) {
+				cancelRes := &proxycore.ForwardResult{
+					IsCanceled:   true,
+					ErrorMessage: egErr.Error(),
+				}
+				convertedAttempt := !strings.EqualFold(req.ClientProtocol, actualProto)
+				p.recordUsage(ak, req, cand, actualProto, reqID, attemptIdx, false, convertedAttempt, cancelRes)
+				p.notifyAttemptHooks(ctx, hc, enteredHooks, cand, actualProto, convertedAttempt, req.EnableStreaming, req.RawBody, req.IncomingHeaders, "", "", "application/json", cancelRes)
+				return cancelRes, false, nil, "", "", 0
+			}
 			failRes := &proxycore.ForwardResult{
 				StatusCode:   http.StatusBadGateway,
 				ErrorMessage: "egress policy failed: " + egErr.Error(),
@@ -473,6 +504,9 @@ func (p *pipeline) runSingleAttempt(
 			defer eg.Release()
 		}
 	}
+	// 凭据与出口策略均已读取完毕，在发起上游网络 I/O 前立即释放 device-oauth 门锁，
+	// 避免长流式请求串行阻塞并发请求，并防止上游 401 回调 RefreshForAccount 时重入自死锁。
+	releaseOAuthLease()
 
 	isPassthrough := strings.EqualFold(req.ClientProtocol, actualProto)
 	summarizeCompact := (req.IsCompact || req.HasCompactTrig) && !isPassthrough
@@ -1372,6 +1406,10 @@ func (p *pipeline) declarativeCompatFor(cand *metadata.RouteTarget, reqModel str
 		return p.d.DeclarativeCompat(reqModel)
 	}
 	return nil
+}
+
+func isRequestCanceledErr(ctx context.Context, err error) bool {
+	return (ctx != nil && ctx.Err() != nil) || errors.Is(err, context.Canceled)
 }
 
 func applyAttemptToOutcome(out *pluginsdk.RequestOutcome, attemptIdx int, res *proxycore.ForwardResult) {

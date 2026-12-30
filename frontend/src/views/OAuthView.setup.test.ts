@@ -16,6 +16,8 @@ vi.mock('naive-ui', () => ({
 vi.mock('@/api/oauth', async (original) => ({
   ...await original<typeof import('@/api/oauth')>(),
   listOAuthAccounts: vi.fn(), listGoogleAccounts: vi.fn(), listKimiAccounts: vi.fn(), listXaiAccounts: vi.fn(),
+  getCodexQuotaPeriods: vi.fn(), getGoogleQuotaPeriods: vi.fn(),
+  batchApplyOAuthModels: vi.fn(), batchApplyGoogleModels: vi.fn(),
   startKimiDeviceFlow: vi.fn(), startXaiDeviceFlow: vi.fn(), pollKimiToken: vi.fn(), pollXaiToken: vi.fn(), updateKimiAccount: vi.fn()
 }))
 vi.mock('@/api/deviceOauth', async (original) => ({
@@ -100,6 +102,8 @@ beforeEach(() => {
   vi.mocked(api.listGoogleAccounts).mockResolvedValue([])
   vi.mocked(api.listKimiAccounts).mockResolvedValue([])
   vi.mocked(api.listXaiAccounts).mockResolvedValue([])
+  vi.mocked(api.getCodexQuotaPeriods).mockResolvedValue([])
+  vi.mocked(api.getGoogleQuotaPeriods).mockResolvedValue([])
   vi.mocked(deviceApi.fetchDeviceOAuthAccounts).mockResolvedValue([])
   vi.mocked(deviceApi.fetchDeviceOAuthVendors).mockResolvedValue([{ vendorKey: 'claude', label: 'Claude', chatSupported: true, modelFetchSupported: true }])
   vi.mocked(getAccountNetworkCapabilities).mockResolvedValue({ ready: false })
@@ -312,6 +316,59 @@ describe('OAuth model selection and ordering', () => {
     expect(mocks.message.info).toHaveBeenCalledWith(
       expect.stringContaining('Codex 只导入勾选项：1 个已启用的既有映射保持启用（未勾选不会停用）')
     )
+  })
+
+  it('defaults applyToGroup to true for same-plan Codex and Antigravity groups and dispatches batch apply', async () => {
+    const baseCodex = { email: null, accountId: null, isEnabled: true, isQuotaCooling: false,
+      quotaCoolingUntil: null, lastQuotaCheckedAt: null, tokenExpiresAt: null, createdAt: null }
+    const baseGoogle = { email: null, accountKind: 'Antigravity', projectId: null, creditAmount: null,
+      isEnabled: true, isQuotaCooling: false, quotaCoolingUntil: null, selectedModels: [],
+      disabledByUpstream: false, lastQuotaCheckedAt: null, tokenExpiresAt: null, createdAt: null }
+    vi.mocked(api.listOAuthAccounts).mockResolvedValue([
+      { ...baseCodex, id: 'team-1', displayName: 'Team001', planType: 'team' },
+      { ...baseCodex, id: 'team-2', displayName: 'Team002', planType: 'TEAM' },
+      { ...baseCodex, id: 'plus-1', displayName: 'Plus001', planType: 'plus' }
+    ])
+    vi.mocked(api.listGoogleAccounts).mockResolvedValue([
+      { ...baseGoogle, id: 'pro-1', displayName: 'GeminiPro1', subscriptionTier: 'pro' },
+      { ...baseGoogle, id: 'pro-2', displayName: 'GeminiPro2', subscriptionTier: 'PRO' },
+      { ...baseGoogle, id: 'free-1', displayName: 'GeminiFree1', subscriptionTier: 'free' }
+    ])
+    vi.spyOn(api, 'fetchOAuthModels').mockResolvedValue({ models: [
+      { remoteModelName: 'gpt-5.4', displayName: 'gpt-5.4', existingMappingId: null, isEnabled: false, existingDisplayName: null }
+    ] } as Awaited<ReturnType<typeof api.fetchOAuthModels>>)
+    vi.spyOn(api, 'fetchGoogleModels').mockResolvedValue([
+      { remoteModelName: 'gemini-4-neon-high', displayName: 'Gemini Neon (High)', existingMappingId: null, isEnabled: false, existingDisplayName: null }
+    ])
+    vi.mocked(api.batchApplyOAuthModels).mockResolvedValue({ results: [], succeeded: 2, failed: 0 })
+    vi.mocked(api.batchApplyGoogleModels).mockResolvedValue({ results: [], succeeded: 2, failed: 0 })
+
+    const state = await mountOAuth()
+
+    // Codex 同套餐（team）自动勾选批量应用
+    const team1 = state.accounts.value.find(a => a.id === 'team-1')!
+    await state.openFetchModels(team1)
+    expect(state.applyToGroup.value).toBe(true)
+    state.checkedModels.value = ['gpt-5.4']
+    await state.handleImportModels()
+    expect(api.batchApplyOAuthModels).toHaveBeenCalledWith('team-1', [
+      { remoteModelName: 'gpt-5.4', displayName: 'gpt-5.4', selected: true }
+    ])
+
+    // Antigravity 同套餐（pro）自动勾选批量应用
+    const pro1 = state.accounts.value.find(a => a.id === 'pro-1')!
+    await state.openFetchModels(pro1)
+    expect(state.applyToGroup.value).toBe(true)
+    state.checkedModels.value = ['gemini-4-neon-high']
+    await state.handleImportModels()
+    expect(api.batchApplyGoogleModels).toHaveBeenCalledWith('pro-1', [
+      { remoteModelName: 'gemini-4-neon-high', displayName: 'gemini-4-neon-high', selected: true }
+    ])
+
+    // 单账号套餐（free）不应触发批量模式
+    const free1 = state.accounts.value.find(a => a.id === 'free-1')!
+    await state.openFetchModels(free1)
+    expect(state.applyToGroup.value).toBe(false)
   })
 })
 

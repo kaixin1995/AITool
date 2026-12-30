@@ -308,7 +308,7 @@ export interface BatchApplyResult {
   failed: number
 }
 
-/** 兼容旧批量接口：仅同步源账号，其他账号因权限无法验证而跳过。 */
+/** 将选中的模型批量导入到同套餐组的全部 Codex 账号。 */
 export async function batchApplyOAuthModels(sourceAccountId: string, selections: OAuthModelSelection[]): Promise<BatchApplyResult> {
   return httpPost<BatchApplyResult>('/api/admin/oauth/accounts/batch-apply-models', { sourceAccountId, selections })
 }
@@ -333,6 +333,7 @@ export interface GoogleAccountSummary {
   projectId: string | null
   subscriptionTier: string | null
   creditAmount: number | null
+  linkedSiteId?: string | null
   isEnabled: boolean
   isQuotaCooling: boolean
   quotaCoolingUntil: string | null
@@ -406,9 +407,18 @@ export async function importSelectedGoogleModels(
   await httpPost(`/api/admin/google-accounts/accounts/${id}/import-selected-models`, { models: selections })
 }
 
-/** Google（Antigravity）：仅同步源账号，其他账号因权限无法验证而跳过。 */
+/** Google（Antigravity）：将选中的模型同步应用到同套餐分组内的全部账号。 */
 export async function batchApplyGoogleModels(sourceAccountId: string, selections: OAuthModelSelection[]): Promise<BatchApplyResult> {
   return httpPost<BatchApplyResult>('/api/admin/google-accounts/accounts/batch-apply-models', { sourceAccountId, models: selections })
+}
+
+export function getGoogleQuotaPeriods(id: string): Promise<CodexQuotaPeriod[]> {
+  return httpGet(`/api/admin/google-accounts/accounts/${encodeURIComponent(id)}/quota-periods`, { skipErrorNotify: true })
+}
+
+export function getGoogleQuotaUsage(id: string, start: string, end: string): Promise<CodexQuotaUsage> {
+  const query = new URLSearchParams({ start, end })
+  return httpGet(`/api/admin/google-accounts/accounts/${encodeURIComponent(id)}/quota-usage?${query}`, { skipErrorNotify: true })
 }
 
 // —— Kimi 账号 (Moonshot AI) ——

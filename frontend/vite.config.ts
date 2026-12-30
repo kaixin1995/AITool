@@ -24,7 +24,54 @@ export default defineConfig({
   build: {
     outDir: '../go/wwwroot',
     emptyOutDir: true,
-    sourcemap: false
+    sourcemap: false,
+    chunkSizeWarningLimit: 1200,
+    rollupOptions: {
+      output: {
+        // 将高频共享的三方依赖合并为稳定 vendor chunk，减少高延迟网络下切页时
+        // 14~32 个零散小文件的多轮瀑布请求，同时保持 echarts / markdown 仅按需加载。
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return undefined
+          const norm = id.replace(/\\/g, '/')
+          if (norm.includes('/node_modules/echarts/') || norm.includes('/node_modules/zrender/')) {
+            return 'vendor-echarts'
+          }
+          if (
+            norm.includes('/node_modules/highlight.js/') ||
+            norm.includes('/node_modules/marked/') ||
+            norm.includes('/node_modules/xss/')
+          ) {
+            return 'vendor-markdown'
+          }
+          if (
+            norm.includes('/node_modules/naive-ui/') ||
+            norm.includes('/node_modules/vueuc/') ||
+            norm.includes('/node_modules/seemly/') ||
+            norm.includes('/node_modules/vooks/') ||
+            norm.includes('/node_modules/vdirs/') ||
+            norm.includes('/node_modules/evtd/') ||
+            norm.includes('/node_modules/treemate/') ||
+            norm.includes('/node_modules/css-render/') ||
+            norm.includes('/node_modules/@css-render/') ||
+            norm.includes('/node_modules/date-fns/') ||
+            norm.includes('/node_modules/async-validator/') ||
+            norm.includes('/node_modules/lodash-es/')
+          ) {
+            return 'vendor-naive'
+          }
+          if (
+            norm.includes('/node_modules/vue/') ||
+            norm.includes('/node_modules/@vue/') ||
+            norm.includes('/node_modules/vue-router/') ||
+            norm.includes('/node_modules/pinia/') ||
+            norm.includes('/node_modules/axios/')
+          ) {
+            return 'vendor-vue'
+          }
+          return undefined
+        }
+      }
+    }
   },
   server: {
     port: 5173,

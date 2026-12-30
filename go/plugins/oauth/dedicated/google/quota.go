@@ -74,7 +74,9 @@ type QuotaService struct {
 	Refresher *CredentialRefresher
 	// Invalidator 凭据失效服务（刷新被拒时标记账号需重新授权）。
 	Invalidator *oauthcore.InvalidationService
-	Logger      *slog.Logger
+	// Pricing 额度周期成本估算（可空）。
+	Pricing PeriodPricing
+	Logger  *slog.Logger
 	Now         func() time.Time
 	// Endpoint 端点根（空 = BaseURL()；测试可替换）。
 	Endpoint string
@@ -188,11 +190,19 @@ func (s *QuotaService) persist(ctx context.Context, account *domain.GoogleAccoun
 			s.warn("Persist google quota result failed", "accountId", account.Id, "panic", r)
 		}
 	}()
-	checked := domain.FormatDbTime(s.now())
+	checkedAt := s.now()
+	checked := domain.FormatDbTime(checkedAt)
 	if _, err := s.Writer.ExecContext(ctx, `UPDATE GoogleAccounts SET LastQuotaRawJson=?, LastQuotaCheckedAt=? WHERE Id=? COLLATE NOCASE`,
 		info.RawJson, checked, account.Id); err != nil {
 		s.warn("Persist google quota result failed", "accountId", account.Id, "error", err)
 		return
+	}
+	if err := ObserveQuotaPeriods(ctx, s.Writer, account.Id, account.LinkedSiteId, info, checkedAt, s.Pricing); err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			s.warn("Google quota period observation canceled", "accountId", account.Id, "error", err)
+		} else {
+			s.warn("保存 Google 额度周期失败", "accountId", account.Id, "error", err)
+		}
 	}
 	s.invalidate()
 	if s.AutoDisableDisabled || !account.IsEnabled {

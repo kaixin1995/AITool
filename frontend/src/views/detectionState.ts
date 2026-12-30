@@ -1,10 +1,11 @@
-import type { DetectionModelGroup, ProbeResultItem } from '@/api/detection'
+import type { DetectionModelGroup, DetectionModelOrderPrefs, ProbeResultItem } from '@/api/detection'
 
 const DETECTION_MODEL_ORDER_STORAGE_KEY = 'aitool.detection.modelOrder.v1'
 
-export interface DetectionModelOrderPrefs {
-  pinnedIds: string[]
-  orderIds: string[]
+export type { DetectionModelOrderPrefs }
+
+export function normalizeDetectionModelId(id: string): string {
+  return id.trim().toLowerCase()
 }
 
 function uniqueStringIds(values: unknown): string[] {
@@ -12,11 +13,28 @@ function uniqueStringIds(values: unknown): string[] {
   const seen = new Set<string>()
   const result: string[] = []
   for (const item of values) {
-    if (typeof item !== 'string' || !item || seen.has(item)) continue
-    seen.add(item)
-    result.push(item)
+    if (typeof item !== 'string') continue
+    const trimmed = item.trim()
+    if (!trimmed) continue
+    const key = trimmed.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    result.push(trimmed)
   }
   return result
+}
+
+export function normalizeDetectionModelOrderPrefs(
+  raw: Partial<DetectionModelOrderPrefs> | null | undefined
+): DetectionModelOrderPrefs {
+  const pinnedIds = uniqueStringIds(raw?.pinnedIds)
+  const pinnedSet = new Set(pinnedIds.map(normalizeDetectionModelId))
+  const orderIds = uniqueStringIds(raw?.orderIds).filter(id => !pinnedSet.has(normalizeDetectionModelId(id)))
+  return { pinnedIds, orderIds }
+}
+
+export function hasDetectionModelOrderPrefs(prefs: DetectionModelOrderPrefs): boolean {
+  return prefs.pinnedIds.length > 0 || prefs.orderIds.length > 0
 }
 
 function getDefaultStorage(): Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null {
@@ -35,10 +53,7 @@ export function loadDetectionModelOrderPrefs(
     const raw = storage.getItem(DETECTION_MODEL_ORDER_STORAGE_KEY)
     if (!raw) return { pinnedIds: [], orderIds: [] }
     const parsed = JSON.parse(raw) as Partial<DetectionModelOrderPrefs> | null
-    const pinnedIds = uniqueStringIds(parsed?.pinnedIds)
-    const pinnedSet = new Set(pinnedIds)
-    const orderIds = uniqueStringIds(parsed?.orderIds).filter(id => !pinnedSet.has(id))
-    return { pinnedIds, orderIds }
+    return normalizeDetectionModelOrderPrefs(parsed)
   } catch {
     return { pinnedIds: [], orderIds: [] }
   }
@@ -50,14 +65,12 @@ export function saveDetectionModelOrderPrefs(
 ): void {
   if (!storage) return
   try {
-    if (prefs.pinnedIds.length === 0 && prefs.orderIds.length === 0) {
+    const normalized = normalizeDetectionModelOrderPrefs(prefs)
+    if (!hasDetectionModelOrderPrefs(normalized)) {
       storage.removeItem(DETECTION_MODEL_ORDER_STORAGE_KEY)
       return
     }
-    storage.setItem(DETECTION_MODEL_ORDER_STORAGE_KEY, JSON.stringify({
-      pinnedIds: uniqueStringIds(prefs.pinnedIds),
-      orderIds: uniqueStringIds(prefs.orderIds)
-    }))
+    storage.setItem(DETECTION_MODEL_ORDER_STORAGE_KEY, JSON.stringify(normalized))
   } catch {
     // 隐私模式或存储配额受限时忽略持久化错误，不阻断页面交互。
   }
@@ -71,17 +84,18 @@ export function sortDetectionModelGroups(
     return groups
   }
 
-  const pinnedRank = new Map(prefs.pinnedIds.map((id, idx) => [id, idx]))
-  const orderRank = new Map(prefs.orderIds.map((id, idx) => [id, idx]))
+  const pinnedRank = new Map(prefs.pinnedIds.map((id, idx) => [normalizeDetectionModelId(id), idx]))
+  const orderRank = new Map(prefs.orderIds.map((id, idx) => [normalizeDetectionModelId(id), idx]))
   const pinned: Array<{ group: DetectionModelGroup; rank: number; orig: number }> = []
   const unpinned: Array<{ group: DetectionModelGroup; rank: number; orig: number }> = []
 
   groups.forEach((group, orig) => {
-    const pRank = pinnedRank.get(group.modelLibraryItemId)
+    const key = normalizeDetectionModelId(group.modelLibraryItemId)
+    const pRank = pinnedRank.get(key)
     if (pRank !== undefined) {
       pinned.push({ group, rank: pRank, orig })
     } else {
-      const oRank = orderRank.get(group.modelLibraryItemId)
+      const oRank = orderRank.get(key)
       unpinned.push({
         group,
         rank: oRank !== undefined ? oRank : Number.MAX_SAFE_INTEGER,
@@ -100,11 +114,11 @@ function partitionModelIds(
   prefs: DetectionModelOrderPrefs
 ): { pinnedSet: Set<string>; pinnedIds: string[]; unpinnedIds: string[] } {
   const sorted = sortDetectionModelGroups(groups, prefs)
-  const pinnedSet = new Set(prefs.pinnedIds)
+  const pinnedSet = new Set(prefs.pinnedIds.map(normalizeDetectionModelId))
   return {
     pinnedSet,
-    pinnedIds: sorted.filter(g => pinnedSet.has(g.modelLibraryItemId)).map(g => g.modelLibraryItemId),
-    unpinnedIds: sorted.filter(g => !pinnedSet.has(g.modelLibraryItemId)).map(g => g.modelLibraryItemId)
+    pinnedIds: sorted.filter(g => pinnedSet.has(normalizeDetectionModelId(g.modelLibraryItemId))).map(g => g.modelLibraryItemId),
+    unpinnedIds: sorted.filter(g => !pinnedSet.has(normalizeDetectionModelId(g.modelLibraryItemId))).map(g => g.modelLibraryItemId)
   }
 }
 
@@ -114,13 +128,14 @@ function findMoveTargetIndex(
   delta: -1 | 1,
   visibleModelIds?: string[]
 ): { currentIndex: number; targetIndex: number } | null {
-  const currentIndex = list.indexOf(modelId)
+  const targetKey = normalizeDetectionModelId(modelId)
+  const currentIndex = list.findIndex(id => normalizeDetectionModelId(id) === targetKey)
   if (currentIndex < 0) return null
 
   let targetIndex = currentIndex + delta
   if (visibleModelIds) {
-    const visibleSet = new Set(visibleModelIds)
-    while (targetIndex >= 0 && targetIndex < list.length && !visibleSet.has(list[targetIndex])) {
+    const visibleSet = new Set(visibleModelIds.map(normalizeDetectionModelId))
+    while (targetIndex >= 0 && targetIndex < list.length && !visibleSet.has(normalizeDetectionModelId(list[targetIndex]))) {
       targetIndex += delta
     }
   }
@@ -136,7 +151,7 @@ export function canMoveDetectionModel(
   visibleModelIds?: string[]
 ): boolean {
   const { pinnedSet, pinnedIds, unpinnedIds } = partitionModelIds(groups, prefs)
-  const list = pinnedSet.has(modelId) ? pinnedIds : unpinnedIds
+  const list = pinnedSet.has(normalizeDetectionModelId(modelId)) ? pinnedIds : unpinnedIds
   return findMoveTargetIndex(list, modelId, delta, visibleModelIds) !== null
 }
 
@@ -146,16 +161,19 @@ export function togglePinDetectionModel(
   modelId: string
 ): DetectionModelOrderPrefs {
   const { pinnedSet, pinnedIds, unpinnedIds } = partitionModelIds(groups, prefs)
-  if (pinnedSet.has(modelId)) {
+  const key = normalizeDetectionModelId(modelId)
+  const canonicalId =
+    groups.find(g => normalizeDetectionModelId(g.modelLibraryItemId) === key)?.modelLibraryItemId ?? modelId
+  if (pinnedSet.has(key)) {
     return {
-      pinnedIds: pinnedIds.filter(id => id !== modelId),
-      orderIds: [modelId, ...unpinnedIds.filter(id => id !== modelId)]
+      pinnedIds: pinnedIds.filter(id => normalizeDetectionModelId(id) !== key),
+      orderIds: [canonicalId, ...unpinnedIds.filter(id => normalizeDetectionModelId(id) !== key)]
     }
   }
 
   return {
-    pinnedIds: [modelId, ...pinnedIds.filter(id => id !== modelId)],
-    orderIds: unpinnedIds.filter(id => id !== modelId)
+    pinnedIds: [canonicalId, ...pinnedIds.filter(id => normalizeDetectionModelId(id) !== key)],
+    orderIds: unpinnedIds.filter(id => normalizeDetectionModelId(id) !== key)
   }
 }
 
@@ -167,7 +185,7 @@ export function moveDetectionModel(
   visibleModelIds?: string[]
 ): DetectionModelOrderPrefs {
   const { pinnedSet, pinnedIds, unpinnedIds } = partitionModelIds(groups, prefs)
-  const inPinned = pinnedSet.has(modelId)
+  const inPinned = pinnedSet.has(normalizeDetectionModelId(modelId))
   const list = [...(inPinned ? pinnedIds : unpinnedIds)]
   const indices = findMoveTargetIndex(list, modelId, delta, visibleModelIds)
   if (!indices) return prefs
@@ -186,14 +204,16 @@ export function reorderDetectionModelToTarget(
   draggedId: string,
   targetId: string
 ): DetectionModelOrderPrefs {
-  if (!draggedId || !targetId || draggedId === targetId) return prefs
+  const dragKey = normalizeDetectionModelId(draggedId)
+  const targetKey = normalizeDetectionModelId(targetId)
+  if (!dragKey || !targetKey || dragKey === targetKey) return prefs
   const { pinnedSet, pinnedIds, unpinnedIds } = partitionModelIds(groups, prefs)
-  const draggedInPinned = pinnedSet.has(draggedId)
-  if (draggedInPinned !== pinnedSet.has(targetId)) return prefs
+  const draggedInPinned = pinnedSet.has(dragKey)
+  if (draggedInPinned !== pinnedSet.has(targetKey)) return prefs
 
   const list = [...(draggedInPinned ? pinnedIds : unpinnedIds)]
-  const fromIdx = list.indexOf(draggedId)
-  const toIdx = list.indexOf(targetId)
+  const fromIdx = list.findIndex(id => normalizeDetectionModelId(id) === dragKey)
+  const toIdx = list.findIndex(id => normalizeDetectionModelId(id) === targetKey)
   if (fromIdx < 0 || toIdx < 0) return prefs
 
   const [moved] = list.splice(fromIdx, 1)

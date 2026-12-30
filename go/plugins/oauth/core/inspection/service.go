@@ -398,7 +398,11 @@ func (s *Service) inspectAccount(ctx context.Context, prov QuotaProvider, acc Ac
 		Windows:     []QuotaWindow{},
 		CheckedAt:   now,
 	}
-	if acc.TokenExpiresAt != nil && !acc.TokenExpiresAt.After(now) {
+	hasRecent := s.hasRecentUsage(acc.LinkedSiteID, acc.LastQuotaCheckedAt)
+	// Google 手动禁用（含桌面独占）账号跳过后台定时续期；若有新调用或手动强制刷新且 access_token 已过期，
+	// 放行交由 Query 的 401 按需刷新链更新额度与周期，避免 1 小时后巡检永久卡住；无新调用的闲置账号仍跳过。
+	allowOnDemandRefresh := prov.ProviderKey() == "google" && acc.ManuallyDisabled && !acc.DisabledByUpstream && (hasRecent || forceRefresh)
+	if acc.TokenExpiresAt != nil && !acc.TokenExpiresAt.After(now) && !allowOnDemandRefresh {
 		res.Reason = "access_token 已过期，等待后台刷新，暂不进行额度巡检"
 		s.addLog("quota", fmt.Sprintf("账号 %s access_token 已过期，暂不巡检", acc.DisplayName))
 		return res
@@ -411,7 +415,6 @@ func (s *Service) inspectAccount(ctx context.Context, prov QuotaProvider, acc Ac
 
 	usedCache := false
 	if !forceRefresh && cacheEnabled {
-		hasRecent := s.hasRecentUsage(acc.LinkedSiteID, acc.LastQuotaCheckedAt)
 		if ok, why := TryReuseQuota(cachedSnap, acc.LastQuotaCheckedAt, hasRecent, maxCacheHours, now); ok {
 			usedCache = true
 			res.FromCache = true

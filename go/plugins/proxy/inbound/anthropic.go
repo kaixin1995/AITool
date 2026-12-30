@@ -145,19 +145,28 @@ func (p *AnthropicPlugin) handleCountTokens(w http.ResponseWriter, r *http.Reque
 				}
 				// OAuth 凭据解析（失败时 fail-closed，跳过该候选）
 				apiKey := cand.ApiKey
-				var oauthRelease func()
 				var oauthLease *OAuthLease
+				oauthReleased := false
+				releaseOAuthLease := func() {
+					if oauthReleased || oauthLease == nil || oauthLease.Release == nil {
+						return
+					}
+					oauthReleased = true
+					oauthLease.Release()
+				}
 				if pipe.d.OAuth != nil {
 					lease, lerr := pipe.d.OAuth.ResolveCredential(r.Context(), cand)
 					if lerr != nil {
 						if releaseSlot != nil {
 							releaseSlot()
 						}
+						if isRequestCanceledErr(r.Context(), lerr) {
+							return
+						}
 						continue
 					}
 					if lease != nil {
 						oauthLease = lease
-						oauthRelease = lease.Release
 						if lease.APIKey != "" {
 							apiKey = lease.APIKey
 						}
@@ -167,9 +176,7 @@ func (p *AnthropicPlugin) handleCountTokens(w http.ResponseWriter, r *http.Reque
 					if egRel != nil {
 						egRel()
 					}
-					if oauthRelease != nil {
-						oauthRelease()
-					}
+					releaseOAuthLease()
 					if releaseSlot != nil {
 						releaseSlot()
 					}
@@ -181,11 +188,16 @@ func (p *AnthropicPlugin) handleCountTokens(w http.ResponseWriter, r *http.Reque
 					eg, egErr := pipe.d.Egress.ResolveForForward(r.Context(), cand, "proxy")
 					if egErr != nil {
 						releaseAll(nil)
+						if isRequestCanceledErr(r.Context(), egErr) {
+							return
+						}
 						continue
 					}
 					egressClient = eg.Client
 					egressRelease = eg.Release
 				}
+				// 凭据与出口策略均已读取完毕，在网络 I/O 前释放 device-oauth 门锁，防止串行阻塞与 401 刷新自死锁。
+				releaseOAuthLease()
 				isAnti := isGoogleManagedTarget(cand.BaseUrl, cand.ManagedSource)
 				bodyCopy := rewriteModelField(rawBody, cand.SiteModelName)
 				hdrs, herr := resolveCandidateHeaders(cand, actualProto, isAnti, r.Header, pipe.d.HeaderProfiles, bodyCopy)

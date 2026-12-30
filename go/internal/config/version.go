@@ -7,10 +7,12 @@ import (
 	"time"
 )
 
-// Version / BuildTime 可由 -ldflags 注入（见根目录 build-go.ps1）。
-// 后续升版直接修改此处 Version（或在构建脚本传 -Version），仅保留纯版本号，不附加 git SHA 后缀。
+// Version / BuildTime 可由 -ldflags 注入（见根目录 build-go.ps1 及通用发版工具配置）。
+// 后续升版直接修改此处 DefaultVersion（或由通用发版工具同步回写），仅保留纯版本号，不附加 git SHA 后缀。
+const DefaultVersion = "2.2.5"
+
 var (
-	Version   = "2.2.2"
+	Version   = DefaultVersion
 	BuildTime = ""
 )
 
@@ -24,7 +26,7 @@ func EffectiveVersion() string {
 	v := strings.TrimSpace(Version)
 	v = strings.TrimPrefix(v, "v")
 	if v == "" || strings.EqualFold(v, "dev") {
-		return "2.2.2"
+		return DefaultVersion
 	}
 	return v
 }

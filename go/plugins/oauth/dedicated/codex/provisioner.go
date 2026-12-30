@@ -555,7 +555,7 @@ type BatchApplyResult struct {
 	ImportedCount *int    `json:"importedCount"`
 }
 
-// BatchUpsertRemoteModels 仅对源账号应用选择；同套餐的其他账号权限无法推断，跳过并报告风险。
+// BatchUpsertRemoteModels 将源账号勾选的模型同步应用到同套餐分组内的全部 Codex 账号。
 func (p *Provisioner) BatchUpsertRemoteModels(ctx context.Context, sourceAccountID string, models []RemoteModel) ([]BatchApplyResult, error) {
 	allAccounts, err := listProvisionAccounts(ctx, p.Reader)
 	if err != nil {
@@ -571,7 +571,6 @@ func (p *Provisioner) BatchUpsertRemoteModels(ctx context.Context, sourceAccount
 	if source == nil {
 		return nil, accountNotFoundError{sourceAccountID}
 	}
-	// 保留原有分组以逐项报告跳过的账号；套餐不能证明模型权限一致。
 	var groupMembers []*domain.CodexAccount
 	for _, a := range allAccounts {
 		if csEqualsIgnoreCase(a.PlanType, source.PlanType) {
@@ -580,11 +579,6 @@ func (p *Provisioner) BatchUpsertRemoteModels(ctx context.Context, sourceAccount
 	}
 	results := make([]BatchApplyResult, 0, len(groupMembers))
 	for _, member := range groupMembers {
-		if !strings.EqualFold(member.Id, source.Id) {
-			results = append(results, BatchApplyResult{AccountID: member.Id, DisplayName: member.DisplayName,
-				Error: strPtr("无法验证该账号的模型权限，已跳过；请逐账号拉取并同步模型")})
-			continue
-		}
 		result, err := p.batchApplyMember(ctx, member, models)
 		if err != nil {
 			return nil, err
