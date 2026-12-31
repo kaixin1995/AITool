@@ -195,7 +195,8 @@ func recoverAccountState(ctx context.Context, conn *sql.Conn, accountID string, 
 	return nil
 }
 
-// sameDbTime 读回文本（驱动格式化形态）解析后与期望时刻比较。
+// sameDbTime 读回文本（驱动格式化形态）解析后与期望时刻按落库 100ns 刻度比较，
+// 避免 Linux 1ns 时钟在 FormatDbTime 7 位小数截断后与内存 time.Now() 出现亚 100ns 偏差。
 func sameDbTime(stored sql.NullString, want *domain.DbTime) bool {
 	if !stored.Valid || strings.TrimSpace(stored.String) == "" {
 		return want == nil
@@ -204,7 +205,7 @@ func sameDbTime(stored sql.NullString, want *domain.DbTime) bool {
 		return false
 	}
 	got, err := domain.ParseDbStoredText(stored.String)
-	return err == nil && got.Time.Equal(want.Time)
+	return err == nil && domain.FormatDbTime(got.Time) == domain.FormatDbTime(want.Time)
 }
 
 func boolToInt(b bool) int {

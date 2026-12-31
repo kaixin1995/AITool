@@ -229,7 +229,8 @@ func TestRecoverReauthState(t *testing.T) {
 			f.exec(t, "UPDATE CodexAccounts SET RequiresReauth=1, IsEnabled=0, ManuallyDisabled=?, IsQuotaCooling=?, DisabledByFeatureToggle=? WHERE Id=?",
 				c.manuallyDisabled, c.cooling, c.featureOff, credAccID)
 			account := &domain.CodexAccount{LinkedSiteId: credSiteID, AccessToken: strPtr("fresh-access"), RefreshToken: strPtr("r")}
-			applyTokens(account, &TokenSet{AccessToken: "fresh-access", ExpiresIn: 3600}, time.Now())
+			// 显式使用带 1ns 尾数的时间戳，确保在 Windows 上也能锁定 Linux 亚 100ns 截断回归。
+			applyTokens(account, &TokenSet{AccessToken: "fresh-access", ExpiresIn: 3600}, time.Date(2026, 12, 31, 9, 0, 0, 123456789, time.UTC))
 			siteSynced, err := SaveCredentials(ctx, f.writer, credAccID, account, true, slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn})))
 			if err != nil || !siteSynced {
 				t.Fatalf("恢复应成功: %v %v", err, siteSynced)

@@ -747,5 +747,5 @@ func dbTimePtrEqual(a, b *domain.DbTime) bool {
 	if a == nil || b == nil {
 		return a == b
 	}
-	return a.Time.Equal(b.Time)
+	return domain.FormatDbTime(a.Time) == domain.FormatDbTime(b.Time)
 }

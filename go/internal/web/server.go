@@ -335,7 +335,7 @@ func (s *Server) serveStaticOrSPA(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if s.WWWRoot != "" {
+	if s.WWWRoot != "" && WWWRootExists(s.WWWRoot) {
 		if strings.HasPrefix(r.URL.Path, "/assets/") {
 			rootAbs, rerr := filepath.Abs(s.WWWRoot)
 			cand := filepath.Join(s.WWWRoot, filepath.Clean("/"+r.URL.Path))

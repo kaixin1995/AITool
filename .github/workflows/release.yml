@@ -324,6 +324,9 @@ jobs:
 
           SOLO_HTML=$(curl -fsS "http://127.0.0.1:18089/")
           echo "${SOLO_HTML}" | grep -qi "<!doctype html"
+          SOLO_ASSET=$(echo "${SOLO_HTML}" | grep -oE '/assets/[^"'\'' ]+' | head -n 1)
+          test -n "${SOLO_ASSET}"
+          curl -fsS -o /dev/null "http://127.0.0.1:18089${SOLO_ASSET}"
 
           echo "All smoke tests passed!"
 
