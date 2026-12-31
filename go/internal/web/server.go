@@ -371,11 +371,8 @@ func (s *Server) serveStaticOrSPA(w http.ResponseWriter, r *http.Request) {
 	http.NotFound(w, r)
 }
 
-// 静态目录存在性检查（启动日志用）。
+// WWWRootExists 检查磁盘上指定静态资源目录是否存在 index.html（不含 embed_frontend 回退，内嵌检测用 HasEmbeddedFrontend）。
 func WWWRootExists(dir string) bool {
-	if hasEmbeddedFrontend() {
-		return true
-	}
 	if dir == "" {
 		return false
 	}
