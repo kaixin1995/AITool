@@ -71,6 +71,10 @@ func (p *Plugin) mountRoutes(r chi.Router) {
 	r.Get("/oidc/login", p.handleOIDCLogin)
 	r.Get("/oidc/callback", p.handleOIDCCallback)
 	r.Post("/oidc/exchange", p.handleOIDCExchange)
+	r.Post("/offline/challenge", p.handleOfflineLoginChallenge)
+	r.Post("/offline/submit", p.handleOfflineSubmit)
+	r.Post("/offline/poll", p.handleOfflineLoginPoll)
+	r.Post("/offline/exchange", p.handleOfflineLoginExchange)
 }
 
 func (p *Plugin) requiresCaptcha(r *http.Request) bool {
@@ -147,11 +151,13 @@ func (p *Plugin) handleStatus(w http.ResponseWriter, r *http.Request) {
 	oidcAutoRedirect := false
 	allowLocalLogin := true
 	approvalEnabled := false
+	offlineFallbackReady := false
 	zerogateIssuer := ""
 	if p.ZeroGate != nil {
 		snap := p.ZeroGate.Snapshot()
 		oidcEnabled = snap.IsOIDCActive()
 		approvalEnabled = snap.IsApprovalActive()
+		offlineFallbackReady = p.ZeroGate.IsOfflineFallbackReady()
 		if oidcEnabled {
 			oidcAutoRedirect = snap.OIDCAutoRedirect
 			allowLocalLogin = snap.AllowLocalLogin
@@ -159,18 +165,19 @@ func (p *Plugin) handleStatus(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"hasPassword":      hasPassword,
-		"isAuthenticated":  isAuthenticated,
-		"authSubject":      authSubject,
-		"captchaRequired":  p.requiresCaptcha(r),
-		"oidcEnabled":      oidcEnabled,
-		"oidcAutoRedirect": oidcAutoRedirect,
-		"allowLocalLogin":  allowLocalLogin,
-		"approvalEnabled":  approvalEnabled,
-		"zerogateIssuer":   zerogateIssuer,
-		"version":          config.EffectiveVersion(),
-		"buildTime":        config.EffectiveBuildTime(),
-		"features":         feats,
+		"hasPassword":          hasPassword,
+		"isAuthenticated":      isAuthenticated,
+		"authSubject":          authSubject,
+		"captchaRequired":      p.requiresCaptcha(r),
+		"oidcEnabled":          oidcEnabled,
+		"oidcAutoRedirect":     oidcAutoRedirect,
+		"allowLocalLogin":      allowLocalLogin,
+		"approvalEnabled":      approvalEnabled,
+		"offlineFallbackReady": offlineFallbackReady,
+		"zerogateIssuer":       zerogateIssuer,
+		"version":              config.EffectiveVersion(),
+		"buildTime":            config.EffectiveBuildTime(),
+		"features":             feats,
 	})
 }
 
@@ -338,6 +345,9 @@ func (p *Plugin) handleLogout(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.TrimSpace(req.RefreshToken) != "" {
 		p.JWT.Revoke(r.Context(), req.RefreshToken)
+	}
+	if p.ZeroGate != nil && p.ZeroGate.IsApprovalActive() {
+		_ = p.ZeroGate.RevokeElevations(r.Context())
 	}
 	writeOK(w, "已登出", "")
 }

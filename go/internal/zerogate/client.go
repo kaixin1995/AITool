@@ -44,20 +44,26 @@ type ApprovalCreateRequest struct {
 	SourceIP       string `json:"sourceIp"`
 	Actor          string `json:"actor"`
 	TargetResource string `json:"targetResource"`
+	SessionID      string `json:"sessionId,omitempty"`
 	TTLSeconds     int    `json:"ttlSeconds"`
 	Channel        string `json:"channel"`
 }
 
-// ApprovalCreateResponse ZeroGate 创建审批单响应。
+// ApprovalCreateResponse ZeroGate 创建审批单响应（兼容 v2.8+ 高权缓存直通）。
 type ApprovalCreateResponse struct {
-	TicketID         string   `json:"ticketId"`
-	Status           string   `json:"status"`
-	ChannelsSent     []string `json:"channelsSent"`
-	ApprovePageURL   string   `json:"approvePageUrl"`
-	ChallengeCode    string   `json:"challengeCode,omitempty"`
-	RequireBiometric bool     `json:"requireBiometric"`
-	ExpiresAt        string   `json:"expiresAt,omitempty"`
-	ExpiresIn        int      `json:"expiresIn"`
+	TicketID                string   `json:"ticketId"`
+	Status                  string   `json:"status"`
+	ChannelsSent            []string `json:"channelsSent"`
+	ApprovePageURL          string   `json:"approvePageUrl"`
+	ChallengeCode           string   `json:"challengeCode,omitempty"`
+	RequireBiometric        bool     `json:"requireBiometric"`
+	ExpiresAt               string   `json:"expiresAt,omitempty"`
+	ExpiresIn               int      `json:"expiresIn"`
+	ApprovalJWT             string   `json:"approvalJwt,omitempty"`
+	AutoApproved            bool     `json:"autoApproved,omitempty"`
+	ElevationCached         bool     `json:"elevationCached,omitempty"`
+	ElevationExpiresAt      string   `json:"elevationExpiresAt,omitempty"`
+	ElevationParentTicketID string   `json:"elevationParentTicketId,omitempty"`
 }
 
 // ApprovalStatusResponse ZeroGate 查询/长轮询审批单响应。
@@ -307,6 +313,16 @@ func (m *Manager) doApprovalJSON(ctx context.Context, timeout time.Duration, met
 		}
 	}
 	return nil
+}
+
+// RevokeElevations 用户登出时主动通知 ZeroGate 作废本应用活跃的高权审批缓存（尽力而为，不阻塞登出）。
+func (m *Manager) RevokeElevations(ctx context.Context) error {
+	if !m.IsApprovalActive() {
+		return nil
+	}
+	rctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	return m.doApprovalJSON(rctx, 3*time.Second, http.MethodPost, "/api/v1/approvals/elevations/revoke", nil, nil)
 }
 
 func extractRemoteError(body []byte) string {

@@ -49,7 +49,7 @@ func writeNotFoundJSON(w http.ResponseWriter) {
 	_, _ = w.Write([]byte(`{"success":false,"data":null,"message":"接口不存在","errorCode":"not_found"}`))
 }
 
-// ApiAuthWhitelist /api 守卫匿名白名单（与 .NET Program.cs 口径一致，另含图形验证码与 ZeroGate OIDC 端点）。
+// ApiAuthWhitelist /api 守卫匿名白名单（与 .NET Program.cs 口径一致，另含图形验证码、ZeroGate OIDC 及手机离线应急回调端点）。
 func ApiAuthWhitelist() []string {
 	return []string{
 		"/api/auth/status",
@@ -61,6 +61,10 @@ func ApiAuthWhitelist() []string {
 		"/api/auth/oidc/login",
 		"/api/auth/oidc/callback",
 		"/api/auth/oidc/exchange",
+		"/api/auth/offline/challenge",
+		"/api/auth/offline/submit",
+		"/api/auth/offline/poll",
+		"/api/auth/offline/exchange",
 	}
 }
 

@@ -1,0 +1,399 @@
+name: AI-Tool Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '版本号（留空则自动读取 go/internal/config/version.go，例 2.2.7 或 v2.2.7）'
+        required: false
+        default: ''
+      create_release:
+        description: '手动触发时是否同步创建/更新 GitHub Release（默认仅归档构建产物）'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Resolve Release Version
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.ver.outputs.tag }}
+      version: ${{ steps.ver.outputs.version }}
+      build_time: ${{ steps.ver.outputs.build_time }}
+      commit: ${{ steps.ver.outputs.commit }}
+      is_prerelease: ${{ steps.ver.outputs.is_prerelease }}
+      should_release: ${{ steps.ver.outputs.should_release }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve Version Metadata
+        id: ver
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_CREATE_RELEASE: ${{ inputs.create_release }}
+        run: |
+          set -euo pipefail
+          DEFAULT_VER=$(sed -n 's/.*DefaultVersion[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' go/internal/config/version.go | head -n 1 | tr -d '\r ')
+          if [[ -z "${DEFAULT_VER}" ]]; then
+            DEFAULT_VER="2.0.0"
+          fi
+          SHORT_SHA="${GITHUB_SHA::7}"
+          BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            TAG="${GITHUB_REF_NAME}"
+            VERSION="${TAG#v}"
+            SHOULD_RELEASE="true"
+          elif [[ -n "${INPUT_VERSION}" ]]; then
+            VERSION="${INPUT_VERSION#v}"
+            TAG="v${VERSION}"
+            SHOULD_RELEASE=$([[ "${INPUT_CREATE_RELEASE}" == "true" ]] && echo "true" || echo "false")
+          elif [[ "${INPUT_CREATE_RELEASE}" == "true" ]]; then
+            VERSION="${DEFAULT_VER}"
+            TAG="v${DEFAULT_VER}"
+            SHOULD_RELEASE="true"
+          else
+            VERSION="${DEFAULT_VER}"
+            TAG="v${DEFAULT_VER}-b${GITHUB_RUN_NUMBER}.${SHORT_SHA}"
+            SHOULD_RELEASE="false"
+          fi
+
+          if [[ "${VERSION}" == *-* || "${TAG}" == *-* ]]; then
+            IS_PRE="true"
+          else
+            IS_PRE="false"
+          fi
+
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "build_time=${BUILD_TIME}" >> "$GITHUB_OUTPUT"
+          echo "commit=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=${IS_PRE}" >> "$GITHUB_OUTPUT"
+          echo "should_release=${SHOULD_RELEASE}" >> "$GITHUB_OUTPUT"
+
+          echo "Resolved release: tag=${TAG}, version=${VERSION}, prerelease=${IS_PRE}, publish=${SHOULD_RELEASE}"
+
+  frontend:
+    name: Test & Build Frontend
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install, Test & Build
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run test
+          npm run build
+
+      - name: Verify Frontend Output
+        shell: bash
+        run: |
+          test -f go/wwwroot/index.html
+          ls -la go/wwwroot
+
+      - name: Upload Compiled wwwroot
+        uses: actions/upload-artifact@v4
+        with:
+          name: compiled-wwwroot
+          path: go/wwwroot
+          if-no-files-found: error
+          retention-days: 1
+
+  test-go:
+    name: Verify Go Test Suite
+    needs: prepare
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: go
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go/go.mod
+          cache: true
+          cache-dependency-path: go/go.sum
+
+      - name: Go Vet & Full Test Suite
+        run: |
+          go vet ./...
+          go test -count=1 ./...
+
+      - name: Verify Minimal Gateway Build
+        env:
+          CGO_ENABLED: '0'
+        run: go build -trimpath -tags minimal_gateway -o /tmp/aitool-server-minimal ./cmd/aitool-server
+
+  build:
+    name: Cross-Compile, Smoke Test & Package
+    needs: [prepare, frontend, test-go]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go/go.mod
+          cache: true
+          cache-dependency-path: go/go.sum
+
+      - name: Ensure zip is installed
+        shell: bash
+        run: |
+          if ! command -v zip >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y zip
+          fi
+
+      - name: Download Compiled wwwroot
+        uses: actions/download-artifact@v4
+        with:
+          name: compiled-wwwroot
+          path: go/wwwroot
+
+      - name: Build Cross-Platform Zero-CGO Binaries & Archives
+        shell: bash
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          BUILD_TIME: ${{ needs.prepare.outputs.build_time }}
+        run: |
+          set -euo pipefail
+          REPO_ROOT="$PWD"
+          DIST_DIR="${REPO_ROOT}/release-assets"
+          STAGE_ROOT="${REPO_ROOT}/stage"
+          EMBED_DIR="${REPO_ROOT}/go/internal/web/embedded_wwwroot"
+          LDFLAGS="-s -w -X github.com/kaixin1995/AITool/go/internal/config.Version=${VERSION} -X github.com/kaixin1995/AITool/go/internal/config.BuildTime=${BUILD_TIME}"
+
+          rm -rf "${DIST_DIR}" "${STAGE_ROOT}"
+          mkdir -p "${DIST_DIR}" "${STAGE_ROOT}"
+
+          cleanup_embed() {
+            find "${EMBED_DIR}" -mindepth 1 ! -name '.gitkeep' -delete 2>/dev/null || true
+          }
+          trap cleanup_embed EXIT
+
+          # 1. 标准版发行包（二进制 + 独立 wwwroot + aitool-migrate + systemd 示例）
+          targets=("linux:amd64:" "linux:arm64:" "windows:amd64:.exe")
+          for entry in "${targets[@]}"; do
+            IFS=':' read -r goos goarch ext <<< "${entry}"
+            plat="${goos}-${goarch}"
+            pkg_name="aitool-${TAG}-${plat}"
+            plat_dir="${STAGE_ROOT}/${pkg_name}"
+            mkdir -p "${plat_dir}"
+
+            echo "==> Building standard package for ${plat}..."
+            (
+              cd "${REPO_ROOT}/go"
+              CGO_ENABLED=0 GOOS="${goos}" GOARCH="${goarch}" \
+                go build -trimpath -ldflags "${LDFLAGS}" -o "${plat_dir}/aitool-server${ext}" ./cmd/aitool-server
+              CGO_ENABLED=0 GOOS="${goos}" GOARCH="${goarch}" \
+                go build -trimpath -ldflags "${LDFLAGS}" -o "${plat_dir}/aitool-migrate${ext}" ./cmd/aitool-migrate
+            )
+
+            cp -a "${REPO_ROOT}/go/wwwroot" "${plat_dir}/wwwroot"
+            if [[ -f "${REPO_ROOT}/deploy/aitool-go.service.example" ]]; then
+              cp -a "${REPO_ROOT}/deploy/aitool-go.service.example" "${plat_dir}/aitool-go.service.example"
+            fi
+            if [[ -d "${REPO_ROOT}/go/external-plugins-examples" ]]; then
+              cp -a "${REPO_ROOT}/go/external-plugins-examples" "${plat_dir}/external-plugins-examples"
+            fi
+
+            if [[ "${goos}" == "linux" ]]; then
+              chmod +x "${plat_dir}/aitool-server" "${plat_dir}/aitool-migrate"
+              tar -C "${plat_dir}" -czf "${DIST_DIR}/${pkg_name}.tar.gz" .
+              (cd "${plat_dir}" && zip -rq -9 "${DIST_DIR}/${pkg_name}.zip" .)
+            else
+              (cd "${plat_dir}" && zip -rq -9 "${DIST_DIR}/${pkg_name}.zip" .)
+            fi
+          done
+
+          # 2. 单文件内嵌前端版（embed_frontend，免部署 wwwroot 目录）
+          cleanup_embed
+          cp -a "${REPO_ROOT}/go/wwwroot/." "${EMBED_DIR}/"
+          for entry in "${targets[@]}"; do
+            IFS=':' read -r goos goarch ext <<< "${entry}"
+            plat="${goos}-${goarch}"
+            out_bin="${DIST_DIR}/aitool-server-${TAG}-${plat}-standalone${ext}"
+            echo "==> Building standalone embed_frontend binary for ${plat}..."
+            (
+              cd "${REPO_ROOT}/go"
+              CGO_ENABLED=0 GOOS="${goos}" GOARCH="${goarch}" \
+                go build -trimpath -tags embed_frontend -ldflags "${LDFLAGS}" -o "${out_bin}" ./cmd/aitool-server
+            )
+            if [[ "${goos}" == "linux" ]]; then
+              chmod +x "${out_bin}"
+            fi
+          done
+          cleanup_embed
+
+      - name: Isolated Linux amd64 Smoke Tests (Standard + Standalone)
+        shell: bash
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          DIST_DIR="$PWD/release-assets"
+          SMOKE_ROOT=$(mktemp -d)
+          PIDS=()
+
+          cleanup() {
+            for pid in "${PIDS[@]:-}"; do
+              if [[ -n "${pid}" ]]; then
+                kill "${pid}" 2>/dev/null || true
+                wait "${pid}" 2>/dev/null || true
+              fi
+            done
+            rm -rf "${SMOKE_ROOT}"
+          }
+          trap cleanup EXIT
+
+          wait_health() {
+            local url="$1"
+            local log_file="$2"
+            for _ in $(seq 1 30); do
+              if curl -fsS "${url}" >/dev/null 2>&1; then
+                return 0
+              fi
+              sleep 0.5
+            done
+            echo "Smoke test failed to reach ${url}"
+            cat "${log_file}" || true
+            return 1
+          }
+
+          # A. 标准包解压启动冒烟测试
+          STD_DIR="${SMOKE_ROOT}/std"
+          mkdir -p "${STD_DIR}"
+          tar -xzf "${DIST_DIR}/aitool-${TAG}-linux-amd64.tar.gz" -C "${STD_DIR}"
+          VER_OUT=$("${STD_DIR}/aitool-server" -version)
+          echo "Standard -version: ${VER_OUT}"
+          echo "${VER_OUT}" | grep -Fq "${VERSION}"
+
+          (cd "${STD_DIR}" && exec ./aitool-server -port 18088 -db "${STD_DIR}/aitool.db" -wwwroot "${STD_DIR}/wwwroot" >"${SMOKE_ROOT}/std.log" 2>&1) &
+          PIDS+=($!)
+          wait_health "http://127.0.0.1:18088/health" "${SMOKE_ROOT}/std.log"
+
+          STATUS_JSON=$(curl -fsS "http://127.0.0.1:18088/api/auth/status")
+          echo "Standard /api/auth/status: ${STATUS_JSON}"
+          echo "${STATUS_JSON}" | grep -Fq "\"version\":\"${VERSION}\""
+
+          INDEX_HTML=$(curl -fsS "http://127.0.0.1:18088/")
+          echo "${INDEX_HTML}" | grep -qi "<!doctype html"
+
+          UNAUTH_CODE=$(curl -sS -o /dev/null -w '%{http_code}' "http://127.0.0.1:18088/api/admin/sites")
+          [[ "${UNAUTH_CODE}" == "401" ]]
+
+          # B. 单文件内嵌前端版（无外部 wwwroot）启动冒烟测试
+          SOLO_DIR="${SMOKE_ROOT}/solo"
+          mkdir -p "${SOLO_DIR}"
+          cp "${DIST_DIR}/aitool-server-${TAG}-linux-amd64-standalone" "${SOLO_DIR}/aitool-server"
+          chmod +x "${SOLO_DIR}/aitool-server"
+
+          (cd "${SOLO_DIR}" && exec ./aitool-server -port 18089 -db "${SOLO_DIR}/aitool.db" >"${SMOKE_ROOT}/solo.log" 2>&1) &
+          PIDS+=($!)
+          wait_health "http://127.0.0.1:18089/health" "${SMOKE_ROOT}/solo.log"
+
+          SOLO_HTML=$(curl -fsS "http://127.0.0.1:18089/")
+          echo "${SOLO_HTML}" | grep -qi "<!doctype html"
+
+          echo "All smoke tests passed!"
+
+      - name: Generate SHA256SUMS.txt & Step Summary
+        shell: bash
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          COMMIT: ${{ needs.prepare.outputs.commit }}
+        run: |
+          set -euo pipefail
+          (cd release-assets && sha256sum aitool-* | sort -k2 > SHA256SUMS.txt)
+          cat release-assets/SHA256SUMS.txt
+
+          {
+            echo "### AI-Tool 发布产物汇总 (\`${TAG}\` / commit \`${COMMIT}\`)"
+            echo ""
+            echo "| 文件 | 大小 | SHA-256 |"
+            echo "| --- | --- | --- |"
+            while read -r hash name; do
+              size=$(du -h "release-assets/${name}" | cut -f1)
+              echo "| \`${name}\` | \`${size}\` | \`${hash:0:16}...\` |"
+            done < release-assets/SHA256SUMS.txt
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Release Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: aitool-release-${{ needs.prepare.outputs.tag }}
+          path: release-assets
+          if-no-files-found: error
+          retention-days: 30
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [prepare, build]
+    if: needs.prepare.outputs.should_release == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download Release Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: aitool-release-${{ needs.prepare.outputs.tag }}
+          path: release-assets
+
+      - name: Publish to Releases Page
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: AI-Tool ${{ needs.prepare.outputs.tag }}
+          prerelease: ${{ needs.prepare.outputs.is_prerelease == 'true' }}
+          generate_release_notes: true
+          body: |
+            ## AI-Tool ${{ needs.prepare.outputs.tag }} 零 CGO 静态发行包
+
+            ### 标准完整包（含 `aitool-server`、`aitool-migrate`、`wwwroot/` 及部署示例）
+            - **Linux amd64**：`aitool-${{ needs.prepare.outputs.tag }}-linux-amd64.tar.gz` / `.zip`
+            - **Linux arm64**：`aitool-${{ needs.prepare.outputs.tag }}-linux-arm64.tar.gz` / `.zip`
+            - **Windows amd64**：`aitool-${{ needs.prepare.outputs.tag }}-windows-amd64.zip`
+
+            ### 单文件内嵌前端版（无需单独部署 `wwwroot/`）
+            - **Linux amd64**：`aitool-server-${{ needs.prepare.outputs.tag }}-linux-amd64-standalone`
+            - **Linux arm64**：`aitool-server-${{ needs.prepare.outputs.tag }}-linux-arm64-standalone`
+            - **Windows amd64**：`aitool-server-${{ needs.prepare.outputs.tag }}-windows-amd64-standalone.exe`
+
+            ### 完整性校验
+            ```bash
+            sha256sum -c SHA256SUMS.txt
+            ```
+
+            > 所有产物均已在发布流水线中通过 Go 全量单测、前端 Vitest/类型检查，以及标准包与单文件内嵌版 Linux 启动冒烟验证。
+          files: release-assets/*

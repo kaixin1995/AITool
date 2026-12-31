@@ -2,6 +2,8 @@ package zerogate
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -264,6 +266,7 @@ type trackedTicket struct {
 	Actor          string
 	TargetResource string
 	ExpiresAt      time.Time
+	Offline        bool
 }
 
 type approvalTracker struct {
@@ -350,6 +353,34 @@ func (t *approvalTracker) consume(ticketID, actionKey, method, path, actor strin
 	return nil
 }
 
+func (t *approvalTracker) consumeOffline(token, actionKey, method, path, actor string) error {
+	now := time.Now()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.pruneLocked(now)
+
+	if _, used := t.consumed[token]; used {
+		return errors.New("该离线审批票据已被消费，请重新扫码确认")
+	}
+	tk, ok := t.tickets[token]
+	if !ok || !tk.Offline {
+		return errors.New("离线审批票据无效或已过期，请重新扫码确认")
+	}
+	if now.After(tk.ExpiresAt) {
+		delete(t.tickets, token)
+		return errors.New("离线审批票据已过期，请重新扫码确认")
+	}
+	if tk.ActionKey != actionKey || tk.Method != method || tk.Path != path {
+		return errors.New("离线审批票据与当前请求操作不匹配")
+	}
+	if tk.Actor != "" && actor != "" && tk.Actor != actor {
+		return errors.New("离线审批票据与当前登录用户不匹配")
+	}
+	delete(t.tickets, token)
+	t.consumed[token] = now.Add(10 * time.Minute)
+	return nil
+}
+
 // StartApprovalInput 管理后台代理创建审批单入参。
 type StartApprovalInput struct {
 	ActionKey      string `json:"actionKey"`
@@ -403,6 +434,7 @@ func (m *Manager) StartApproval(ctx context.Context, r *http.Request, in StartAp
 		SourceIP:       sourceIP,
 		Actor:          actor,
 		TargetResource: target,
+		SessionID:      sessionIDFromRequest(r, actor),
 		TTLSeconds:     snap.ApprovalTTLSeconds,
 		Channel:        snap.ApprovalChannel,
 	}
@@ -413,6 +445,13 @@ func (m *Manager) StartApproval(ctx context.Context, r *http.Request, in StartAp
 	}
 	if strings.TrimSpace(resp.TicketID) == "" {
 		return nil, errors.New("ZeroGate 未返回有效审批单号")
+	}
+
+	// 兼容 ZeroGate v2.8+ 高权缓存：命中缓存时直接返回 approved + approvalJwt，需立刻用 JWKS 验签
+	if resp.Status == "approved" && strings.TrimSpace(resp.ApprovalJWT) != "" {
+		if _, err := m.jwks.VerifyApprovalJWT(ctx, snap.IssuerURL, resp.ApprovalJWT, snap.ClientID, resp.TicketID); err != nil {
+			return nil, fmt.Errorf("高权缓存审批票据验签失败: %w", err)
+		}
 	}
 
 	ttl := time.Duration(resp.ExpiresIn) * time.Second
@@ -549,6 +588,15 @@ func ApprovalGuard(mgr *Manager) func(http.Handler) http.Handler {
 				return
 			}
 
+			if strings.HasPrefix(rawToken, OfflineApprovalTokenPrefix) {
+				if err := mgr.approvals.consumeOffline(rawToken, act.Key, strings.ToUpper(r.Method), path, actor); err != nil {
+					writeApprovalInvalid(w, err.Error())
+					return
+				}
+				next.ServeHTTP(w, r)
+				return
+			}
+
 			claims, err := mgr.jwks.VerifyApprovalJWT(r.Context(), snap.IssuerURL, rawToken, snap.ClientID, "")
 			if err != nil {
 				writeApprovalInvalid(w, "ZeroGate 审批票据无效或已过期："+err.Error())
@@ -588,4 +636,16 @@ func subjectFromRequest(r *http.Request) string {
 		}
 	}
 	return "admin"
+}
+
+func sessionIDFromRequest(r *http.Request, actor string) string {
+	if r == nil {
+		return ""
+	}
+	raw := strings.TrimSpace(r.Header.Get("Authorization"))
+	if raw == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(actor + "|" + raw))
+	return "aitool_" + hex.EncodeToString(sum[:12])
 }

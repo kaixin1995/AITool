@@ -461,6 +461,7 @@ async function handleReloadTlsCert(): Promise<void> {
 const zgLoading = ref(false)
 const zgSaving = ref(false)
 const zgTesting = ref(false)
+const zgSyncingOffline = ref(false)
 const zgStatus = ref<ZeroGateStatus | null>(null)
 const zgTestResult = ref<ZeroGateConnectionTestResult | null>(null)
 const zgTestError = ref('')
@@ -573,6 +574,35 @@ async function handleTestZeroGate(): Promise<void> {
   } finally {
     zgTesting.value = false
   }
+}
+
+async function handleSyncZeroGateOfflineTrust(): Promise<void> {
+  zgSyncingOffline.value = true
+  try {
+    const st = await zerogateApi.syncZeroGateOfflineTrust()
+    if (zgStatus.value) {
+      zgStatus.value = { ...zgStatus.value, offlineTrust: st }
+    }
+    await auth.fetchStatus().catch(() => {})
+    if (!st.enabled) {
+      message.warning('ZeroGate 侧该应用未开启离线信任包（offlineTrustDays = 0）')
+    } else if (st.ready) {
+      message.success(`已同步离线信任包（${st.deviceCount} 台硬件指纹设备可用）`)
+    } else {
+      message.warning('已同步离线信任包，但暂无符合分组策略的硬件指纹设备')
+    }
+  } catch (e) {
+    message.error((e as Error).message || '同步离线信任包失败')
+  } finally {
+    zgSyncingOffline.value = false
+  }
+}
+
+function formatOfflineTime(iso?: string): string {
+  if (!iso) return '-'
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return iso
+  return d.toLocaleString()
 }
 
 function applyDefaultApprovalActions(): void {
@@ -1128,6 +1158,9 @@ onScopeDispose(() => settingsMedia.removeEventListener('change', syncSettingsLay
                   <NTag :type="zgStatus.settings.hasClientSecret ? 'info' : 'warning'" size="small">
                     Client Secret：{{ zgStatus.settings.hasClientSecret ? 'Vault 已加密保存' : '未配置' }}
                   </NTag>
+                  <NTag :type="zgStatus.offlineTrust?.ready ? 'success' : 'default'" size="small">
+                    离线兜底：{{ zgStatus.offlineTrust?.ready ? `已就绪（${zgStatus.offlineTrust.deviceCount} 台设备）` : '未就绪' }}
+                  </NTag>
                 </div>
 
                 <NAlert type="info" class="stability-alert" :show-icon="true">
@@ -1205,7 +1238,7 @@ onScopeDispose(() => settingsMedia.removeEventListener('change', syncSettingsLay
                           访问登录页自动跳转 ZeroGate
                           <NTooltip trigger="hover">
                             <template #trigger><span class="tip-icon">?</span></template>
-                            开启后未登录打开 /login 会自动跳转到 ZeroGate；若需临时使用本地密码，可手动访问 /login?local=1。
+                            开启后未登录打开 /login 会自动跳转到 ZeroGate；若 ZeroGate 失联需进入手机离线应急登录或本地密码通道，可访问 /login?local=1 或 /login?offline=1。
                           </NTooltip>
                         </span>
                       </label>
@@ -1264,6 +1297,30 @@ onScopeDispose(() => settingsMedia.removeEventListener('change', syncSettingsLay
                       </div>
                     </template>
                   </div>
+
+                  <div class="zg-section-block">
+                    <div class="zg-section-heading">3. 手机离线应急兜底（30 天失联信任包与审计回传）</div>
+                    <div class="zg-offline-summary">
+                      <div class="zg-offline-meta-grid">
+                        <span>状态：<strong>{{ zgStatus?.offlineTrust?.ready ? '已就绪（可失联兜底）' : (zgStatus?.offlineTrust?.enabled ? '已启用但无可用设备' : '未同步或 ZeroGate 未启用') }}</strong></span>
+                        <span>可信硬件指纹设备：<strong>{{ zgStatus?.offlineTrust?.deviceCount ?? 0 }}</strong> 台</span>
+                        <span>信任包有效期至：<strong>{{ formatOfflineTime(zgStatus?.offlineTrust?.expiresAt) }}</strong></span>
+                        <span>最近同步：<strong>{{ formatOfflineTime(zgStatus?.offlineTrust?.lastSyncedAt) }}</strong></span>
+                        <span>待补传离线审计：<strong>{{ zgStatus?.offlineTrust?.pendingAuditCount ?? 0 }}</strong> 条</span>
+                      </div>
+                      <NAlert
+                        v-if="zgStatus?.offlineTrust?.lastSyncError"
+                        type="warning"
+                        :show-icon="true"
+                        style="margin-top: 8px"
+                      >
+                        最近同步提示：{{ zgStatus.offlineTrust.lastSyncError }}
+                      </NAlert>
+                      <div class="zg-offline-desc">
+                        在线期间每 15 分钟自动从 ZeroGate 拉取并 RS256 验签落盘 <code>trustJwt</code>。仅当 ZeroGate <code>/readyz</code> 不可达或密封锁定时开放手机 P-256 硬件指纹应急登录（会话最长 30 分钟）与离线高危审批，恢复在线后自动回传审计链。
+                      </div>
+                    </div>
+                  </div>
                 </NForm>
 
                 <p class="tls-hint-text">
@@ -1271,8 +1328,18 @@ onScopeDispose(() => settingsMedia.removeEventListener('change', syncSettingsLay
                 </p>
 
                 <NSpace class="stability-actions">
-                  <NButton type="primary" :loading="zgSaving" :disabled="zgTesting" @click="handleSaveZeroGate">保存 ZeroGate 配置</NButton>
-                  <NButton secondary :loading="zgTesting" :disabled="zgSaving" @click="handleTestZeroGate">测试连接与凭证</NButton>
+                  <NButton type="primary" :loading="zgSaving" :disabled="zgTesting || zgSyncingOffline" @click="handleSaveZeroGate">保存 ZeroGate 配置</NButton>
+                  <NButton secondary :loading="zgTesting" :disabled="zgSaving || zgSyncingOffline" @click="handleTestZeroGate">测试连接与凭证</NButton>
+                  <NButton
+                    v-if="zgStatus?.oidcActive || zgStatus?.approvalActive"
+                    secondary
+                    type="info"
+                    :loading="zgSyncingOffline"
+                    :disabled="zgSaving || zgTesting"
+                    @click="handleSyncZeroGateOfflineTrust"
+                  >
+                    立即同步离线信任包
+                  </NButton>
                 </NSpace>
               </NSpin>
             </NCard>
@@ -1863,5 +1930,27 @@ onScopeDispose(() => settingsMedia.removeEventListener('change', syncSettingsLay
 .sync-audit-time {
   margin-left: auto;
   font-size: 11.5px;
+}
+
+.zg-offline-summary {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--bg-soft, rgba(128, 128, 128, 0.08));
+  border: 1px solid var(--border-color-global);
+}
+
+.zg-offline-meta-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  font-size: 12.5px;
+  color: var(--text-primary);
+}
+
+.zg-offline-desc {
+  margin-top: 8px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-color-secondary);
 }
 </style>

@@ -107,6 +107,7 @@ function shouldSkipProactiveRefresh(url?: string): boolean {
     || path === '/api/auth/status'
     || path === '/api/auth/captcha'
     || path.startsWith('/api/auth/oidc/')
+    || path.startsWith('/api/auth/offline/')
 }
 
 // 全局消息回调（由 App.vue 注入，避免这里直接依赖 naive-ui 的 useMessage）。

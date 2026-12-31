@@ -262,6 +262,10 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
+	if zgMgr != nil {
+		stopZGSync := zgMgr.StartBackgroundSync(ctx)
+		defer stopZGSync()
+	}
 	startSIGHUPCertReloader(ctx, tlsMgr, logger)
 	addr := cfg.ListenAddr()
 	logger.Info("宿主: 启动", "addr", addr, "flavor", buildFlavor, "wasm", wasmEng.Enabled(), "version", config.EffectiveVersion(), "buildTime", config.EffectiveBuildTime())

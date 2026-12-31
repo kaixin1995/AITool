@@ -1089,9 +1089,13 @@ func (p *Plugin) mountSystem(r chi.Router) {
 	r.Get("/zerogate", p.getZeroGateStatus)
 	r.Put("/zerogate", p.putZeroGateSettings)
 	r.Post("/zerogate/test", p.testZeroGateConnection)
+	r.Post("/zerogate/offline-trust/sync", p.syncZeroGateOfflineTrust)
 	r.Post("/zerogate/approvals", p.startZeroGateApproval)
 	r.Get("/zerogate/approvals/{ticketId}/wait", p.waitZeroGateApproval)
 	r.Post("/zerogate/approvals/{ticketId}/cancel", p.cancelZeroGateApproval)
+	r.Post("/zerogate/approvals/offline", p.startZeroGateOfflineApproval)
+	r.Post("/zerogate/approvals/offline/poll", p.pollZeroGateOfflineApproval)
+	r.Post("/zerogate/approvals/offline/submit", p.submitZeroGateOfflineApproval)
 }
 
 func enrichTLSStatusEntryURL(st tlsconfig.Status, r *http.Request) tlsconfig.Status {

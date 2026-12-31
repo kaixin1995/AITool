@@ -36,6 +36,7 @@ export interface AuthStatus {
   oidcAutoRedirect?: boolean
   allowLocalLogin?: boolean
   approvalEnabled?: boolean
+  offlineFallbackReady?: boolean
   zerogateIssuer?: string
   // 应用版本号（对应后端 Program.cs applicationVersion）
   version?: string

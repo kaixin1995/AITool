@@ -1,9 +1,23 @@
 <script setup lang="ts">
 import PineMark from '@/components/PineMark.vue'
 import { usePine } from '@/composables/usePine'
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { NCard, NForm, NFormItem, NInput, NButton, NAlert, NDivider, NSpin, useMessage } from 'naive-ui'
+import {
+  NAlert,
+  NButton,
+  NCard,
+  NDivider,
+  NForm,
+  NFormItem,
+  NInput,
+  NModal,
+  NProgress,
+  NQrCode,
+  NSpace,
+  NSpin,
+  useMessage
+} from 'naive-ui'
 import * as authApi from '@/api/auth'
 import { useAuthStore } from '@/stores/auth'
 
@@ -27,8 +41,179 @@ const errorMsg = ref('')
 const isSetupMode = computed(() => auth.status?.hasPassword === false)
 // 是否已启用 ZeroGate OIDC 单点登录。
 const oidcEnabled = computed(() => !isSetupMode.value && auth.status?.oidcEnabled === true)
+// 是否已具备手机离线应急登录条件（本地已缓存已验签且未过期的离线信任包）。
+const offlineFallbackReady = computed(() => oidcEnabled.value && auth.status?.offlineFallbackReady === true)
 // 是否允许本地密码登录（OIDC 未启用时始终允许）。
 const allowLocalLogin = computed(() => isSetupMode.value || !oidcEnabled.value || auth.status?.allowLocalLogin !== false)
+
+// ---- ZeroGate 失联手机离线应急登录弹窗状态 ----
+const offlineVisible = ref(false)
+const offlineLoading = ref(false)
+const offlineSubmitting = ref(false)
+const offlineChallenge = ref<authApi.OfflineChallengeResponse | null>(null)
+const offlineRemaining = ref(0)
+const offlineTotal = ref(120)
+const offlineError = ref('')
+const offlineManualCode = ref('')
+let offlinePollTimer: number | null = null
+let offlineCountdownTimer: number | null = null
+let offlinePollAbort: AbortController | null = null
+let offlineFlowId = 0
+
+const offlineProgress = computed(() => {
+  if (offlineTotal.value <= 0) return 0
+  return Math.max(0, Math.min(100, Math.round((offlineRemaining.value / offlineTotal.value) * 100)))
+})
+
+function stopOfflineTimers(): void {
+  if (offlinePollTimer !== null) {
+    window.clearTimeout(offlinePollTimer)
+    offlinePollTimer = null
+  }
+  if (offlineCountdownTimer !== null) {
+    window.clearInterval(offlineCountdownTimer)
+    offlineCountdownTimer = null
+  }
+  if (offlinePollAbort) {
+    offlinePollAbort.abort()
+    offlinePollAbort = null
+  }
+}
+
+function closeOfflineModal(): void {
+  offlineFlowId++
+  stopOfflineTimers()
+  offlineVisible.value = false
+  offlineLoading.value = false
+  offlineSubmitting.value = false
+  offlineChallenge.value = null
+  offlineRemaining.value = 0
+  offlineError.value = ''
+  offlineManualCode.value = ''
+}
+
+async function finalizeOfflineLogin(exchangeCode: string, deviceName?: string): Promise<void> {
+  offlineFlowId++
+  stopOfflineTimers()
+  offlineSubmitting.value = true
+  try {
+    await auth.completeOfflineLogin(exchangeCode)
+    offlineVisible.value = false
+    const via = deviceName ? `（设备：${deviceName}，会话最长 30 分钟）` : '（会话最长 30 分钟）'
+    message.success(`手机离线应急登录成功${via}`)
+    await router.replace(returnUrl.value)
+  } catch (e) {
+    offlineError.value = (e as Error).message || '换取应急会话失败，请重新扫码验证'
+  } finally {
+    offlineSubmitting.value = false
+  }
+}
+
+async function startOfflineChallenge(): Promise<void> {
+  const myFlow = ++offlineFlowId
+  stopOfflineTimers()
+  offlineVisible.value = true
+  offlineLoading.value = true
+  offlineChallenge.value = null
+  offlineError.value = ''
+  offlineManualCode.value = ''
+
+  try {
+    const ch = await authApi.startOfflineLoginChallenge()
+    if (myFlow !== offlineFlowId) return
+    offlineChallenge.value = ch
+    offlineTotal.value = Math.max(30, ch.expiresIn || 120)
+    offlineRemaining.value = offlineTotal.value
+    offlineLoading.value = false
+
+    offlineCountdownTimer = window.setInterval(() => {
+      if (offlineRemaining.value > 0) {
+        offlineRemaining.value--
+      }
+      if (offlineRemaining.value <= 0) {
+        stopOfflineTimers()
+      }
+    }, 1000)
+
+    const pollOnce = async (): Promise<void> => {
+      if (myFlow !== offlineFlowId || !offlineChallenge.value) return
+      offlinePollAbort = new AbortController()
+      try {
+        const res = await authApi.pollOfflineLoginChallenge(
+          offlineChallenge.value.cid,
+          offlineChallenge.value.pollToken,
+          offlinePollAbort.signal
+        )
+        if (myFlow !== offlineFlowId) return
+        if (typeof res.remainingSeconds === 'number' && res.remainingSeconds >= 0) {
+          offlineRemaining.value = res.remainingSeconds
+        }
+        if (res.status === 'verified' && res.exchangeCode) {
+          await finalizeOfflineLogin(res.exchangeCode, res.deviceName)
+          return
+        }
+        if (res.status === 'expired') {
+          offlineRemaining.value = 0
+          stopOfflineTimers()
+          return
+        }
+      } catch {
+        if (myFlow !== offlineFlowId) return
+      }
+      if (myFlow === offlineFlowId && offlineRemaining.value > 0) {
+        offlinePollTimer = window.setTimeout(() => {
+          void pollOnce()
+        }, 1500)
+      }
+    }
+
+    offlinePollTimer = window.setTimeout(() => {
+      void pollOnce()
+    }, 1500)
+  } catch (e) {
+    if (myFlow !== offlineFlowId) return
+    offlineLoading.value = false
+    offlineError.value = (e as Error).message || '生成离线应急挑战失败'
+  }
+}
+
+async function handleSubmitOfflineCode(): Promise<void> {
+  const code = offlineManualCode.value.trim()
+  if (!code) {
+    offlineError.value = '请先粘贴手机端生成的 zgoff1. 离线回填码'
+    return
+  }
+  offlineError.value = ''
+  offlineSubmitting.value = true
+  try {
+    const res = await authApi.submitOfflineProof(code, offlineChallenge.value?.pollToken)
+    if (res.exchangeCode) {
+      await finalizeOfflineLogin(res.exchangeCode, res.deviceName)
+      return
+    }
+    offlineError.value = '离线回填码已验证，但未匹配当前浏览器会话，请重新生成二维码后再试'
+  } catch (e) {
+    offlineError.value = (e as Error).message || '离线回填码校验失败'
+  } finally {
+    offlineSubmitting.value = false
+  }
+}
+
+async function handleCopyOfflineUri(): Promise<void> {
+  const value = offlineChallenge.value?.qrPayload?.trim()
+  if (!value) return
+  try {
+    await navigator.clipboard.writeText(value)
+    message.success('已复制离线挑战串，可粘贴到 ZeroGate 手机端「扫码」页识别')
+  } catch {
+    message.warning('复制失败，请直接使用手机扫码')
+  }
+}
+
+onUnmounted(() => {
+  offlineFlowId++
+  stopOfflineTimers()
+})
 // 前两次登录失败不要求验证码，服务端返回 captchaRequired === true 时才显示并强制校验。
 const captchaRequired = computed(() => !isSetupMode.value && allowLocalLogin.value && auth.status?.captchaRequired === true)
 
@@ -83,6 +268,7 @@ onMounted(async () => {
   const queryOidcCode = typeof route.query.oidcCode === 'string' ? route.query.oidcCode.trim() : ''
   const queryOidcError = typeof route.query.oidcError === 'string' ? route.query.oidcError.trim() : ''
   const forceLocal = route.query.local === '1'
+  const wantOffline = route.query.offline === '1'
 
   if (queryOidcCode) {
     oidcExchanging.value = true
@@ -115,11 +301,16 @@ onMounted(async () => {
     oidcEnabled.value
     && auth.status?.oidcAutoRedirect === true
     && !forceLocal
+    && !wantOffline
     && !queryOidcError
     && !queryOidcCode
   ) {
     startOidcLogin()
     return
+  }
+
+  if (wantOffline && offlineFallbackReady.value) {
+    void startOfflineChallenge()
   }
 
   if (captchaRequired.value) {
@@ -218,6 +409,17 @@ async function handleSubmit(): Promise<void> {
           >
             使用 ZeroGate 单点登录
           </NButton>
+          <NButton
+            v-if="offlineFallbackReady"
+            secondary
+            type="warning"
+            block
+            size="medium"
+            :disabled="submitting || oidcExchanging"
+            @click="startOfflineChallenge"
+          >
+            ZeroGate 失联？手机离线应急登录
+          </NButton>
           <div v-if="oidcIssuerHost" class="oidc-issuer-caption">
             认证中心：{{ oidcIssuerHost }}
           </div>
@@ -276,6 +478,95 @@ async function handleSubmit(): Promise<void> {
         </NForm>
       </NSpin>
     </NCard>
+
+    <NModal
+      :show="offlineVisible"
+      preset="card"
+      :mask-closable="false"
+      style="width: min(460px, calc(100vw - 32px))"
+      title="ZeroGate 失联 · 手机离线应急登录"
+      @close="closeOfflineModal"
+    >
+      <NSpin :show="offlineLoading" description="正在探测 ZeroGate 状态并生成离线挑战...">
+        <div class="offline-modal-body">
+          <NAlert type="warning" :show-icon="true">
+            仅在 ZeroGate 主备节点不可达或保险库密封锁定时可用。离线应急会话固定最长 <strong>30 分钟</strong>，恢复在线后将自动补传审计记录。
+          </NAlert>
+
+          <NAlert v-if="offlineError" type="error" :show-icon="true">
+            {{ offlineError }}
+          </NAlert>
+
+          <template v-if="offlineChallenge">
+            <div class="offline-qr-box">
+              <div class="offline-qr-frame">
+                <NQrCode
+                  :value="offlineChallenge.qrPayload"
+                  :size="200"
+                  :padding="10"
+                  type="svg"
+                  error-correction-level="L"
+                />
+              </div>
+              <div class="offline-qr-tip">
+                请打开 ZeroGate 手机端「扫码」→ 按一次硬件指纹确认，页面将自动放行
+              </div>
+              <NButton size="tiny" quaternary type="primary" @click="handleCopyOfflineUri">
+                复制离线挑战串（zg-offline://...）
+              </NButton>
+            </div>
+
+            <div class="offline-progress-wrap">
+              <div class="offline-progress-head">
+                <span>{{ offlineRemaining > 0 ? '等待手机扫码并完成硬件指纹签名...' : '当前二维码已过期' }}</span>
+                <span class="offline-countdown">{{ offlineRemaining > 0 ? `剩余 ${offlineRemaining} 秒` : '已过期' }}</span>
+              </div>
+              <NProgress
+                type="line"
+                :percentage="offlineProgress"
+                :show-indicator="false"
+                :height="6"
+                :status="offlineRemaining > 0 ? 'warning' : 'error'"
+              />
+            </div>
+
+            <NDivider style="margin: 4px 0; font-size: 12px">
+              隔离内网手机无法直连？粘贴回填码
+            </NDivider>
+
+            <div class="offline-manual-box">
+              <NInput
+                v-model:value="offlineManualCode"
+                type="textarea"
+                :autosize="{ minRows: 2, maxRows: 4 }"
+                placeholder="粘贴手机端展示的 zgoff1.xxxx 离线回填码"
+                :disabled="offlineSubmitting || offlineRemaining <= 0"
+              />
+              <NSpace justify="space-between" align="center">
+                <NButton size="small" secondary @click="startOfflineChallenge">刷新二维码</NButton>
+                <NSpace>
+                  <NButton size="small" @click="closeOfflineModal">关闭</NButton>
+                  <NButton
+                    size="small"
+                    type="primary"
+                    :loading="offlineSubmitting"
+                    :disabled="!offlineManualCode.trim() || offlineRemaining <= 0"
+                    @click="handleSubmitOfflineCode"
+                  >
+                    提交回填码并登录
+                  </NButton>
+                </NSpace>
+              </NSpace>
+            </div>
+          </template>
+
+          <NSpace v-else justify="end">
+            <NButton v-if="!offlineLoading" secondary type="primary" @click="startOfflineChallenge">重试探测</NButton>
+            <NButton @click="closeOfflineModal">关闭</NButton>
+          </NSpace>
+        </div>
+      </NSpin>
+    </NModal>
   </div>
 </template>
 
@@ -349,5 +640,49 @@ async function handleSubmit(): Promise<void> {
   text-align: center;
   font-size: 12px;
   color: var(--text-color-secondary);
+}
+.offline-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.offline-qr-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+.offline-qr-frame {
+  padding: 8px;
+  border-radius: 12px;
+  background: #ffffff;
+  border: 1px solid var(--border-color-global);
+  display: inline-flex;
+}
+.offline-qr-tip {
+  font-size: 12px;
+  text-align: center;
+  color: var(--text-color-secondary);
+}
+.offline-progress-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.offline-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--text-primary);
+}
+.offline-countdown {
+  font-variant-numeric: tabular-nums;
+  color: var(--text-color-secondary);
+}
+.offline-manual-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }
 </style>

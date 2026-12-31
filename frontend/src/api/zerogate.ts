@@ -41,6 +41,18 @@ export interface ZeroGateUpdatePayload {
   approvalActions: Record<string, boolean>
 }
 
+export interface ZeroGateOfflineTrustStatus {
+  enabled: boolean
+  ready: boolean
+  deviceCount: number
+  ttlDays: number
+  issuedAt?: string
+  expiresAt?: string
+  lastSyncedAt?: string
+  lastSyncError?: string
+  pendingAuditCount: number
+}
+
 export interface ZeroGateStatus {
   settings: ZeroGateSettings
   oidcActive: boolean
@@ -48,6 +60,7 @@ export interface ZeroGateStatus {
   effectiveLocalLogin: boolean
   suggestedRedirectUri: string
   actionCatalog: ZeroGateActionDef[]
+  offlineTrust?: ZeroGateOfflineTrustStatus
 }
 
 export interface ZeroGateConnectionTestResult {
@@ -80,6 +93,45 @@ export interface ZeroGateApprovalTicket {
   requireBiometric: boolean
   expiresAt?: string
   expiresIn: number
+  approvalJwt?: string
+  autoApproved?: boolean
+  elevationCached?: boolean
+  elevationExpiresAt?: string
+  elevationParentTicketId?: string
+}
+
+export interface ZeroGateOfflineChallenge {
+  cid: string
+  pollToken: string
+  qrPayload: string
+  act: string
+  title: string
+  host: string
+  callbackUrl?: string
+  expiresAt: string
+  expiresIn: number
+}
+
+export interface ZeroGateOfflinePollResult {
+  cid: string
+  act: string
+  status: 'pending' | 'verified' | 'expired' | string
+  remainingSeconds: number
+  deviceId?: string
+  deviceName?: string
+  actor?: string
+  approvalToken?: string
+}
+
+export interface ZeroGateOfflineSubmitResult {
+  ok: boolean
+  cid: string
+  act: string
+  status: string
+  deviceId: string
+  deviceName: string
+  actor: string
+  approvalToken?: string
 }
 
 export interface ZeroGateApprovalWaitResult {
@@ -143,6 +195,47 @@ export async function cancelZeroGateApproval(ticketId: string): Promise<void> {
   await httpPost(
     `/api/admin/system/zerogate/approvals/${encodeURIComponent(ticketId)}/cancel`,
     {},
+    { skipErrorNotify: true }
+  )
+}
+
+export async function syncZeroGateOfflineTrust(): Promise<ZeroGateOfflineTrustStatus> {
+  return httpPost<ZeroGateOfflineTrustStatus>('/api/admin/system/zerogate/offline-trust/sync', {}, {
+    skipErrorNotify: true
+  })
+}
+
+export async function startZeroGateOfflineApproval(payload: {
+  actionKey: string
+  method: string
+  path: string
+  targetResource?: string
+  detail?: string
+}): Promise<ZeroGateOfflineChallenge> {
+  return httpPost<ZeroGateOfflineChallenge>('/api/admin/system/zerogate/approvals/offline', payload, {
+    skipErrorNotify: true
+  })
+}
+
+export async function pollZeroGateOfflineApproval(
+  cid: string,
+  pollToken: string,
+  signal?: AbortSignal
+): Promise<ZeroGateOfflinePollResult> {
+  return httpPost<ZeroGateOfflinePollResult>(
+    '/api/admin/system/zerogate/approvals/offline/poll',
+    { cid, pollToken },
+    { skipErrorNotify: true, signal }
+  )
+}
+
+export async function submitZeroGateOfflineApproval(
+  code: string,
+  pollToken?: string
+): Promise<ZeroGateOfflineSubmitResult> {
+  return httpPost<ZeroGateOfflineSubmitResult>(
+    '/api/admin/system/zerogate/approvals/offline/submit',
+    { code, ...(pollToken ? { pollToken } : {}) },
     { skipErrorNotify: true }
   )
 }

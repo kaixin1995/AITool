@@ -87,12 +87,13 @@ type UpdateRequest struct {
 
 // Status 管理后台查询返回的完整运行态与动作目录。
 type Status struct {
-	Settings             PublicSettings `json:"settings"`
-	OIDCActive           bool           `json:"oidcActive"`
-	ApprovalActive       bool           `json:"approvalActive"`
-	EffectiveLocalLogin  bool           `json:"effectiveLocalLogin"`
-	SuggestedRedirectURI string         `json:"suggestedRedirectUri"`
-	ActionCatalog        []ActionDef    `json:"actionCatalog"`
+	Settings             PublicSettings     `json:"settings"`
+	OIDCActive           bool               `json:"oidcActive"`
+	ApprovalActive       bool               `json:"approvalActive"`
+	EffectiveLocalLogin  bool               `json:"effectiveLocalLogin"`
+	SuggestedRedirectURI string             `json:"suggestedRedirectUri"`
+	ActionCatalog        []ActionDef        `json:"actionCatalog"`
+	OfflineTrust         OfflineTrustStatus `json:"offlineTrust"`
 }
 
 // RuntimeSnapshot 只读配置快照（含解密后的密钥，仅供后端内部调用 ZeroGate 使用）。
@@ -133,6 +134,7 @@ type Manager struct {
 	httpClient *http.Client
 	jwks       *JWKSCache
 	approvals  *approvalTracker
+	offline    *offlineState
 }
 
 // NewManager 加载或初始化 zerogate.json。
@@ -151,6 +153,7 @@ func NewManager(path string, vault *crypto.Vault, logger *slog.Logger) (*Manager
 		httpClient: hc,
 		jwks:       NewJWKSCache(hc),
 		approvals:  newApprovalTracker(),
+		offline:    newOfflineState(path),
 	}
 
 	st := DefaultSettings()
@@ -406,6 +409,7 @@ func (m *Manager) Status(suggestedRedirectURI string) Status {
 		EffectiveLocalLogin:  effectiveLocal,
 		SuggestedRedirectURI: suggestedRedirectURI,
 		ActionCatalog:        ActionCatalog(),
+		OfflineTrust:         m.OfflineTrustStatus(),
 	}
 }
 
@@ -487,10 +491,14 @@ func (m *Manager) Update(req UpdateRequest) (PublicSettings, error) {
 	}
 
 	issuerChanged := m.settings.IssuerURL != next.IssuerURL
+	clientChanged := m.settings.ClientID != next.ClientID
 	m.settings = next
 	m.clientSecret = nextSecret
 	if issuerChanged {
 		m.jwks.Invalidate()
+	}
+	if issuerChanged || clientChanged {
+		m.offline.clearTrust()
 	}
 
 	actions := make(map[string]bool, len(next.ApprovalActions))

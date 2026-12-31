@@ -1,0 +1,79 @@
+name: AI-Tool CI
+
+on:
+  push:
+    branches:
+      - master
+      - main
+      - go-rewrite
+  pull_request:
+    branches:
+      - master
+      - main
+      - go-rewrite
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  go-check:
+    name: Go Vet, Test & Build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: go
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go/go.mod
+          cache: true
+          cache-dependency-path: go/go.sum
+
+      - name: Go Vet
+        run: go vet ./...
+
+      - name: Go Test
+        run: go test -count=1 ./...
+
+      - name: Verify Zero-CGO Builds (full / minimal / migrate)
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          go build -trimpath -o /tmp/aitool-server ./cmd/aitool-server
+          go build -trimpath -tags minimal_gateway -o /tmp/aitool-server-minimal ./cmd/aitool-server
+          go build -trimpath -o /tmp/aitool-migrate ./cmd/aitool-migrate
+          /tmp/aitool-server -version
+
+  frontend-check:
+    name: Frontend Test, Typecheck & Build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install Dependencies
+        run: npm ci
+
+      - name: Run Vitest
+        run: npm run test
+
+      - name: Typecheck & Production Build
+        run: npm run build

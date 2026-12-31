@@ -43,3 +43,67 @@ export async function changePassword(
 export async function exchangeOidcCode(code: string): Promise<TokenPair> {
   return httpPost<TokenPair>('/api/auth/oidc/exchange', { code }, { skipErrorNotify: true })
 }
+
+export interface OfflineChallengeResponse {
+  cid: string
+  pollToken: string
+  qrPayload: string
+  act: string
+  title: string
+  host: string
+  callbackUrl?: string
+  expiresAt: string
+  expiresIn: number
+}
+
+export interface OfflinePollResult {
+  cid: string
+  act: string
+  status: 'pending' | 'verified' | 'expired' | string
+  remainingSeconds: number
+  deviceId?: string
+  deviceName?: string
+  actor?: string
+  exchangeCode?: string
+  approvalToken?: string
+}
+
+export interface OfflineSubmitResult {
+  ok: boolean
+  cid: string
+  act: string
+  status: string
+  deviceId: string
+  deviceName: string
+  actor: string
+  exchangeCode?: string
+  approvalToken?: string
+}
+
+export async function startOfflineLoginChallenge(): Promise<OfflineChallengeResponse> {
+  return httpPost<OfflineChallengeResponse>('/api/auth/offline/challenge', {}, { skipErrorNotify: true })
+}
+
+export async function pollOfflineLoginChallenge(
+  cid: string,
+  pollToken: string,
+  signal?: AbortSignal
+): Promise<OfflinePollResult> {
+  return httpPost<OfflinePollResult>(
+    '/api/auth/offline/poll',
+    { cid, pollToken },
+    { skipErrorNotify: true, signal }
+  )
+}
+
+export async function submitOfflineProof(code: string, pollToken?: string): Promise<OfflineSubmitResult> {
+  return httpPost<OfflineSubmitResult>(
+    '/api/auth/offline/submit',
+    { code, ...(pollToken ? { pollToken } : {}) },
+    { skipErrorNotify: true }
+  )
+}
+
+export async function exchangeOfflineLoginCode(code: string): Promise<TokenPair> {
+  return httpPost<TokenPair>('/api/auth/offline/exchange', { code }, { skipErrorNotify: true })
+}

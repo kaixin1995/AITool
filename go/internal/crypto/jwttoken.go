@@ -99,6 +99,40 @@ func (s *JWTService) IssueTokens(ctx context.Context, subjectID string) (TokenPa
 	return s.issueLocked(ctx, subjectID)
 }
 
+const maxEmergencySessionTTL = 30 * time.Minute
+
+// IssueEmergencyTokens 签发 ZeroGate 失联离线应急短期会话令牌：
+// 严格上限 30 分钟且不签发 RefreshToken，防止离线应急会话被静默续期。
+func (s *JWTService) IssueEmergencyTokens(subjectID string, ttl time.Duration) (TokenPair, error) {
+	if ttl <= 0 || ttl > maxEmergencySessionTTL {
+		ttl = maxEmergencySessionTTL
+	}
+	now := time.Now()
+	accessExp := now.Add(ttl)
+	claims := jwt.MapClaims{
+		"sub":               subjectID,
+		"name":              "admin",
+		"http://schemas.xmlsoap.org/ws/2005/05/identity/claims/name": "admin",
+		"jti":               newGuidN(),
+		"nbf":               now.Unix(),
+		"exp":               accessExp.Unix(),
+		"iss":               s.opts.Issuer,
+		"aud":               s.opts.Audience,
+		"amr":               []string{"zg_offline"},
+		"offline_emergency": true,
+	}
+	access, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(s.keyBytes)
+	if err != nil {
+		return TokenPair{}, err
+	}
+	return TokenPair{
+		AccessToken:           access,
+		RefreshToken:          "",
+		AccessTokenExpiresAt:  accessExp,
+		RefreshTokenExpiresAt: accessExp,
+	}, nil
+}
+
 // issueLocked 已持锁的签发实现（Refresh 轮换复用，避免互斥锁重入死锁）。
 func (s *JWTService) issueLocked(ctx context.Context, subjectID string) (TokenPair, error) {
 	if err := s.cleanupExpiredIfNeeded(ctx); err != nil {

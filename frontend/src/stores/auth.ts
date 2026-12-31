@@ -80,5 +80,28 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
-  return { accessToken, status, loading, isAuthenticated, fetchStatus, login, setup, logout, changePassword, completeOidcLogin }
+  async function completeOfflineLogin(code: string): Promise<void> {
+    loading.value = true
+    try {
+      const tokens = await authApi.exchangeOfflineLoginCode(code)
+      saveTokens(tokens)
+      accessToken.value = tokens.accessToken
+    } finally {
+      loading.value = false
+    }
+  }
+
+  return {
+    accessToken,
+    status,
+    loading,
+    isAuthenticated,
+    fetchStatus,
+    login,
+    setup,
+    logout,
+    changePassword,
+    completeOidcLogin,
+    completeOfflineLogin
+  }
 })

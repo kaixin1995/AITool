@@ -10,6 +10,10 @@
 # Deployment-local authentication material (never publish or commit).
 **/.aitool-auth.json
 **/.aitool-auth.json.*
+**/.aitool-master.key
+**/zerogate.json
+**/zerogate-offline-trust.json
+**/zerogate-offline-audit.json
 
 # User-specific files
 *.rsuser
