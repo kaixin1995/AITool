@@ -173,6 +173,8 @@ func (a *AdminAPI) MountDetection(r chi.Router) {
 func (a *AdminAPI) MountTasks(r chi.Router) {
 	r.Get("/", a.handleListTasks)
 	r.Post("/", a.handleCreateTask)
+	r.Post("/preview-schedule", a.handlePreviewSchedule)
+	r.Put("/{id}", a.handleUpdateTask)
 	r.Post("/{id}/toggle", a.handleToggleTask)
 	r.Post("/{id}/execute", a.handleExecuteTask)
 	r.Delete("/{id}", a.handleDeleteTask)
@@ -704,29 +706,32 @@ func (a *AdminAPI) handleListTasks(w http.ResponseWriter, r *http.Request) {
 		SiteID             string `json:"siteId"`
 		SiteName           string `json:"siteName"`
 		SiteIsEnabled      bool   `json:"siteIsEnabled"`
+		MappingIsEnabled   bool   `json:"mappingIsEnabled"`
+		ModelIsEnabled     bool   `json:"modelIsEnabled"`
+		ManagedSource      string `json:"managedSource,omitempty"`
 		RemoteModelName    string `json:"remoteModelName"`
 		ModelLibraryItemID string `json:"modelLibraryItemId"`
 		ModelName          string `json:"modelName"`
 	}
-	avail := make([]targetOpt, 0)
-	targetLookup := map[string]targetOpt{}
+	avail := make([]targetOpt, 0, len(mappings))
 	for _, m := range mappings {
 		s, okS := sites[strings.ToLower(m.SiteId)]
 		mod, okM := enabledModels[strings.ToLower(m.ModelLibraryItemId)]
 		if !okS || !okM {
 			continue
 		}
-		opt := targetOpt{
+		avail = append(avail, targetOpt{
 			MappingID:          m.Id,
 			SiteID:             m.SiteId,
 			SiteName:           s.Name,
 			SiteIsEnabled:      s.IsEnabled,
+			MappingIsEnabled:   m.IsEnabled,
+			ModelIsEnabled:     mod.IsEnabled,
+			ManagedSource:      strings.TrimSpace(derefStr(s.ManagedSource)),
 			RemoteModelName:    m.RemoteModelName,
 			ModelLibraryItemID: m.ModelLibraryItemId,
 			ModelName:          mod.ModelName,
-		}
-		avail = append(avail, opt)
-		targetLookup[strings.ToLower(m.Id)] = opt
+		})
 	}
 	sort.Slice(avail, func(i, j int) bool {
 		if avail[i].SiteName != avail[j].SiteName {
@@ -735,16 +740,40 @@ func (a *AdminAPI) handleListTasks(w http.ResponseWriter, r *http.Request) {
 		return avail[i].RemoteModelName < avail[j].RemoteModelName
 	})
 
-	var tasks []domain.DetectionTask
-	if err := storage.QueryAll(ctx, a.Reader, &tasks, "1=1 ORDER BY IsEnabled DESC, Name ASC"); err != nil {
-		writeAPIFail(w, 500, err.Error(), domain.ErrInternal)
-		return
-	}
+	// 同时保留全部现存映射（含禁用映射/禁用模型），用于在任务详情里准确区分“已禁用”与“已删除”。
+	var allMappings []domain.SiteModelMapping
+	_ = storage.QueryAll(ctx, a.Reader, &allMappings, "1=1")
 	var allModels []domain.ModelLibraryItem
 	_ = storage.QueryAll(ctx, a.Reader, &allModels, "1=1")
 	modelByID := map[string]domain.ModelLibraryItem{}
 	for _, m := range allModels {
 		modelByID[strings.ToLower(m.Id)] = m
+	}
+	allTargetLookup := make(map[string]targetOpt, len(allMappings))
+	for _, m := range allMappings {
+		s, okS := sites[strings.ToLower(m.SiteId)]
+		mod, okM := modelByID[strings.ToLower(m.ModelLibraryItemId)]
+		if !okS || !okM {
+			continue
+		}
+		allTargetLookup[strings.ToLower(m.Id)] = targetOpt{
+			MappingID:          m.Id,
+			SiteID:             m.SiteId,
+			SiteName:           s.Name,
+			SiteIsEnabled:      s.IsEnabled,
+			MappingIsEnabled:   m.IsEnabled,
+			ModelIsEnabled:     mod.IsEnabled,
+			ManagedSource:      strings.TrimSpace(derefStr(s.ManagedSource)),
+			RemoteModelName:    m.RemoteModelName,
+			ModelLibraryItemID: m.ModelLibraryItemId,
+			ModelName:          mod.ModelName,
+		}
+	}
+
+	var tasks []domain.DetectionTask
+	if err := storage.QueryAll(ctx, a.Reader, &tasks, "1=1 ORDER BY IsEnabled DESC, Name ASC"); err != nil {
+		writeAPIFail(w, 500, err.Error(), domain.ErrInternal)
+		return
 	}
 
 	var execs []domain.DetectionTaskExecution
@@ -766,39 +795,46 @@ func (a *AdminAPI) handleListTasks(w http.ResponseWriter, r *http.Request) {
 	taskDTOs := make([]map[string]any, 0, len(tasks))
 	for i := range tasks {
 		t := tasks[i]
-		dirty := false
-		if t.SiteModelMappingId != nil {
-			if _, ok := targetLookup[strings.ToLower(*t.SiteModelMappingId)]; !ok {
-				t.SiteModelMappingId = nil
-				dirty = true
-			}
-		}
-		if t.ModelLibraryItemId != nil {
+		mode, boundIDs := ResolveTaskTargetMode(t)
+
+		// 仅对遗留按模型任务在模型已被删时清理孤儿外键；多选/单选映射任务绝不静默降级为“全部站点模型”。
+		if mode == TargetModeModel && t.ModelLibraryItemId != nil {
 			if _, ok := modelByID[strings.ToLower(*t.ModelLibraryItemId)]; !ok {
 				t.ModelLibraryItemId = nil
-				dirty = true
+				mode = TargetModeAll
+				_, _ = a.Writer.ExecContext(ctx, `UPDATE DetectionTasks SET ModelLibraryItemId=NULL WHERE Id=?`, t.Id)
 			}
-		}
-		if dirty {
-			_, _ = a.Writer.ExecContext(ctx, `UPDATE DetectionTasks SET SiteModelMappingId=?, ModelLibraryItemId=? WHERE Id=?`,
-				nullPtr(t.SiteModelMappingId), nullPtr(t.ModelLibraryItemId), t.Id)
 		}
 
 		var modelName, siteName, remoteModelName *string
 		var siteIsEnabled *bool
-		if t.ModelLibraryItemId != nil {
+		var singleMappingID *string
+		resolvedIDs := make([]string, 0, len(boundIDs))
+		resolvedTargets := make([]targetOpt, 0, len(boundIDs))
+		missingTargetCount := 0
+
+		if mode == TargetModeMappings {
+			for _, id := range boundIDs {
+				if tgt, ok := allTargetLookup[strings.ToLower(id)]; ok {
+					resolvedIDs = append(resolvedIDs, tgt.MappingID)
+					resolvedTargets = append(resolvedTargets, tgt)
+				} else {
+					missingTargetCount++
+				}
+			}
+			if len(resolvedTargets) == 1 && missingTargetCount == 0 {
+				tgt := resolvedTargets[0]
+				idCopy, sn, rm := tgt.MappingID, tgt.SiteName, tgt.RemoteModelName
+				en := tgt.SiteIsEnabled
+				singleMappingID, siteName, remoteModelName, siteIsEnabled = &idCopy, &sn, &rm, &en
+			}
+		} else if mode == TargetModeModel && t.ModelLibraryItemId != nil {
 			if mod, ok := modelByID[strings.ToLower(*t.ModelLibraryItemId)]; ok {
 				n := mod.ModelName
 				modelName = &n
 			}
 		}
-		if t.SiteModelMappingId != nil {
-			if tgt, ok := targetLookup[strings.ToLower(*t.SiteModelMappingId)]; ok {
-				sn, rm := tgt.SiteName, tgt.RemoteModelName
-				en := tgt.SiteIsEnabled
-				siteName, remoteModelName, siteIsEnabled = &sn, &rm, &en
-			}
-		}
+
 		hist := execsByTask[strings.ToLower(t.Id)]
 		histDTO := make([]execDTO, 0, len(hist))
 		var lastSum, lastStatus, lastStart *string
@@ -820,18 +856,33 @@ func (a *AdminAPI) handleListTasks(w http.ResponseWriter, r *http.Request) {
 		if iv <= 0 {
 			iv = 60
 		}
+		schedCfg := ParseScheduleConfig(t.ScheduleConfigJson)
+		var nextRunAt *string
+		if a.Scheduler != nil {
+			if nr := a.Scheduler.NextRunAt(ctx, t); nr != nil {
+				s := domain.FormatDbTimeJSON(*nr)
+				nextRunAt = &s
+			}
+		}
 		taskDTOs = append(taskDTOs, map[string]any{
 			"id":                      t.Id,
 			"name":                    t.Name,
 			"intervalSeconds":         iv,
+			"jitterSeconds":           EffectiveJitterSeconds(schedCfg, iv),
+			"scheduleConfig":          schedCfg,
 			"isEnabled":               t.IsEnabled,
-			"siteModelMappingId":      t.SiteModelMappingId,
+			"targetMode":              mode,
+			"siteModelMappingId":      singleMappingID,
+			"siteModelMappingIds":     resolvedIDs,
+			"targets":                 resolvedTargets,
+			"missingTargetCount":      missingTargetCount,
 			"siteName":                siteName,
 			"siteIsEnabled":           siteIsEnabled,
 			"remoteModelName":         remoteModelName,
 			"modelLibraryItemId":      t.ModelLibraryItemId,
 			"modelName":               modelName,
 			"createdAt":               domain.FormatDbTimeJSON(t.CreatedAt.Time),
+			"nextRunAt":               nextRunAt,
 			"lastExecutionSummary":    lastSum,
 			"lastExecutionStatus":     lastStatus,
 			"lastExecutionStartedAt":  lastStart,
@@ -842,64 +893,228 @@ func (a *AdminAPI) handleListTasks(w http.ResponseWriter, r *http.Request) {
 	writeAPIOK(w, map[string]any{"tasks": taskDTOs, "availableTargets": avail}, "")
 }
 
-func (a *AdminAPI) handleCreateTask(w http.ResponseWriter, r *http.Request) {
+type taskUpsertInput struct {
+	Name                string              `json:"name"`
+	IntervalSeconds     int                 `json:"intervalSeconds"`
+	TargetMode          string              `json:"targetMode"` // "" | "all" | "mappings"
+	SiteModelMappingIds []string            `json:"siteModelMappingIds"`
+	SiteModelMappingId  *string             `json:"siteModelMappingId"`
+	ModelLibraryItemId  *string             `json:"modelLibraryItemId"`
+	ScheduleConfig      *TaskScheduleConfig `json:"scheduleConfig"`
+}
+
+type validatedTaskSpec struct {
+	Name                    string
+	CronExpression          string
+	IntervalSeconds         int
+	SiteModelMappingId      *string
+	SiteModelMappingIdsJson *string
+	ScheduleConfigJson      *string
+	ModelLibraryItemId      *string
+}
+
+func (a *AdminAPI) handlePreviewSchedule(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Name               string  `json:"name"`
-		IntervalSeconds    int     `json:"intervalSeconds"`
-		SiteModelMappingId *string `json:"siteModelMappingId"`
-		ModelLibraryItemId *string `json:"modelLibraryItemId"`
+		IntervalSeconds int                 `json:"intervalSeconds"`
+		ScheduleConfig  *TaskScheduleConfig `json:"scheduleConfig"`
+		Count           int                 `json:"count"`
 	}
 	raw, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 	if err != nil || json.Unmarshal(raw, &in) != nil {
 		writeAPIFail(w, 400, "请求体格式错误", domain.ErrInvalidBody)
 		return
 	}
-	if strings.TrimSpace(in.Name) == "" {
-		writeAPIFail(w, 400, "任务名称不能为空", "invalid_input")
+	iv := in.IntervalSeconds
+	if iv <= 0 {
+		iv = 60
+	}
+	if iv < MinIntervalSeconds {
+		iv = MinIntervalSeconds
+	} else if iv > MaxIntervalSeconds {
+		iv = MaxIntervalSeconds
+	}
+	cfgIn := DefaultScheduleConfig()
+	if in.ScheduleConfig != nil {
+		cfgIn = *in.ScheduleConfig
+	}
+	cfg, verr := NormalizeAndValidateScheduleConfig(cfgIn)
+	if verr != nil {
+		writeAPIFail(w, 400, verr.Error(), "invalid_schedule")
 		return
+	}
+	count := in.Count
+	if count <= 0 {
+		count = 4
+	}
+	runs, rerr := PreviewNextRuns(cfg, iv, a.nowUTC(), count)
+	if rerr != nil {
+		writeAPIFail(w, 400, rerr.Error(), "invalid_schedule")
+		return
+	}
+	outRuns := make([]string, 0, len(runs))
+	for _, t := range runs {
+		outRuns = append(outRuns, domain.FormatDbTimeJSON(t))
+	}
+	writeAPIOK(w, map[string]any{
+		"nextRuns":       outRuns,
+		"jitterSeconds":  EffectiveJitterSeconds(cfg, iv),
+		"scheduleConfig": cfg,
+	}, "")
+}
+
+func (a *AdminAPI) parseAndValidateTaskInput(ctx context.Context, r *http.Request) (*validatedTaskSpec, int, string, string) {
+	var in taskUpsertInput
+	raw, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil || json.Unmarshal(raw, &in) != nil {
+		return nil, 400, "请求体格式错误", domain.ErrInvalidBody
+	}
+	name := strings.TrimSpace(in.Name)
+	if name == "" {
+		return nil, 400, "任务名称不能为空", "invalid_input"
+	}
+	if len([]rune(name)) > 200 {
+		return nil, 400, "任务名称不能超过 200 个字符", "invalid_input"
 	}
 	iv := in.IntervalSeconds
 	if iv <= 0 {
 		iv = 60
 	}
-	if iv < 10 {
-		iv = 10
-	} else if iv > 86400 {
-		iv = 86400
+	if iv < MinIntervalSeconds {
+		iv = MinIntervalSeconds
+	} else if iv > MaxIntervalSeconds {
+		iv = MaxIntervalSeconds
 	}
-	var mappingID *string
-	if in.SiteModelMappingId != nil && strings.TrimSpace(*in.SiteModelMappingId) != "" && *in.SiteModelMappingId != emptyGUID {
-		if g, ok := mvcbind.ParseGuid(*in.SiteModelMappingId); ok {
-			mappingID = &g
-		} else {
-			mappingID = in.SiteModelMappingId
-		}
-		var cnt int
-		_ = a.Reader.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM SiteModelMappings WHERE LOWER(Id)=LOWER(?)`, *mappingID).Scan(&cnt)
-		if cnt == 0 {
-			writeAPIFail(w, 400, "绑定的站点模型映射不存在", "mapping_not_found")
-			return
+
+	cfgIn := DefaultScheduleConfig()
+	if in.ScheduleConfig != nil {
+		cfgIn = *in.ScheduleConfig
+	}
+	schedCfg, serr := NormalizeAndValidateScheduleConfig(cfgIn)
+	if serr != nil {
+		return nil, 400, serr.Error(), "invalid_schedule"
+	}
+	// 验证配置在未来确有可触发时间（例如避免每日时间点完全落在生效时段外）
+	if _, perr := PreviewNextRuns(schedCfg, iv, a.nowUTC(), 1); perr != nil {
+		return nil, 400, perr.Error(), "invalid_schedule"
+	}
+
+	mode := strings.ToLower(strings.TrimSpace(in.TargetMode))
+	rawIDs := NormalizeMappingIDList(in.SiteModelMappingIds)
+	if len(rawIDs) == 0 && in.SiteModelMappingId != nil {
+		v := strings.TrimSpace(*in.SiteModelMappingId)
+		if v != "" && v != emptyGUID {
+			rawIDs = []string{v}
 		}
 	}
-	var modelID *string
-	if in.ModelLibraryItemId != nil && strings.TrimSpace(*in.ModelLibraryItemId) != "" && *in.ModelLibraryItemId != emptyGUID {
-		if g, ok := mvcbind.ParseGuid(*in.ModelLibraryItemId); ok {
-			modelID = &g
-		} else {
-			modelID = in.ModelLibraryItemId
+
+	// 显式指定 targetMode="mappings" 时必须至少选中一个有效站点模型。
+	if mode == TargetModeMappings && len(rawIDs) == 0 {
+		return nil, 400, "请至少选择一个站点模型", "mapping_required"
+	}
+	if len(rawIDs) > 500 {
+		return nil, 400, "单个任务最多绑定 500 个站点模型", "invalid_input"
+	}
+
+	spec := &validatedTaskSpec{
+		Name:               name,
+		CronExpression:     ScheduleSummaryText(schedCfg, iv),
+		IntervalSeconds:    iv,
+		ScheduleConfigJson: EncodeScheduleConfigJSON(schedCfg),
+	}
+
+	if mode != TargetModeAll && len(rawIDs) > 0 {
+		canonicalIDs := make([]string, 0, len(rawIDs))
+		seen := make(map[string]struct{}, len(rawIDs))
+		for _, cand := range rawIDs {
+			queryID := cand
+			if g, ok := mvcbind.ParseGuid(cand); ok {
+				queryID = g
+			}
+			var foundID string
+			if qerr := a.Reader.QueryRowContext(ctx, `SELECT Id FROM SiteModelMappings WHERE LOWER(Id)=LOWER(?) LIMIT 1`, queryID).Scan(&foundID); qerr != nil || foundID == "" {
+				return nil, 400, "所选站点模型映射不存在或已被删除，请刷新页面后重新选择", "mapping_not_found"
+			}
+			lk := strings.ToLower(foundID)
+			if _, dup := seen[lk]; dup {
+				continue
+			}
+			seen[lk] = struct{}{}
+			canonicalIDs = append(canonicalIDs, foundID)
 		}
+		spec.SiteModelMappingIdsJson = EncodeMappingIDsJSON(canonicalIDs)
+		if len(canonicalIDs) == 1 {
+			single := canonicalIDs[0]
+			spec.SiteModelMappingId = &single
+		}
+		return spec, 0, "", ""
+	}
+
+	if mode != TargetModeAll && in.ModelLibraryItemId != nil {
+		v := strings.TrimSpace(*in.ModelLibraryItemId)
+		if v != "" && v != emptyGUID {
+			if g, ok := mvcbind.ParseGuid(v); ok {
+				spec.ModelLibraryItemId = &g
+			} else {
+				spec.ModelLibraryItemId = &v
+			}
+		}
+	}
+	return spec, 0, "", ""
+}
+
+func (a *AdminAPI) handleCreateTask(w http.ResponseWriter, r *http.Request) {
+	spec, status, msg, code := a.parseAndValidateTaskInput(r.Context(), r)
+	if status != 0 {
+		writeAPIFail(w, status, msg, code)
+		return
 	}
 
 	taskID := newGUID()
 	nowStr := domain.FormatDbTime(a.nowUTC())
 	if _, err := a.Writer.ExecContext(r.Context(),
-		`INSERT INTO DetectionTasks(Id, Name, CronExpression, IntervalSeconds, SiteModelMappingId, IsEnabled, ModelLibraryItemId, CreatedAt) VALUES(?,?,?,?,?,1,?,?)`,
-		taskID, strings.TrimSpace(in.Name), fmt.Sprintf("interval:%ds", iv), iv, nullPtr(mappingID), nullPtr(modelID), nowStr,
+		`INSERT INTO DetectionTasks(Id, Name, CronExpression, IntervalSeconds, SiteModelMappingId, SiteModelMappingIdsJson, ScheduleConfigJson, IsEnabled, ModelLibraryItemId, CreatedAt) VALUES(?,?,?,?,?,?,?,1,?,?)`,
+		taskID, spec.Name, spec.CronExpression, spec.IntervalSeconds,
+		nullPtr(spec.SiteModelMappingId), nullPtr(spec.SiteModelMappingIdsJson), nullPtr(spec.ScheduleConfigJson), nullPtr(spec.ModelLibraryItemId), nowStr,
 	); err != nil {
 		writeAPIFail(w, 500, err.Error(), domain.ErrInternal)
 		return
 	}
-	writeAPIOK(w, map[string]string{"id": taskID}, fmt.Sprintf("任务 \"%s\" 创建成功，每 %d 秒执行一次", strings.TrimSpace(in.Name), iv))
+	writeAPIOK(w, map[string]string{"id": taskID}, fmt.Sprintf("任务 \"%s\" 创建成功", spec.Name))
+}
+
+func (a *AdminAPI) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
+	id, ok := mvcbind.ParseGuid(chi.URLParam(r, "id"))
+	if !ok {
+		writeAPIFail(w, 404, "任务不存在", "task_not_found")
+		return
+	}
+	var existing domain.DetectionTask
+	found, err := storage.QueryFirst(r.Context(), a.Reader, &existing, "LOWER(Id) = LOWER(?)", id)
+	if err != nil {
+		writeAPIFail(w, 500, err.Error(), domain.ErrInternal)
+		return
+	}
+	if !found {
+		writeAPIFail(w, 404, "任务不存在", "task_not_found")
+		return
+	}
+	spec, status, msg, code := a.parseAndValidateTaskInput(r.Context(), r)
+	if status != 0 {
+		writeAPIFail(w, status, msg, code)
+		return
+	}
+	if _, err := a.Writer.ExecContext(r.Context(),
+		`UPDATE DetectionTasks SET Name=?, CronExpression=?, IntervalSeconds=?, SiteModelMappingId=?, SiteModelMappingIdsJson=?, ScheduleConfigJson=?, ModelLibraryItemId=? WHERE Id=?`,
+		spec.Name, spec.CronExpression, spec.IntervalSeconds,
+		nullPtr(spec.SiteModelMappingId), nullPtr(spec.SiteModelMappingIdsJson), nullPtr(spec.ScheduleConfigJson), nullPtr(spec.ModelLibraryItemId), existing.Id,
+	); err != nil {
+		writeAPIFail(w, 500, err.Error(), domain.ErrInternal)
+		return
+	}
+	if a.Scheduler != nil {
+		a.Scheduler.ResetSchedule(existing.Id)
+	}
+	writeAPIOK(w, map[string]string{"id": existing.Id}, fmt.Sprintf("任务 \"%s\" 已更新", spec.Name))
 }
 
 func (a *AdminAPI) handleToggleTask(w http.ResponseWriter, r *http.Request) {
@@ -929,6 +1144,9 @@ func (a *AdminAPI) handleToggleTask(w http.ResponseWriter, r *http.Request) {
 		writeAPIFail(w, 500, err.Error(), domain.ErrInternal)
 		return
 	}
+	if a.Scheduler != nil {
+		a.Scheduler.ResetSchedule(task.Id)
+	}
 	writeAPIOK(w, map[string]bool{"isEnabled": next}, "任务已"+label)
 }
 
@@ -949,7 +1167,10 @@ func (a *AdminAPI) handleExecuteTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if a.Scheduler != nil {
-		if err := a.Scheduler.ExecuteTask(r.Context(), task.Id); err != nil {
+		// 使用脱离 HTTP 断连的有界超时上下文，避免用户切走页面或关闭弹窗导致多站点保活只执行到一半。
+		execCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Minute)
+		defer cancel()
+		if err := a.Scheduler.ExecuteTaskNow(execCtx, task.Id); err != nil {
 			writeAPIFail(w, 200, "执行失败："+err.Error(), "execute_failed")
 			return
 		}
@@ -977,6 +1198,9 @@ func (a *AdminAPI) handleDeleteTask(w http.ResponseWriter, r *http.Request) {
 	if _, err := a.Writer.ExecContext(r.Context(), `DELETE FROM DetectionTasks WHERE Id=?`, task.Id); err != nil {
 		writeAPIFail(w, 500, err.Error(), domain.ErrInternal)
 		return
+	}
+	if a.Scheduler != nil {
+		a.Scheduler.ResetSchedule(task.Id)
 	}
 	writeAPIOK(w, nil, "任务已删除")
 }

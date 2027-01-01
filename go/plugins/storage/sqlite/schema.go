@@ -231,6 +231,8 @@ var schemaDDL = []string{ // 顺序即依赖无关（SQLite 无外键约束，�
 "CronExpression" varchar(100) NOT NULL,
 "IntervalSeconds" integer NOT NULL,
 "SiteModelMappingId" uniqueidentifier NULL,
+"SiteModelMappingIdsJson" text NULL,
+"ScheduleConfigJson" text NULL,
 "IsEnabled" bit NOT NULL,
 "ModelLibraryItemId" uniqueidentifier NULL,
 "CreatedAt" datetime NOT NULL)`,

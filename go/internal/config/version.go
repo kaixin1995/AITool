@@ -9,7 +9,7 @@ import (
 
 // Version / BuildTime 可由 -ldflags 注入（见根目录 build-go.ps1 及通用发版工具配置）。
 // 后续升版直接修改此处 DefaultVersion（或由通用发版工具同步回写），仅保留纯版本号，不附加 git SHA 后缀。
-const DefaultVersion = "2.2.7"
+const DefaultVersion = "2.2.8"
 
 var (
 	Version   = DefaultVersion

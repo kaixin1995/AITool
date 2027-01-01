@@ -86,6 +86,7 @@ func (p *Plugin) Register(reg pluginsdk.Registrar) error {
 
 func (p *Plugin) Start(ctx context.Context, rt pluginsdk.Runtime) error {
 	_ = p.sched.MigrateLegacyCronTasks(ctx)
+	_ = p.sched.RecoverInterruptedExecutions(ctx)
 	if rt == nil {
 		return nil
 	}

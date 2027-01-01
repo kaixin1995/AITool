@@ -45,14 +45,16 @@ func (ModelHealthMonitor) TableName() string { return "ModelHealthMonitors" }
 
 // DetectionTask Cron 自动巡检任务。
 type DetectionTask struct {
-	Id                 string  `db:"Id"                json:"id"`
-	Name               string  `db:"Name"              json:"name"`
-	CronExpression     string  `db:"CronExpression"    json:"cronExpression"`
-	IntervalSeconds    int     `db:"IntervalSeconds"   json:"intervalSeconds"`
-	SiteModelMappingId *string `db:"SiteModelMappingId" json:"siteModelMappingId"`
-	IsEnabled          bool    `db:"IsEnabled"         json:"isEnabled"`
-	ModelLibraryItemId *string `db:"ModelLibraryItemId" json:"modelLibraryItemId"`
-	CreatedAt          DbTime  `db:"CreatedAt"         json:"createdAt"`
+	Id                      string  `db:"Id"                      json:"id"`
+	Name                    string  `db:"Name"                    json:"name"`
+	CronExpression          string  `db:"CronExpression"          json:"cronExpression"`
+	IntervalSeconds         int     `db:"IntervalSeconds"         json:"intervalSeconds"`
+	SiteModelMappingId      *string `db:"SiteModelMappingId"      json:"siteModelMappingId"`
+	SiteModelMappingIdsJson *string `db:"SiteModelMappingIdsJson" json:"siteModelMappingIdsJson,omitempty"`
+	ScheduleConfigJson      *string `db:"ScheduleConfigJson"      json:"scheduleConfigJson,omitempty"`
+	IsEnabled               bool    `db:"IsEnabled"               json:"isEnabled"`
+	ModelLibraryItemId      *string `db:"ModelLibraryItemId"      json:"modelLibraryItemId"`
+	CreatedAt               DbTime  `db:"CreatedAt"               json:"createdAt"`
 }
 
 func (DetectionTask) TableName() string { return "DetectionTasks" }

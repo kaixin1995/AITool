@@ -85,8 +85,21 @@ func (s *ProbeService) nowUTC() time.Time {
 	return time.Now().UTC()
 }
 
+// ProbeOptions 单次探测的可选自定义执行参数（留空时沿用系统默认行为）。
+type ProbeOptions struct {
+	CustomPrompt    string
+	MaxOutputTokens int
+	// SkipDisabled 为 true 时（定时任务默认开启）：不看额度，只要站点、模型或映射处于禁用状态就跳过，未禁用则执行。
+	SkipDisabled bool
+}
+
 // ProbeMapping 对指定 SiteModelMapping 发起一次真实请求并记录结果到 SiteModelMappings 与 ProxyUsageLogs。
 func (s *ProbeService) ProbeMapping(ctx context.Context, mappingID, source string) ProbeResultItem {
+	return s.ProbeMappingWithOptions(ctx, mappingID, source, ProbeOptions{})
+}
+
+// ProbeMappingWithOptions 按可选自定义参数（提示词/最大输出 Token/是否跳过已禁用目标）执行单次映射探测。
+func (s *ProbeService) ProbeMappingWithOptions(ctx context.Context, mappingID, source string, opts ProbeOptions) ProbeResultItem {
 	var mapping domain.SiteModelMapping
 	found, err := storage.QueryFirst(ctx, s.Reader, &mapping, "LOWER(Id) = LOWER(?)", mappingID)
 	if err != nil || !found {
@@ -100,6 +113,24 @@ func (s *ProbeService) ProbeMapping(ctx context.Context, mappingID, source strin
 	if !foundSite || !foundModel {
 		msg := "站点或模型不存在"
 		return ProbeResultItem{MappingID: mapping.Id, SiteName: site.Name, RemoteModelName: mapping.RemoteModelName, Status: "fail", Error: &msg}
+	}
+	if opts.SkipDisabled && (!site.IsEnabled || !mapping.IsEnabled || !model.IsEnabled) {
+		reason := "已禁用"
+		switch {
+		case !site.IsEnabled:
+			reason = "站点已禁用"
+		case !mapping.IsEnabled:
+			reason = "映射已禁用"
+		case !model.IsEnabled:
+			reason = "模型已禁用"
+		}
+		return ProbeResultItem{
+			MappingID:       mapping.Id,
+			SiteName:        site.Name,
+			RemoteModelName: mapping.RemoteModelName,
+			Status:          "skipped",
+			Error:           &reason,
+		}
 	}
 
 	var rt domain.SystemRuntimeSettings
@@ -118,7 +149,11 @@ func (s *ProbeService) ProbeMapping(ctx context.Context, mappingID, source strin
 		res = ProbeResponse{Success: false, StatusCode: 503, ErrorMessage: "检测转发器未装配"}
 	} else {
 		clientProto := clientProtocolForProbe(actualProto)
-		body := buildProbeBody(actualProto, mapping.RemoteModelName, buildRandomMathPrompt())
+		prompt := strings.TrimSpace(opts.CustomPrompt)
+		if prompt == "" {
+			prompt = buildRandomMathPrompt()
+		}
+		body := buildProbeBodyWithTokens(actualProto, mapping.RemoteModelName, prompt, opts.MaxOutputTokens)
 		res = s.Forwarder.ForwardProbe(ctx, ProbeRequest{
 			Target:                   cand,
 			ClientProtocol:           clientProto,
@@ -336,16 +371,30 @@ func clientProtocolForProbe(actualProto string) string {
 }
 
 func buildProbeBody(proto, modelName, msg string) []byte {
+	return buildProbeBodyWithTokens(proto, modelName, msg, 64)
+}
+
+func buildProbeBodyWithTokens(proto, modelName, msg string, maxTokens int) []byte {
+	if maxTokens <= 0 {
+		maxTokens = 64
+	} else if maxTokens > 256 {
+		maxTokens = 256
+	}
 	var payload any
 	switch strings.ToLower(proto) {
 	case "anthropic":
 		payload = map[string]any{
 			"model":      modelName,
 			"messages":   []map[string]any{{"role": "user", "content": msg}},
-			"max_tokens": 64,
+			"max_tokens": maxTokens,
 			"stream":     false,
 		}
 	case "responses":
+		// OpenAI Responses API 要求 max_output_tokens >= 16。
+		respMax := maxTokens
+		if respMax < 16 {
+			respMax = 16
+		}
 		payload = map[string]any{
 			"model": modelName,
 			"input": []map[string]any{
@@ -357,7 +406,7 @@ func buildProbeBody(proto, modelName, msg string) []byte {
 					},
 				},
 			},
-			"max_output_tokens": 64,
+			"max_output_tokens": respMax,
 			"stream":            false,
 			"store":             false,
 		}
@@ -365,7 +414,7 @@ func buildProbeBody(proto, modelName, msg string) []byte {
 		payload = map[string]any{
 			"model":      modelName,
 			"messages":   []map[string]any{{"role": "user", "content": msg}},
-			"max_tokens": 64,
+			"max_tokens": maxTokens,
 			"stream":     false,
 		}
 	}
